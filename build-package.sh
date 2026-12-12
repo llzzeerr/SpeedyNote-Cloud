@@ -278,7 +278,7 @@ get_build_dependencies() {
             # MuPDF for PDF rendering and export (static linking, needs devel packages for build)
             # jbig2dec, gumbo-parser, mujs are MuPDF's optional dependencies
             # patchelf: clean the binary RUNPATH to $ORIGIN/../lib for the bundled ONNX Runtime
-            echo "cmake, make, pkgconf, qt6-qtbase-devel, qt6-qttools-devel, qt6-qt6svg-devel, mupdf-devel, harfbuzz-devel, freetype-devel, libjpeg-turbo-devel, openjpeg2-devel, jbig2dec-devel, gumbo-parser-devel, mujs-devel, patchelf"
+            echo "cmake, make, pkgconf, qt6-qtbase-devel, qt6-qttools-devel, qt6-qtsvg-devel, mupdf-devel, harfbuzz-devel, freetype-devel, libjpeg-turbo-devel, openjpeg2-devel, jbig2dec-devel, gumbo-parser-devel, mujs-devel, patchelf"
             ;;
         arch)
             # MuPDF for PDF rendering and export (static linking)
@@ -288,7 +288,7 @@ get_build_dependencies() {
         apk)
             # MuPDF for PDF rendering and export (static linking, needs dev packages for build)
             # jbig2dec, gumbo, mujs are MuPDF's optional dependencies
-            echo "cmake, make, pkgconf, qt6-qtbase-dev, qt6-qttools-dev, qt6-qt6svg-dev, mupdf-dev, harfbuzz-dev, freetype-dev, libjpeg-turbo-dev, openjpeg-dev, jbig2dec-dev, gumbo-dev, mujs-dev"
+            echo "cmake, make, pkgconf, qt6-qtbase-dev, qt6-qttools-dev, qt6-qtsvg-dev, mupdf-dev, harfbuzz-dev, freetype-dev, libjpeg-turbo-dev, openjpeg-dev, jbig2dec-dev, gumbo-dev, mujs-dev"
             ;;
     esac
 }
