@@ -105,6 +105,7 @@ private:
     void saveState();
 
     LocalNotebookSnapshot scanNotebook(const QString& bundlePath) const;
+    static bool isTemporaryBundle(const QString& bundlePath);
     void refreshBaseline(const QString& documentId, const QString& bundlePath,
                          std::function<void()> done);
 

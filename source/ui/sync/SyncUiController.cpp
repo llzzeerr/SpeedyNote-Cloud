@@ -111,7 +111,24 @@ void SyncUiController::onFinished(const Sync::SyncSummary& summary)
         return;
     }
 
-    QString message = tr("Sync complete.");
+    // Report what actually happened. "Sync complete." on its own hid the case
+    // where the library held nothing to upload, or where a transfer failed.
+    QString message;
+    if (summary.localNotebooks == 0) {
+        message = tr("No notebooks were found in your library, so there was "
+                     "nothing to sync.\n\nNotebooks are synced from wherever "
+                     "you saved them; open or create one in SpeedyNote first.");
+    } else if (summary.uploaded == 0 && summary.downloaded == 0
+               && summary.deletedRemote == 0 && summary.deletedLocal == 0
+               && summary.pdfsUploaded == 0 && summary.pdfsDownloaded == 0) {
+        message = tr("Everything is already in sync (%1 notebook(s) checked).")
+                      .arg(summary.localNotebooks);
+    } else {
+        message = tr("Sync complete (%1 notebook(s) checked, %2 on the server).")
+                      .arg(summary.localNotebooks)
+                      .arg(summary.remoteNotebooks);
+    }
+
     if (summary.uploaded > 0 || summary.downloaded > 0 || summary.conflictsResolved > 0
         || summary.pdfsUploaded > 0 || summary.pdfsDownloaded > 0) {
         message += tr("\n\nUploaded files: %1\nDownloaded files: %2\n"
@@ -123,7 +140,7 @@ void SyncUiController::onFinished(const Sync::SyncSummary& summary)
                        .arg(summary.pdfsDownloaded);
     }
     if (!summary.warnings.isEmpty()) {
-        message += tr("\n\nWarnings:");
+        message += tr("\n\nWarnings (%1):").arg(summary.warnings.size());
         const int shown = qMin<int>(5, static_cast<int>(summary.warnings.size()));
         for (int i = 0; i < shown; ++i) {
             message += QStringLiteral("\n- ") + summary.warnings.at(i);
@@ -132,7 +149,12 @@ void SyncUiController::onFinished(const Sync::SyncSummary& summary)
             message += tr("\n... and %1 more").arg(summary.warnings.size() - shown);
         }
     }
-    QMessageBox::information(bestParentWidget(), tr("WebDAV Sync"), message);
+    message += tr("\n\nDetails: %1").arg(Sync::logFilePath());
+
+    QMessageBox box(summary.warnings.isEmpty() ? QMessageBox::Information
+                                               : QMessageBox::Warning,
+                    tr("WebDAV Sync"), message, QMessageBox::Ok, bestParentWidget());
+    box.exec();
 }
 
 QVector<Sync::ConflictResolution> SyncUiController::askConflicts(

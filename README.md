@@ -148,9 +148,15 @@ This fork adds optional two-way synchronisation with a WebDAV server
 - The password is stored obfuscated in the app settings (not encrypted), or you
   can disable **Save password** and enter it again each session.
 
-Sync covers notebooks in SpeedyNote's managed library folder
-(`QStandardPaths::AppDataLocation/notebooks`). Downloaded PDFs live under
-`QStandardPaths::AppDataLocation/pdfs`.
+Sync covers every notebook in SpeedyNote's library, wherever you saved it:
+the app reads the same library list the Launcher shows, so notebooks kept in
+your own folders are included. Downloaded PDFs live under
+`QStandardPaths::AppDataLocation/pdfs`, and notebooks downloaded from another
+device are placed in `QStandardPaths::AppDataLocation/notebooks`.
+
+Every run appends a diagnostic log to
+`QStandardPaths::AppDataLocation/webdav_sync.log`, and the sync result dialog
+shows the notebook count plus the log path.
 
 Notes and limitations:
 

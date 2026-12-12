@@ -1,6 +1,7 @@
 #include "WebDavSettingsDialog.h"
 
 #include "../../sync/WebDavClient.h"
+#include "../../core/NotebookLibrary.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -88,6 +89,14 @@ WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
     hint->setStyleSheet(QStringLiteral("color: gray;"));
     mainLayout->addWidget(hint);
 
+    // SpeedyNote syncs the notebooks in its library wherever they are stored,
+    // so showing the count tells the user immediately whether a sync can have
+    // anything to upload.
+    m_libraryLabel = new QLabel(this);
+    m_libraryLabel->setWordWrap(true);
+    m_libraryLabel->setStyleSheet(QStringLiteral("color: gray;"));
+    mainLayout->addWidget(m_libraryLabel);
+
     mainLayout->addStretch();
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -117,6 +126,18 @@ void WebDavSettingsDialog::loadSettings()
     const int conflictIndex =
         m_conflictCombo->findData(settings.conflictPolicy);
     m_conflictCombo->setCurrentIndex(conflictIndex >= 0 ? conflictIndex : 0);
+
+    if (m_libraryLabel) {
+        const int count = NotebookLibrary::instance()->recentNotebooks().size();
+        if (count == 0) {
+            m_libraryLabel->setText(
+                tr("Your notebook library is empty, so a sync would have nothing "
+                   "to upload. Open or create a notebook first."));
+        } else {
+            m_libraryLabel->setText(
+                tr("Notebooks in your library: %1").arg(count));
+        }
+    }
 }
 
 WebDavSettings WebDavSettingsDialog::settingsFromUi() const

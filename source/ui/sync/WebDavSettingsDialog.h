@@ -41,4 +41,5 @@ private:
     QComboBox* m_conflictCombo = nullptr;
     QPushButton* m_testButton = nullptr;
     QLabel* m_testStatus = nullptr;
+    QLabel* m_libraryLabel = nullptr;
 };

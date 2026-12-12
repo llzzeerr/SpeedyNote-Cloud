@@ -262,6 +262,8 @@ struct SyncSummary {
     int conflictsResolved = 0;
     int pdfsUploaded = 0;
     int pdfsDownloaded = 0;
+    int localNotebooks = 0;   ///< Notebooks scanned in the local library
+    int remoteNotebooks = 0;  ///< Notebooks found on the server
     QStringList warnings;
 };
 
@@ -273,6 +275,10 @@ QString notebooksDir();
 QString pdfsDir();
 /// Persisted sync baseline.
 QString stateFilePath();
+
+/// Append-only diagnostic log next to the sync state.
+QString logFilePath();
+void appendLog(const QString& line);
 
 /// Make a user-supplied name safe to use as a single path segment.
 QString sanitizeFileName(const QString& name);

@@ -14,6 +14,7 @@
 #include "WebDavSyncEngine.h"
 #include "WebDavSyncManager.h"
 #include "WebDavTestServer.h"
+#include "../core/NotebookLibrary.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -201,6 +202,83 @@ inline RunResult runSync(const WebDavClient::Config& config, const Resolver& res
         loop.exec();
     }
     return result;
+}
+
+inline bool testNotebookOutsideManagedFolder()
+{
+    qDebug() << "=== Integration: notebook stored outside the managed folder ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    // A notebook the user saved elsewhere, tracked by the library only. This is
+    // how SpeedyNote actually works when the user picks a folder.
+    QTemporaryDir externalRoot;
+    const QString documentId = QStringLiteral("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+    const QString bundlePath = externalRoot.filePath(QStringLiteral("Outside.snb"));
+    QDir().mkpath(bundlePath);
+    writeFile(bundlePath + QStringLiteral("/document.json"),
+              QByteArray("{\"name\":\"Outside\",\"notebook_id\":\"")
+                  + documentId.toUtf8()
+                  + QByteArray("\",\"mode\":\"paged\"}"));
+    writeFile(bundlePath + QStringLiteral("/pages/page-1.json"),
+              QByteArray("{\"page\":1}"));
+
+    bool ok = check(QDir(notebooksDir()).entryList(QStringList(), QDir::Dirs).isEmpty()
+                        || localBundles().isEmpty(),
+                    QStringLiteral("managed folder starts empty"));
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+
+    const RunResult result = runSync(configFor(server));
+    ok &= check(result.summary.success,
+                QStringLiteral("sync succeeded: ") + result.summary.error);
+    ok &= check(result.summary.localNotebooks == 1,
+                QStringLiteral("the library notebook was scanned"));
+    ok &= check(server.has(QStringLiteral("notes/") + documentId
+                           + QStringLiteral("/document.json")),
+                QStringLiteral("library notebook uploaded from its own folder"));
+    ok &= check(server.has(QStringLiteral("notes/") + documentId
+                           + QStringLiteral("/pages/page-1.json")),
+                QStringLiteral("page file uploaded from its own folder"));
+
+    // A second run must not upload anything again.
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success && second.summary.uploaded == 0,
+                QStringLiteral("rerun is a no-op"));
+
+    NotebookLibrary::instance()->removeFromRecent(bundlePath);
+    return ok;
+}
+
+inline bool testTemporaryBundlesIgnored()
+{
+    qDebug() << "=== Integration: temporary bundles are not synced ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    // Mirrors what a half-finished conflict download leaves behind.
+    const QString scratch = QDir(notebooksDir()).absoluteFilePath(
+        QStringLiteral(".sync-12121212-1212-1212-1212-121212121212"));
+    QDir().mkpath(scratch);
+    writeFile(scratch + QStringLiteral("/document.json"),
+              QByteArray("{\"name\":\"Scratch\",\"notebook_id\":\""
+                         "12121212-1212-1212-1212-121212121212\"}"));
+    NotebookLibrary::instance()->addToRecent(scratch);
+
+    const RunResult result = runSync(configFor(server));
+    bool ok = check(result.summary.success,
+                    QStringLiteral("sync succeeded: ") + result.summary.error);
+    ok &= check(result.summary.localNotebooks == 0,
+                QStringLiteral("temporary bundle skipped"));
+    ok &= check(server.filesUnder(QStringLiteral("notes")).isEmpty(),
+                QStringLiteral("nothing uploaded for the temporary bundle"));
+    NotebookLibrary::instance()->removeFromRecent(scratch);
+    return ok;
 }
 
 inline bool testSharedPdf()
@@ -683,6 +761,8 @@ inline bool runAllTests()
 
     bool success = true;
     success &= testUploadDownloadRoundtrip();
+    success &= testNotebookOutsideManagedFolder();
+    success &= testTemporaryBundlesIgnored();
     success &= testSharedPdf();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();

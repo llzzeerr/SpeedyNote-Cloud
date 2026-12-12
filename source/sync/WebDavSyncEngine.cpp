@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QUuid>
 
 #include <algorithm>
@@ -155,17 +156,35 @@ void WebDavSyncEngine::start(const WebDavClient::Config& config, Trigger trigger
     m_state = SyncState();
     m_state.load(stateFilePath());
 
+    appendLog(QStringLiteral("=== sync start (trigger=%1) %2")
+                  .arg(trigger == Trigger::Manual ? QStringLiteral("manual")
+                       : trigger == Trigger::Timer ? QStringLiteral("timer")
+                                                   : QStringLiteral("startup"))
+                  .arg(m_config.baseUrl.toString()));
+
     m_client = std::make_unique<WebDavClient>();
     m_client->setConfig(m_config);
 
     emitProgress(QStringLiteral("scan"), tr("Scanning local notebooks..."));
     scanLocalNotebooks();
+    m_summary.localNotebooks = m_local.size();
+    appendLog(QStringLiteral("scanned %1 local notebook(s)").arg(m_local.size()));
+    for (auto it = m_local.constBegin(); it != m_local.constEnd(); ++it) {
+        appendLog(QStringLiteral("  local %1 -> %2")
+                      .arg(it.key(), it.value().bundlePath));
+    }
+
     emitProgress(QStringLiteral("list"), tr("Reading remote notebook list..."));
     listRemoteTree();
 }
 
 void WebDavSyncEngine::scanLocalNotebooks()
 {
+    // SpeedyNote lets the user keep a notebook anywhere, and the library
+    // tracks those paths. Scanning only the managed folder would silently find
+    // nothing for anyone who saved their notebooks elsewhere.
+    QStringList candidates;
+
     QDir dir(notebooksDir());
     const QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     for (const QString& entry : entries) {
@@ -173,9 +192,33 @@ void WebDavSyncEngine::scanLocalNotebooks()
             || entry.startsWith(QLatin1String(".sync-"))) {
             continue;
         }
-        const QString bundlePath = dir.absoluteFilePath(entry);
+        candidates.append(dir.absoluteFilePath(entry));
+    }
+
+    const QList<NotebookInfo> library = NotebookLibrary::instance()->recentNotebooks();
+    for (const NotebookInfo& info : library) {
+        if (!info.bundlePath.isEmpty()) {
+            candidates.append(info.bundlePath);
+        }
+    }
+
+    QSet<QString> seenPaths;
+    for (const QString& candidate : candidates) {
+        const QString bundlePath = QDir(candidate).absolutePath();
+        if (seenPaths.contains(bundlePath)) {
+            continue;
+        }
+        seenPaths.insert(bundlePath);
+
+        if (!QDir(bundlePath).exists() || isTemporaryBundle(bundlePath)) {
+            // Library entries survive a bundle being deleted or moved.
+            continue;
+        }
+
         LocalNotebookSnapshot snapshot = scanNotebook(bundlePath);
         if (!snapshot.isValid()) {
+            addWarning(tr("Skipped notebook without a valid document.json: %1")
+                           .arg(bundlePath));
             continue;
         }
 
@@ -199,6 +242,21 @@ void WebDavSyncEngine::scanLocalNotebooks()
         }
         m_local.insert(snapshot.documentId, snapshot);
     }
+}
+
+bool WebDavSyncEngine::isTemporaryBundle(const QString& bundlePath)
+{
+    const QString fileName = QFileInfo(bundlePath).fileName();
+    if (fileName.startsWith(QLatin1String(".sync-"))) {
+        return true;
+    }
+    // Scratch bundles (session temp copies, conflict downloads) must not sync.
+    const QString appData = QDir(QStandardPaths::writableLocation(
+                                     QStandardPaths::AppDataLocation))
+                                .absolutePath();
+    const QString absolute = QDir(bundlePath).absolutePath();
+    return absolute.startsWith(appData + QLatin1String("/temp_session/"))
+        || absolute.contains(QLatin1String("/.sync-"));
 }
 
 LocalNotebookSnapshot WebDavSyncEngine::scanNotebook(const QString& bundlePath) const
@@ -338,6 +396,9 @@ void WebDavSyncEngine::buildAndRunPlan()
         }
     }
 
+    m_summary.remoteNotebooks = m_remote.size();
+    appendLog(QStringLiteral("found %1 remote notebook(s)").arg(m_remote.size()));
+
     m_plan = SyncPlanner::buildPlan(m_local, m_remote, m_state);
     m_planTotal = m_plan.size();
     m_planIndex = 0;
@@ -380,6 +441,10 @@ void WebDavSyncEngine::runNextPlan()
         const QString label = plan.notebookName.isEmpty() ? plan.documentId
                                                           : plan.notebookName;
         emitProgress(QStringLiteral("notebook"), label, m_planIndex, m_planTotal);
+        appendLog(QStringLiteral("plan %1: action=%2 files=%3")
+                      .arg(label)
+                      .arg(static_cast<int>(plan.action))
+                      .arg(plan.files.size()));
 
         if (plan.action == NotebookAction::Conflict) {
             const ConflictChoice choice =
@@ -552,6 +617,7 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::uploadSteps(
                 if (ok) {
                     ++m_summary.uploaded;
                     m_failedOps.remove(key);
+                    appendLog(QStringLiteral("uploaded ") + key);
                 } else {
                     m_failedOps.insert(key, FailedOp::Upload);
                     addWarning(tr("Upload failed for %1: %2").arg(relPath, error));
@@ -579,6 +645,7 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::downloadSteps(
                 if (ok) {
                     ++m_summary.downloaded;
                     m_failedOps.remove(key);
+                    appendLog(QStringLiteral("downloaded ") + key);
                 } else {
                     m_failedOps.insert(key, FailedOp::Download);
                     addWarning(tr("Download failed for %1: %2").arg(relPath, error));
@@ -1584,6 +1651,22 @@ void WebDavSyncEngine::complete()
     m_running = false;
     m_summary.cancelled = m_cancelled;
     m_summary.success = !m_cancelled && m_summary.error.isEmpty();
+    appendLog(QStringLiteral(
+                  "=== sync finish: success=%1 cancelled=%2 error=%3 "
+                  "local=%4 remote=%5 up=%6 down=%7 delRemote=%8 delLocal=%9 "
+                  "pdfUp=%10 pdfDown=%11 warnings=%12")
+                  .arg(m_summary.success ? "yes" : "no")
+                  .arg(m_summary.cancelled ? "yes" : "no")
+                  .arg(m_summary.error.isEmpty() ? "-" : m_summary.error)
+                  .arg(m_summary.localNotebooks)
+                  .arg(m_summary.remoteNotebooks)
+                  .arg(m_summary.uploaded)
+                  .arg(m_summary.downloaded)
+                  .arg(m_summary.deletedRemote)
+                  .arg(m_summary.deletedLocal)
+                  .arg(m_summary.pdfsUploaded)
+                  .arg(m_summary.pdfsDownloaded)
+                  .arg(m_summary.warnings.size()));
     saveState();
     emitProgress(QStringLiteral("done"), QString());
     emit finished(m_summary);
@@ -1623,6 +1706,7 @@ void WebDavSyncEngine::addWarning(const QString& warning)
 {
     if (!warning.isEmpty() && !m_summary.warnings.contains(warning)) {
         m_summary.warnings.append(warning);
+        appendLog(QStringLiteral("WARNING: ") + warning);
     }
 }
 

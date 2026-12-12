@@ -1,6 +1,7 @@
 #include "SyncTypes.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -74,6 +75,34 @@ QString stateFilePath()
 {
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
         + QStringLiteral("/webdav_sync_state.json");
+}
+
+QString logFilePath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/webdav_sync.log");
+}
+
+void appendLog(const QString& line)
+{
+    const QString path = logFilePath();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+
+    // Keep the log bounded: one rotation is enough to diagnose a stuck sync.
+    QFile existing(path);
+    if (existing.size() > 512 * 1024) {
+        existing.close();
+        QFile::remove(path + QStringLiteral(".1"));
+        QFile::rename(path, path + QStringLiteral(".1"));
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::Append | QIODevice::WriteOnly)) {
+        return;
+    }
+    const QString stamp =
+        QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+    file.write(stamp.toUtf8() + QByteArray(" ") + line.toUtf8() + QByteArray("\n"));
 }
 
 QString sanitizeFileName(const QString& name)
