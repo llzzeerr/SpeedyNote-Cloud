@@ -1400,8 +1400,15 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
     const bool changed = existing.toJson() != manifest.toJson();
     const QString manifestPath =
         QDir(bundlePath).absoluteFilePath(QStringLiteral("sync.json"));
-    // Nothing to map and no older manifest: leave the bundle untouched.
-    if (manifest.pdfs.isEmpty() && !QFileInfo::exists(manifestPath)) {
+    if (manifest.pdfs.isEmpty()) {
+        // The notebook has no PDF: drop a manifest left by an older build so
+        // the bundle does not carry a meaningless file around.
+        if (QFileInfo::exists(manifestPath)) {
+            const NotebookSyncManifest previous = NotebookSyncManifest::load(bundlePath);
+            if (previous.pdfs.isEmpty() && QFile::remove(manifestPath)) {
+                appendLog(QStringLiteral("removed empty sync.json from ") + bundlePath);
+            }
+        }
         return transfers;
     }
     if (changed) {

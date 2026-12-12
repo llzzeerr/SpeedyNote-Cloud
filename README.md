@@ -182,7 +182,16 @@ To run the sync tests:
 ./speedynote --test-sync-integration  # end-to-end runs against a local WebDAV test server
 ```
 
-Both require a debug build (`-DENABLE_DEBUG_OUTPUT=ON`).
+To reproduce a problem against a real server, run a sync from the command line.
+It uses your actual notebook library but keeps all sync state in
+`SPEEDYNOTE_SYNC_HOME`, so the app's own state is untouched:
+
+```bash
+SPEEDYNOTE_SYNC_HOME=/tmp/sync-debug \
+  ./speedynote --webdav-selftest https://app.koofr.net/dav/Koofr/ user@example.com app-password
+```
+
+All of these require a debug build (`-DENABLE_DEBUG_OUTPUT=ON`).
 
 ---
 

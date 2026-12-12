@@ -580,6 +580,7 @@ static void applyAndroidFonts(QApplication& app)
 #include "ui/actionbars/ActionBarContainerTests.h"
 #include "sync/SyncPlannerTests.h"
 #include "sync/SyncIntegrationTests.h"
+#include "sync/SyncSelfTest.h"
 #include "ui/ToolbarButtonTestWidget.h"
 #include "ocr/OcrRasterTests.h"
 #include "ocr/OcrGoldenTests.h"
@@ -946,6 +947,11 @@ static void showLauncherAtColdStart(Launcher* launcher)
 // ============================================================================
 
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS) && defined(SPEEDYNOTE_DEBUG)
+// Set by `--webdav-selftest <url> <user> <password>` below.
+static QString g_syncSelfTestUrl;
+static QString g_syncSelfTestUser;
+static QString g_syncSelfTestPassword;
+
 static int runTests(const QString& testType)
 {
     // Windows console setup already happened in enableDebugConsole().
@@ -986,6 +992,9 @@ static int runTests(const QString& testType)
         success = SyncPlannerTests::runAllTests();
     } else if (testType == "sync-integration") {
         success = SyncIntegrationTests::runAllTests();
+    } else if (testType == "webdav-selftest") {
+        return SyncSelfTest::run(g_syncSelfTestUrl, g_syncSelfTestUser,
+                                 g_syncSelfTestPassword);
     } else if (testType == "buttons") {
         return QTest::qExec(new ToolbarButtonTests());
     }
@@ -1353,6 +1362,17 @@ int main(int argc, char* argv[])
             testToRun = "sync";
         } else if (arg == "--test-sync-integration") {
             testToRun = "sync-integration";
+        } else if (arg == "--webdav-selftest") {
+            testToRun = "webdav-selftest";
+            if (i + 1 < argc) {
+                g_syncSelfTestUrl = QString::fromLocal8Bit(argv[++i]);
+            }
+            if (i + 1 < argc) {
+                g_syncSelfTestUser = QString::fromLocal8Bit(argv[++i]);
+            }
+            if (i + 1 < argc) {
+                g_syncSelfTestPassword = QString::fromLocal8Bit(argv[++i]);
+            }
         } else if (arg == "--test-ocr-raster") {
             testToRun = "ocr-raster";
         } else if (arg == "--test-ocr-golden") {

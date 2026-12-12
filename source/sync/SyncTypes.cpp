@@ -59,28 +59,39 @@ RemoteFileInfo remoteFileFromJson(const QJsonObject& obj)
 
 }  // namespace
 
+namespace {
+
+// Sync keeps its own data dir so a test run (or a portable install) can be
+// pointed elsewhere without touching the user's real state.
+QString syncHomeDir()
+{
+    const QString override = qEnvironmentVariable("SPEEDYNOTE_SYNC_HOME");
+    if (!override.isEmpty()) {
+        return override;
+    }
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+}
+
+}  // namespace
+
 QString notebooksDir()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-        + QStringLiteral("/notebooks");
+    return syncHomeDir() + QStringLiteral("/notebooks");
 }
 
 QString pdfsDir()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-        + QStringLiteral("/pdfs");
+    return syncHomeDir() + QStringLiteral("/pdfs");
 }
 
 QString stateFilePath()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-        + QStringLiteral("/webdav_sync_state.json");
+    return syncHomeDir() + QStringLiteral("/webdav_sync_state.json");
 }
 
 QString logFilePath()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-        + QStringLiteral("/webdav_sync.log");
+    return syncHomeDir() + QStringLiteral("/webdav_sync.log");
 }
 
 void appendLog(const QString& line)
