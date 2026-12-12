@@ -373,14 +373,20 @@ create_app_bundle() {
         rm -rf "$iconset_dir"
         mkdir -p "$iconset_dir"
         
-        # macOS sips does NOT support SVG input — we need rsvg-convert (from librsvg)
-        # to render SVG to PNG first, then sips can resize the raster images.
-        # Install: brew install librsvg
+        # macOS sips does NOT support SVG input — we need a 1024x1024 PNG
+        # master first, then sips can resize the raster images.
+        local master_png="${iconset_dir}/_master_1024.png"
         if command -v rsvg-convert &>/dev/null; then
             # Render SVG to a high-res 1024x1024 master PNG
-            local master_png="${iconset_dir}/_master_1024.png"
             rsvg-convert -w 1024 -h 1024 resources/icons/mainicon.svg -o "$master_png"
-            
+        elif [[ -f "resources/icons/mainicon-1024.png" ]]; then
+            # Pre-rendered from the same SVG (QtSvg, transparent background).
+            # Used when librsvg is unavailable, e.g. on Intel CI runners where
+            # Homebrew has no bottle and would build Rust from source.
+            cp "resources/icons/mainicon-1024.png" "$master_png"
+        fi
+
+        if [[ -f "$master_png" ]]; then
             # Generate all required icon sizes from the master PNG using sips
             sips -z 16 16     "$master_png" --out "$iconset_dir/icon_16x16.png"     >/dev/null 2>&1
             sips -z 32 32     "$master_png" --out "$iconset_dir/icon_16x16@2x.png"  >/dev/null 2>&1
@@ -392,12 +398,13 @@ create_app_bundle() {
             sips -z 512 512   "$master_png" --out "$iconset_dir/icon_256x256@2x.png" >/dev/null 2>&1
             sips -z 512 512   "$master_png" --out "$iconset_dir/icon_512x512.png"   >/dev/null 2>&1
             cp "$master_png"               "$iconset_dir/icon_512x512@2x.png"
-            
+
             # Clean up master
             rm -f "$master_png"
         else
-            echo -e "${YELLOW}    ⚠ rsvg-convert not found (brew install librsvg)${NC}"
-            echo -e "${YELLOW}      Cannot convert SVG to icns — skipping icon${NC}"
+            echo -e "${YELLOW}    ⚠ no icon source available${NC}"
+            echo -e "${YELLOW}      Install rsvg-convert (brew install librsvg) or add${NC}"
+            echo -e "${YELLOW}      resources/icons/mainicon-1024.png — skipping icon${NC}"
         fi
         
         iconutil -c icns "$iconset_dir" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" 2>/dev/null || true

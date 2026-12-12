@@ -111,21 +111,25 @@ jobs:
           fi
 
       # -----------------------------------------------------------------------
-      # Homebrew is now down to one formula. librsvg supplies rsvg-convert,
-      # which renders the SVG app icon to PNG so `sips`/`iconutil` can build
-      # AppIcon.icns. It is never linked into the binary.
+      # No Homebrew formulae are required anymore. librsvg used to supply
+      # rsvg-convert for rendering the SVG app icon; create_app_bundle() now
+      # falls back to resources/icons/mainicon-1024.png (rendered from the same
+      # SVG). This matters on the Intel runner, where Homebrew has no librsvg
+      # bottle and would build its Rust dependency tree from source, exceeding
+      # the job timeout.
       #
       # Everything MuPDF used to need from Homebrew (harfbuzz, freetype,
       # jpeg-turbo, openjpeg, jbig2dec, gumbo-parser, brotli, zlib) is now
       # compiled into libmupdf-third.a by macos/build-mupdf.sh.
       # -----------------------------------------------------------------------
-      - name: Install build tooling
+      - name: Show build tool versions
         run: |
           set -euo pipefail
-          brew install librsvg
-
-          echo "=== Tool versions ==="
-          echo "rsvg:  $(rsvg-convert --version)"
+          if command -v rsvg-convert >/dev/null 2>&1; then
+            echo "rsvg:  $(rsvg-convert --version)"
+          else
+            echo "rsvg:  not installed (using pre-rendered icon)"
+          fi
           echo "cmake: $(cmake --version | head -1)"
 
       - name: Setup Qt environment
