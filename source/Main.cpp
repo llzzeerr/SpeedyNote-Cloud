@@ -16,6 +16,8 @@
 
 #include "MainWindow.h"
 #include "ui/launcher/Launcher.h"
+#include "ui/sync/SyncUiController.h"
+#include "sync/WebDavSyncManager.h"
 #include "platform/SystemNotification.h"
 #include "core/DocumentViewport.h"
 // CLI support (Desktop only). Excluded on HarmonyOS as well: Qt builds the app
@@ -576,6 +578,8 @@ static void applyAndroidFonts(QApplication& app)
 #include "objects/TextBoxObjectTests.h"
 #include "pdf/MuPdfExporterTests.h"
 #include "ui/actionbars/ActionBarContainerTests.h"
+#include "sync/SyncPlannerTests.h"
+#include "sync/SyncIntegrationTests.h"
 #include "ui/ToolbarButtonTestWidget.h"
 #include "ocr/OcrRasterTests.h"
 #include "ocr/OcrGoldenTests.h"
@@ -978,6 +982,10 @@ static int runTests(const QString& testType)
     } else if (testType == "ocr-paddle") {
         success = OcrPaddleTests::runAllTests();
 #endif
+    } else if (testType == "sync") {
+        success = SyncPlannerTests::runAllTests();
+    } else if (testType == "sync-integration") {
+        success = SyncIntegrationTests::runAllTests();
     } else if (testType == "buttons") {
         return QTest::qExec(new ToolbarButtonTests());
     }
@@ -1271,6 +1279,13 @@ int main(int argc, char* argv[])
     QTranslator translator;
     loadTranslations(app, translator);
 
+    // ========== WebDAV Sync ==========
+    // The manager owns the WebDAV settings and the auto-sync timer for the
+    // whole process; the controller binds its progress/conflict UI to whatever
+    // window is active. Created before the Launcher so a startup sync can run.
+    Sync::WebDavSyncManager::instance();
+    new SyncUiController(&app);
+
     // ========== Initialize Tool Settings ==========
     // Note: the old global minimum stroke width has moved to per-preset state
     // on PenSubToolbar.  The legacy `tools/minStrokeWidth` key is read there
@@ -1341,6 +1356,10 @@ int main(int argc, char* argv[])
             testToRun = "pdfexporter";
         } else if (arg == "--test-actionbars") {
             testToRun = "actionbars";
+        } else if (arg == "--test-sync") {
+            testToRun = "sync";
+        } else if (arg == "--test-sync-integration") {
+            testToRun = "sync-integration";
         } else if (arg == "--test-ocr-raster") {
             testToRun = "ocr-raster";
         } else if (arg == "--test-ocr-golden") {

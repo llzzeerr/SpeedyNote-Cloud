@@ -1,0 +1,276 @@
+#include "WebDavSyncManager.h"
+
+#include "WebDavSyncEngine.h"
+
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QSettings>
+#include <QTimer>
+
+namespace Sync {
+
+namespace {
+
+constexpr char kSettingsGroup[] = "webdav";
+constexpr int kStartupSyncDelayMs = 3000;
+constexpr char kObfuscationKey[] = "SpeedyNote.WebDAV.v1";
+
+}  // namespace
+
+WebDavSyncManager* WebDavSyncManager::instance()
+{
+    static WebDavSyncManager* manager = new WebDavSyncManager(QCoreApplication::instance());
+    return manager;
+}
+
+WebDavSyncManager::WebDavSyncManager(QObject* parent)
+    : QObject(parent)
+    , m_timer(new QTimer(this))
+{
+    m_settings = loadSettings();
+    m_timer->setSingleShot(false);
+    connect(m_timer, &QTimer::timeout, this, [this]() {
+        if (m_settings.enabled && isConfigured()) {
+            syncNow(Trigger::Timer);
+        }
+    });
+    startTimer();
+
+    if (m_settings.enabled && m_settings.syncOnStartup && isConfigured()) {
+        QTimer::singleShot(kStartupSyncDelayMs, this, [this]() {
+            if (m_settings.enabled && isConfigured()) {
+                syncNow(Trigger::Startup);
+            }
+        });
+    }
+}
+
+WebDavSyncManager::~WebDavSyncManager() = default;
+
+WebDavSettings WebDavSyncManager::settings() const
+{
+    return m_settings;
+}
+
+WebDavSettings WebDavSyncManager::loadSettings() const
+{
+    QSettings store(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    store.beginGroup(QLatin1String(kSettingsGroup));
+
+    WebDavSettings settings;
+    settings.enabled = store.value(QStringLiteral("enabled"), false).toBool();
+    settings.url = QUrl(store.value(QStringLiteral("url")).toString());
+    settings.username = store.value(QStringLiteral("username")).toString();
+    settings.savePassword = store.value(QStringLiteral("save_password"), true).toBool();
+    settings.allowInsecure = store.value(QStringLiteral("allow_insecure"), false).toBool();
+    settings.intervalMinutes = store.value(QStringLiteral("interval_minutes"), 0).toInt();
+    settings.syncOnStartup = store.value(QStringLiteral("sync_on_startup"), false).toBool();
+    settings.conflictPolicy =
+        store.value(QStringLiteral("conflict_policy"), QStringLiteral("ask")).toString();
+    if (settings.savePassword) {
+        settings.password = deobfuscate(store.value(QStringLiteral("password")).toString());
+    } else {
+        settings.password = m_sessionPassword;
+    }
+    store.endGroup();
+    return settings;
+}
+
+void WebDavSyncManager::saveSettings(const WebDavSettings& settings)
+{
+    m_settings = settings;
+    m_sessionPassword = settings.savePassword ? QString() : settings.password;
+
+    QSettings store(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    store.beginGroup(QLatin1String(kSettingsGroup));
+    store.setValue(QStringLiteral("enabled"), settings.enabled);
+    store.setValue(QStringLiteral("url"), settings.url.toString());
+    store.setValue(QStringLiteral("username"), settings.username);
+    store.setValue(QStringLiteral("save_password"), settings.savePassword);
+    store.setValue(QStringLiteral("password"),
+                   settings.savePassword ? obfuscate(settings.password) : QString());
+    store.setValue(QStringLiteral("allow_insecure"), settings.allowInsecure);
+    store.setValue(QStringLiteral("interval_minutes"), settings.intervalMinutes);
+    store.setValue(QStringLiteral("sync_on_startup"), settings.syncOnStartup);
+    store.setValue(QStringLiteral("conflict_policy"), settings.conflictPolicy);
+    store.endGroup();
+    store.sync();
+
+    startTimer();
+    emit settingsChanged();
+}
+
+void WebDavSyncManager::reloadSettings()
+{
+    m_settings = loadSettings();
+    startTimer();
+    emit settingsChanged();
+}
+
+void WebDavSyncManager::startTimer()
+{
+    m_timer->stop();
+    if (m_settings.enabled && m_settings.intervalMinutes > 0) {
+        m_timer->start(m_settings.intervalMinutes * 60 * 1000);
+    }
+}
+
+bool WebDavSyncManager::isConfigured() const
+{
+    QString error;
+    return !m_settings.url.isEmpty()
+        && WebDavClient::normaliseBaseUrl(m_settings.url, &error).isValid();
+}
+
+bool WebDavSyncManager::isEnabled() const
+{
+    return m_settings.enabled;
+}
+
+bool WebDavSyncManager::isSyncing() const
+{
+    return m_syncing;
+}
+
+WebDavClient::Config WebDavSyncManager::clientConfig() const
+{
+    WebDavClient::Config config;
+    config.baseUrl = WebDavClient::normaliseBaseUrl(m_settings.url);
+    config.username = m_settings.username;
+    config.password = m_settings.password;
+    config.allowInsecure = m_settings.allowInsecure;
+    return config;
+}
+
+void WebDavSyncManager::syncNow(Trigger trigger)
+{
+    if (m_syncing) {
+        return;
+    }
+    if (!m_settings.enabled) {
+        if (trigger == Trigger::Manual) {
+            finishWithError(trigger, tr("WebDAV sync is disabled."));
+        }
+        return;
+    }
+
+    QString urlError;
+    const QUrl baseUrl = WebDavClient::normaliseBaseUrl(m_settings.url, &urlError);
+    if (!baseUrl.isValid()) {
+        finishWithError(trigger, urlError.isEmpty()
+                                     ? tr("WebDAV is not configured.")
+                                     : urlError);
+        return;
+    }
+
+    WebDavClient::Config config = clientConfig();
+    config.baseUrl = baseUrl;
+
+    m_syncing = true;
+    m_engine = new WebDavSyncEngine(this);
+
+    connect(m_engine, &WebDavSyncEngine::progress, this,
+            [this](const SyncProgress& progress) { emit syncProgress(progress); });
+    connect(m_engine, &WebDavSyncEngine::finished, this,
+            [this](const SyncSummary& summary) {
+                m_syncing = false;
+                if (m_engine) {
+                    m_engine->deleteLater();
+                    m_engine = nullptr;
+                }
+                emit syncFinished(summary);
+            });
+    connect(m_engine, &WebDavSyncEngine::conflictsDetected, this,
+            [this](const QVector<SyncConflict>& conflicts) {
+                // Let the engine's stack unwind before a modal dialog runs.
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, conflicts]() {
+                        if (!m_engine) {
+                            return;
+                        }
+                        QVector<ConflictResolution> resolutions;
+                        if (m_settings.conflictPolicy == QLatin1String("newer")) {
+                            resolutions = resolveWithPolicy(conflicts);
+                        } else if (m_conflictHandler) {
+                            resolutions = m_conflictHandler(conflicts);
+                            if (resolutions.isEmpty()) {
+                                m_engine->cancel();
+                                return;
+                            }
+                        } else {
+                            resolutions = resolveWithPolicy(conflicts);
+                        }
+                        m_engine->resolveConflicts(resolutions);
+                    },
+                    Qt::QueuedConnection);
+            });
+
+    emit syncStarted(trigger);
+    m_engine->start(config, trigger);
+}
+
+void WebDavSyncManager::cancel()
+{
+    if (m_engine) {
+        m_engine->cancel();
+    }
+}
+
+void WebDavSyncManager::setConflictHandler(ConflictHandler handler)
+{
+    m_conflictHandler = std::move(handler);
+}
+
+void WebDavSyncManager::finishWithError(Trigger trigger, const QString& error)
+{
+    SyncSummary summary;
+    summary.trigger = trigger;
+    summary.success = false;
+    summary.error = error;
+    emit syncFinished(summary);
+}
+
+QVector<ConflictResolution> WebDavSyncManager::resolveWithPolicy(
+    const QVector<SyncConflict>& conflicts) const
+{
+    QVector<ConflictResolution> resolutions;
+    const bool preferNewer =
+        m_settings.conflictPolicy == QLatin1String("newer");
+    for (const SyncConflict& conflict : conflicts) {
+        ConflictResolution resolution;
+        resolution.documentId = conflict.documentId;
+        if (preferNewer) {
+            resolution.choice =
+                conflict.localNewer ? ConflictChoice::KeepLocal : ConflictChoice::KeepRemote;
+        } else {
+            resolution.choice = ConflictChoice::KeepLocal;
+        }
+        resolutions.append(resolution);
+    }
+    return resolutions;
+}
+
+QString WebDavSyncManager::obfuscate(const QString& plaintext)
+{
+    // Not encryption: this only keeps the password out of casual view in the
+    // settings file. Same threat model as most desktop applications.
+    QByteArray data = plaintext.toUtf8();
+    const QByteArray key(kObfuscationKey);
+    for (int i = 0; i < data.size(); ++i) {
+        data[i] = data.at(i) ^ key.at(i % key.size());
+    }
+    return QString::fromLatin1(data.toBase64());
+}
+
+QString WebDavSyncManager::deobfuscate(const QString& stored)
+{
+    QByteArray data = QByteArray::fromBase64(stored.toLatin1());
+    const QByteArray key(kObfuscationKey);
+    for (int i = 0; i < data.size(); ++i) {
+        data[i] = data.at(i) ^ key.at(i % key.size());
+    }
+    return QString::fromUtf8(data);
+}
+
+}  // namespace Sync

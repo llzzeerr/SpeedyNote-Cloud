@@ -1,0 +1,639 @@
+#include "WebDavClient.h"
+
+#include <QAuthenticator>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QLocale>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QSaveFile>
+#include <QSslError>
+#include <QSet>
+#include <QXmlStreamReader>
+
+#include <algorithm>
+#include <memory>
+
+namespace Sync {
+
+namespace {
+
+const char* kPropFindBody =
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+    "<d:propfind xmlns:d=\"DAV:\">"
+    "<d:prop>"
+    "<d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/>"
+    "</d:prop>"
+    "</d:propfind>";
+
+constexpr int kMaxRedirects = 5;
+constexpr int kTransferTimeoutMs = 60000;
+const QString kUnmappedHref = QStringLiteral("\x01");
+
+bool isRedirectStatus(int status)
+{
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+int effectivePort(const QUrl& url)
+{
+    if (url.port() >= 0) {
+        return url.port();
+    }
+    return url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0 ? 443 : 80;
+}
+
+QString httpErrorText(QNetworkReply* reply, int status)
+{
+    if (reply->error() == QNetworkReply::AuthenticationRequiredError || status == 401) {
+        return WebDavClient::tr("Authentication failed. Check the username and password.");
+    }
+    if (status == 403) {
+        return WebDavClient::tr("The server refused access (HTTP 403).");
+    }
+    if (status == 404) {
+        return WebDavClient::tr("The remote path was not found (HTTP 404).");
+    }
+    if (status == 409) {
+        return WebDavClient::tr("The remote parent folder does not exist (HTTP 409).");
+    }
+    if (status == 507) {
+        return WebDavClient::tr("The WebDAV server is out of storage (HTTP 507).");
+    }
+    if (status > 0) {
+        return WebDavClient::tr("WebDAV request failed (HTTP %1).").arg(status);
+    }
+    return reply->errorString();
+}
+
+QString unquoteEtag(QString etag)
+{
+    etag = etag.trimmed();
+    if (etag.startsWith(QLatin1String("W/"))) {
+        etag.remove(0, 2);
+    }
+    if (etag.size() >= 2 && etag.startsWith('"') && etag.endsWith('"')) {
+        etag = etag.mid(1, etag.size() - 2);
+    }
+    return etag;
+}
+
+}  // namespace
+
+WebDavClient::WebDavClient(QObject* parent)
+    : QObject(parent)
+    , m_nam(new QNetworkAccessManager(this))
+{
+    connect(m_nam, &QNetworkAccessManager::authenticationRequired, this,
+            [this](QNetworkReply*, QAuthenticator* authenticator) {
+                if (m_config.username.isEmpty()) {
+                    emit authenticationFailed();
+                    return;
+                }
+                authenticator->setUser(m_config.username);
+                authenticator->setPassword(m_config.password);
+            });
+
+    connect(m_nam, &QNetworkAccessManager::sslErrors, this,
+            [this](QNetworkReply* reply, const QList<QSslError>& errors) {
+                if (m_config.allowInsecure) {
+                    reply->ignoreSslErrors(errors);
+                } else {
+                    reply->abort();
+                }
+            });
+}
+
+void WebDavClient::setConfig(const Config& config)
+{
+    m_config = config;
+    m_config.baseUrl = normaliseBaseUrl(config.baseUrl);
+}
+
+QUrl WebDavClient::normaliseBaseUrl(const QUrl& url, QString* errorOut)
+{
+    QUrl result = url;
+    QString error;
+
+    if (!result.isValid() || result.host().isEmpty()) {
+        error = tr("Enter a valid WebDAV server URL, for example https://cloud.example.com/remote.php/dav/files/user/Notes/");
+    } else if (result.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) != 0
+               && result.scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) != 0) {
+        error = tr("The WebDAV server URL must start with https:// or http://.");
+    } else {
+        result.setQuery(QString());
+        result.setFragment(QString());
+        QString path = result.path();
+        if (!path.endsWith('/')) {
+            path += '/';
+        }
+        result.setPath(path);
+    }
+
+    if (errorOut) {
+        *errorOut = error;
+    }
+    return error.isEmpty() ? result : QUrl();
+}
+
+QUrl WebDavClient::urlFor(const QString& relPath, bool asCollection) const
+{
+    QUrl url = m_config.baseUrl;
+    QString basePath = url.path(QUrl::FullyDecoded);
+    if (!basePath.endsWith('/')) {
+        basePath += '/';
+    }
+
+    QString rel = relPath;
+    while (rel.startsWith('/')) {
+        rel.remove(0, 1);
+    }
+
+    QString full = basePath + rel;
+    if (asCollection && !full.endsWith('/')) {
+        full += '/';
+    }
+    url.setPath(full);
+    return url;
+}
+
+QNetworkRequest WebDavClient::makeRequest(const QUrl& url) const
+{
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("SpeedyNote/1.6 (WebDAV sync)"));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::ManualRedirectPolicy);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+    request.setTransferTimeout(kTransferTimeoutMs);
+#endif
+    return request;
+}
+
+bool WebDavClient::redirectAllowed(const QUrl& from, const QUrl& to) const
+{
+    if (!to.isValid() || to.host().isEmpty()) {
+        return false;
+    }
+    const bool fromHttps = from.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0;
+    const bool toHttps = to.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0;
+    const bool toHttp = to.scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) == 0;
+    if (!toHttps && !toHttp) {
+        return false;
+    }
+    if (to.host().compare(from.host(), Qt::CaseInsensitive) != 0) {
+        return false;
+    }
+    // Never hand credentials to another origin. Within the same host an
+    // http -> https upgrade is fine; https -> http needs the insecure opt-in.
+    if (fromHttps) {
+        if (!toHttps) {
+            return m_config.allowInsecure;
+        }
+        return effectivePort(from) == effectivePort(to);
+    }
+    if (toHttps) {
+        return true;
+    }
+    return effectivePort(from) == effectivePort(to);
+}
+
+void WebDavClient::send(Method method, const QUrl& url, const QByteArray& body,
+                        const QString& sourceFile, ProgressFn progress,
+                        std::function<void(QNetworkReply*)> onReadyRead,
+                        ResponseHandler handler, int redirectsLeft, int propfindDepth)
+{
+    if (m_aborted) {
+        return;
+    }
+
+    const QNetworkRequest request = makeRequest(url);
+    QNetworkReply* reply = nullptr;
+
+    switch (method) {
+    case Method::Get:
+        reply = m_nam->get(request);
+        break;
+    case Method::Delete:
+        reply = m_nam->deleteResource(request);
+        break;
+    case Method::PropFind: {
+        QNetworkRequest propfindRequest = request;
+        propfindRequest.setHeader(QNetworkRequest::ContentTypeHeader,
+                                  QStringLiteral("application/xml; charset=utf-8"));
+        propfindRequest.setRawHeader("Depth", QByteArray::number(propfindDepth));
+        reply = m_nam->sendCustomRequest(propfindRequest, "PROPFIND", body);
+        break;
+    }
+    case Method::MkCol:
+        reply = m_nam->sendCustomRequest(request, "MKCOL");
+        break;
+    case Method::Put: {
+        auto* file = new QFile(sourceFile);
+        if (!file->open(QIODevice::ReadOnly)) {
+            const QString error = tr("Cannot read local file: %1").arg(sourceFile);
+            delete file;
+            handler(nullptr, false, error, 0);
+            return;
+        }
+        QNetworkRequest putRequest = request;
+        putRequest.setHeader(QNetworkRequest::ContentTypeHeader,
+                             QStringLiteral("application/octet-stream"));
+        reply = m_nam->put(putRequest, file);
+        file->setParent(reply);
+        break;
+    }
+    }
+
+    if (!reply) {
+        handler(nullptr, false, tr("Could not create the WebDAV request."), 0);
+        return;
+    }
+
+    if (progress) {
+        if (method == Method::Put) {
+            connect(reply, &QNetworkReply::uploadProgress, this, progress);
+        } else if (method == Method::Get) {
+            connect(reply, &QNetworkReply::downloadProgress, this, progress);
+        }
+    }
+    if (onReadyRead) {
+        connect(reply, &QNetworkReply::readyRead, this, [reply, onReadyRead]() {
+            onReadyRead(reply);
+        });
+    }
+
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, method, body, sourceFile, progress, onReadyRead, handler,
+             redirectsLeft, propfindDepth]() {
+                if (m_aborted) {
+                    reply->deleteLater();
+                    return;
+                }
+
+                const int status =
+                    reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+
+                if (isRedirectStatus(status) && redirectsLeft > 0) {
+                    const QByteArray location = reply->rawHeader("Location");
+                    if (!location.isEmpty()) {
+                        const QUrl next = reply->url().resolved(QUrl(QString::fromUtf8(location)));
+                        if (!redirectAllowed(reply->url(), next)) {
+                            const QString error =
+                                tr("Refusing to follow a redirect to %1. Sync only follows "
+                                   "redirects within the configured server.")
+                                    .arg(next.toString());
+                            handler(reply, false, error, status);
+                            reply->deleteLater();
+                            return;
+                        }
+                        reply->deleteLater();
+                        send(method, next, body, sourceFile, progress, onReadyRead, handler,
+                             redirectsLeft - 1, propfindDepth);
+                        return;
+                    }
+                }
+
+                const bool httpOk = status >= 200 && status < 300;
+                const bool ok = httpOk && reply->error() == QNetworkReply::NoError;
+                QString error;
+                if (!ok) {
+                    error = httpErrorText(reply, status);
+                }
+                handler(reply, ok, error, status);
+                reply->deleteLater();
+            });
+}
+
+QString WebDavClient::mapHrefToRelPath(const QString& href, bool* mapped) const
+{
+    *mapped = false;
+    if (href.isEmpty()) {
+        return QString();
+    }
+
+    QUrl hrefUrl(href);
+    QString path = hrefUrl.path(QUrl::FullyDecoded);
+    if (path.isEmpty()) {
+        path = href;
+    }
+    if (!path.startsWith('/')) {
+        // Relative href (some servers) - already relative to the base.
+        *mapped = true;
+        return path;
+    }
+
+    QString basePath = m_config.baseUrl.path(QUrl::FullyDecoded);
+    if (!basePath.endsWith('/')) {
+        basePath += '/';
+    }
+
+    if (path == basePath) {
+        *mapped = true;
+        return QString();
+    }
+    if (path.startsWith(basePath)) {
+        *mapped = true;
+        return path.mid(basePath.size());
+    }
+
+    // A proxy may have rewritten the base path; match on the configured
+    // base's final segment rather than dropping the listing entirely.
+    QString baseTrim = basePath;
+    while (baseTrim.endsWith('/')) {
+        baseTrim.chop(1);
+    }
+    const int lastSlash = baseTrim.lastIndexOf('/');
+    const QString leaf = lastSlash >= 0 ? baseTrim.mid(lastSlash + 1) : baseTrim;
+    if (!leaf.isEmpty()) {
+        const int idx = path.lastIndexOf('/' + leaf + '/');
+        if (idx >= 0) {
+            *mapped = true;
+            return path.mid(idx + leaf.size() + 2);
+        }
+    }
+    return QString();
+}
+
+QVector<WebDavEntry> WebDavClient::parseMultiStatus(
+    const QByteArray& data, const std::function<QString(const QString&)>& mapHref,
+    QString* errorOut)
+{
+    QVector<WebDavEntry> entries;
+    QXmlStreamReader xml(data);
+
+    while (!xml.atEnd()) {
+        const QXmlStreamReader::TokenType token = xml.readNext();
+        if (token != QXmlStreamReader::StartElement) {
+            continue;
+        }
+        if (xml.name() != QLatin1String("response")) {
+            // Descend into <multistatus>; never skip it, the responses live there.
+            continue;
+        }
+
+        QString href;
+        bool isCollection = false;
+        qint64 size = 0;
+        QString modified;
+        QString etag;
+
+        while (xml.readNextStartElement()) {
+            if (xml.name() == QLatin1String("href")) {
+                href = xml.readElementText();
+            } else if (xml.name() == QLatin1String("propstat")) {
+                while (xml.readNextStartElement()) {
+                    if (xml.name() != QLatin1String("prop")) {
+                        xml.skipCurrentElement();
+                        continue;
+                    }
+                    while (xml.readNextStartElement()) {
+                        if (xml.name() == QLatin1String("resourcetype")) {
+                            while (xml.readNextStartElement()) {
+                                if (xml.name() == QLatin1String("collection")) {
+                                    isCollection = true;
+                                }
+                                xml.skipCurrentElement();
+                            }
+                        } else if (xml.name() == QLatin1String("getcontentlength")) {
+                            size = xml.readElementText().toLongLong();
+                        } else if (xml.name() == QLatin1String("getlastmodified")) {
+                            modified = xml.readElementText();
+                        } else if (xml.name() == QLatin1String("getetag")) {
+                            etag = xml.readElementText();
+                        } else {
+                            xml.skipCurrentElement();
+                        }
+                    }
+                }
+            } else {
+                xml.skipCurrentElement();
+            }
+        }
+
+        const QString relPath = mapHref(href);
+        if (relPath == kUnmappedHref || relPath.isEmpty()) {
+            continue;
+        }
+
+        WebDavEntry entry;
+        entry.relPath = relPath;
+        entry.isDir = isCollection;
+        entry.size = size;
+        entry.etag = unquoteEtag(etag);
+        if (!modified.isEmpty()) {
+            QDateTime dt = QDateTime::fromString(modified, Qt::RFC2822Date);
+            if (!dt.isValid()) {
+                dt = QLocale::c().toDateTime(modified,
+                                             QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"));
+            }
+            if (dt.isValid()) {
+                entry.mtimeMs = dt.toUTC().toMSecsSinceEpoch();
+            }
+        }
+        if (entry.isDir) {
+            while (entry.relPath.endsWith('/')) {
+                entry.relPath.chop(1);
+            }
+        }
+        entries.append(entry);
+    }
+
+    if (xml.hasError() && errorOut) {
+        *errorOut = tr("Cannot parse the WebDAV response: %1").arg(xml.errorString());
+    }
+    return entries;
+}
+
+void WebDavClient::propfind(const QString& relDir, int depth, ListDone done)
+{
+    const QUrl url = urlFor(relDir, true);
+    QString rootDir = relDir;
+    while (rootDir.endsWith('/')) {
+        rootDir.chop(1);
+    }
+    send(Method::PropFind, url, QByteArray(kPropFindBody), QString(), nullptr, nullptr,
+         [this, done, rootDir](QNetworkReply* reply, bool ok, const QString& error, int status) {
+             if (!ok) {
+                 done(false, {}, error, status);
+                 return;
+             }
+             QString parseError;
+             const QByteArray data = reply->readAll();
+             auto mapHref = [this](const QString& href) -> QString {
+                 bool mapped = false;
+                 const QString mappedPath = mapHrefToRelPath(href, &mapped);
+                 return mapped ? mappedPath : kUnmappedHref;
+             };
+             QVector<WebDavEntry> entries = parseMultiStatus(data, mapHref, &parseError);
+             // PROPFIND Depth:1 reports the requested collection itself too.
+             entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                          [&rootDir](const WebDavEntry& e) {
+                                              return e.relPath == rootDir;
+                                          }),
+                           entries.end());
+             if (!parseError.isEmpty()) {
+                 done(false, {}, parseError, status);
+                 return;
+             }
+             done(true, entries, QString(), status);
+         },
+         5, depth);
+}
+
+void WebDavClient::stat(const QString& relPath, Done done)
+{
+    propfind(relPath, 0,
+             [done](bool ok, const QVector<WebDavEntry>&, const QString& error, int status) {
+                 done(ok, error, status);
+             });
+}
+
+void WebDavClient::list(const QString& relDir, bool recursive, ListDone done)
+{
+    struct Job {
+        QStringList queue;
+        QSet<QString> visited;
+        QVector<WebDavEntry> entries;
+    };
+    auto job = std::make_shared<Job>();
+    job->queue.append(relDir);
+
+    struct Step {
+        std::function<void()> run;
+    };
+    auto step = std::make_shared<Step>();
+
+    step->run = [this, job, step, recursive, done]() {
+        if (m_aborted) {
+            return;
+        }
+        if (job->queue.isEmpty()) {
+            done(true, job->entries, QString(), 207);
+            return;
+        }
+
+        const QString dir = job->queue.takeFirst();
+        if (job->visited.contains(dir)) {
+            step->run();
+            return;
+        }
+        job->visited.insert(dir);
+
+        propfind(dir, 1, [this, job, step, recursive, done](
+                          bool ok, const QVector<WebDavEntry>& entries, const QString& error,
+                          int status) {
+            if (!ok) {
+                done(false, {}, error, status);
+                return;
+            }
+            for (const WebDavEntry& entry : entries) {
+                job->entries.append(entry);
+                if (recursive && entry.isDir) {
+                    job->queue.append(entry.relPath);
+                }
+            }
+            step->run();
+        });
+    };
+
+    step->run();
+}
+
+void WebDavClient::downloadFile(const QString& relPath, const QString& localPath,
+                                ProgressFn progress, Done done)
+{
+    QFileInfo info(localPath);
+    if (!info.absoluteDir().exists() && !QDir().mkpath(info.absolutePath())) {
+        done(false, tr("Cannot create local folder: %1").arg(info.absolutePath()), 0);
+        return;
+    }
+
+    auto file = std::make_shared<QSaveFile>(localPath);
+    if (!file->open(QIODevice::WriteOnly)) {
+        done(false, tr("Cannot write local file: %1").arg(localPath), 0);
+        return;
+    }
+
+    send(Method::Get, urlFor(relPath, false), QByteArray(), QString(), progress,
+         [file](QNetworkReply* reply) {
+             const QByteArray chunk = reply->readAll();
+             if (!chunk.isEmpty()) {
+                 file->write(chunk);
+             }
+         },
+         [file, localPath, done](QNetworkReply* reply, bool ok, const QString& error, int status) {
+             if (!ok) {
+                 file->cancelWriting();
+                 done(false, error, status);
+                 return;
+             }
+             const QByteArray tail = reply->readAll();
+             if (!tail.isEmpty()) {
+                 file->write(tail);
+             }
+             if (!file->commit()) {
+                 done(false, tr("Cannot write local file: %1").arg(localPath), 0);
+                 return;
+             }
+             done(true, QString(), status);
+         });
+}
+
+void WebDavClient::uploadFile(const QString& relPath, const QString& localPath,
+                              ProgressFn progress, Done done)
+{
+    QFileInfo info(localPath);
+    if (!info.exists() || !info.isFile()) {
+        done(false, tr("Local file is missing: %1").arg(localPath), 0);
+        return;
+    }
+
+    send(Method::Put, urlFor(relPath, false), QByteArray(), localPath, progress, nullptr,
+         [done](QNetworkReply*, bool ok, const QString& error, int status) {
+             done(ok, error, status);
+         });
+}
+
+void WebDavClient::makeCollection(const QString& relDir, Done done)
+{
+    const QUrl url = urlFor(relDir, true);
+    send(Method::MkCol, url, QByteArray(), QString(), nullptr, nullptr,
+         [done](QNetworkReply* reply, bool ok, const QString& error, int status) {
+             Q_UNUSED(reply);
+             // 405 means the collection already exists on most servers.
+             if (status == 405) {
+                 done(true, QString(), status);
+                 return;
+             }
+             done(ok, error, status);
+         });
+}
+
+void WebDavClient::remove(const QString& relPath, Done done)
+{
+    const QUrl url = urlFor(relPath, false);
+    send(Method::Delete, url, QByteArray(), QString(), nullptr, nullptr,
+         [done](QNetworkReply* reply, bool ok, const QString& error, int status) {
+             Q_UNUSED(reply);
+             if (status == 404) {
+                 done(true, QString(), status);
+                 return;
+             }
+             done(ok, error, status);
+         });
+}
+
+void WebDavClient::abort()
+{
+    m_aborted = true;
+    const QList<QNetworkReply*> replies = m_nam->findChildren<QNetworkReply*>();
+    for (QNetworkReply* reply : replies) {
+        reply->abort();
+    }
+}
+
+}  // namespace Sync

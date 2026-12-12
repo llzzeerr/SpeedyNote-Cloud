@@ -1,0 +1,713 @@
+#pragma once
+
+// ============================================================================
+// SyncIntegrationTests - End-to-end WebDAV sync tests against a local server
+// ============================================================================
+// These tests drive WebDavSyncEngine and WebDavClient through an in-process
+// WebDAV server (WebDavTestServer.h), so they need no external service and are
+// repeatable in CI. App data is redirected with QStandardPaths test mode.
+// ============================================================================
+
+#include "SyncPlanner.h"
+#include "SyncTypes.h"
+#include "WebDavClient.h"
+#include "WebDavSyncEngine.h"
+#include "WebDavSyncManager.h"
+#include "WebDavTestServer.h"
+
+#include <QCoreApplication>
+#include <QDebug>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkProxyFactory>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QUrl>
+
+#include <functional>
+
+namespace SyncIntegrationTests {
+
+using namespace Sync;
+
+inline bool check(bool condition, const QString& message)
+{
+    if (!condition) {
+        qWarning() << "FAIL:" << message;
+    }
+    return condition;
+}
+
+inline bool writeFile(const QString& path, const QByteArray& data)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    return file.write(data) == data.size();
+}
+
+inline QByteArray readFile(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+inline QJsonObject readJson(const QString& path)
+{
+    const QJsonDocument doc = QJsonDocument::fromJson(readFile(path));
+    return doc.isObject() ? doc.object() : QJsonObject();
+}
+
+inline void resetLocalData()
+{
+    QDir(notebooksDir()).removeRecursively();
+    QDir(pdfsDir()).removeRecursively();
+    QFile::remove(stateFilePath());
+    QDir().mkpath(notebooksDir());
+    QDir().mkpath(pdfsDir());
+}
+
+inline QString makeBundle(const QString& displayName, const QString& documentId,
+                          const QString& pdfPath = QString())
+{
+    const QString bundlePath =
+        QDir(notebooksDir()).absoluteFilePath(sanitizeFileName(displayName) + QStringLiteral(".snb"));
+    QDir(bundlePath).removeRecursively();
+    if (!QDir().mkpath(bundlePath)) {
+        return QString();
+    }
+
+    QJsonObject doc;
+    doc[QStringLiteral("name")] = displayName;
+    doc[QStringLiteral("notebook_id")] = documentId;
+    doc[QStringLiteral("mode")] = QStringLiteral("paged");
+    if (!pdfPath.isEmpty()) {
+        doc[QStringLiteral("pdf_path")] = pdfPath;
+        doc[QStringLiteral("pdf_size")] = double(QFileInfo(pdfPath).size());
+        const QString hash = pdfIdentityHash(pdfPath);
+        if (!hash.isEmpty()) {
+            doc[QStringLiteral("pdf_hash")] = hash;
+        }
+    }
+    writeFile(bundlePath + QStringLiteral("/document.json"),
+              QJsonDocument(doc).toJson(QJsonDocument::Indented));
+    writeFile(bundlePath + QStringLiteral("/pages/page-1.json"),
+              QByteArray("{\"page\":1,\"strokes\":[]}"));
+    // Non-ASCII names exercise percent-encoding in both directions.
+    writeFile(bundlePath + QStringLiteral("/pages/\u7b14\u8bb0 2.json"),
+              QByteArray("{\"page\":2,\"strokes\":[]}"));
+    return bundlePath;
+}
+
+inline QStringList localBundles()
+{
+    QDir dir(notebooksDir());
+    QStringList result = dir.entryList({QStringLiteral("*.snb")}, QDir::Dirs | QDir::NoDotAndDotDot);
+    result.sort();
+    return result;
+}
+
+inline QString bundleWithId(const QString& documentId)
+{
+    const QDir dir(notebooksDir());
+    for (const QString& entry : localBundles()) {
+        const QString path = dir.absoluteFilePath(entry);
+        if (readJson(path + QStringLiteral("/document.json"))
+                .value(QStringLiteral("notebook_id"))
+                .toString()
+            == documentId) {
+            return path;
+        }
+    }
+    return QString();
+}
+
+inline WebDavClient::Config configFor(const SyncTest::WebDavTestServer& server,
+                                      const QString& user = QStringLiteral("alice"),
+                                      const QString& password = QStringLiteral("secret"))
+{
+    WebDavClient::Config config;
+    config.baseUrl = server.baseUrl();
+    config.username = user;
+    config.password = password;
+    config.allowInsecure = true;  // plain HTTP against the loopback test server
+    return config;
+}
+
+struct RunResult {
+    bool finished = false;
+    bool timedOut = false;
+    SyncSummary summary;
+    QVector<SyncConflict> conflicts;
+};
+
+using Resolver = std::function<QVector<ConflictResolution>(const QVector<SyncConflict>&)>;
+
+inline Resolver chooseAll(ConflictChoice choice)
+{
+    return [choice](const QVector<SyncConflict>& conflicts) {
+        QVector<ConflictResolution> result;
+        for (const SyncConflict& conflict : conflicts) {
+            ConflictResolution resolution;
+            resolution.documentId = conflict.documentId;
+            resolution.choice = choice;
+            result.append(resolution);
+        }
+        return result;
+    };
+}
+
+inline RunResult runSync(const WebDavClient::Config& config, const Resolver& resolver = Resolver(),
+                         int timeoutMs = 20000)
+{
+    RunResult result;
+    WebDavSyncEngine engine;
+    QEventLoop loop;
+
+    QObject::connect(&engine, &WebDavSyncEngine::finished, &loop,
+                     [&result, &loop](const SyncSummary& summary) {
+                         result.summary = summary;
+                         result.finished = true;
+                         loop.quit();
+                     });
+    QObject::connect(&engine, &WebDavSyncEngine::conflictsDetected, &loop,
+                     [&engine, &result, &resolver](const QVector<SyncConflict>& conflicts) {
+                         result.conflicts += conflicts;
+                         if (!resolver) {
+                             engine.cancel();
+                             return;
+                         }
+                         engine.resolveConflicts(resolver(conflicts));
+                     });
+
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [&engine, &result, &loop]() {
+        result.timedOut = true;
+        engine.cancel();
+        loop.quit();
+    });
+    timeout.start(timeoutMs);
+
+    engine.start(config, Trigger::Manual);
+    if (!result.finished) {
+        loop.exec();
+    }
+    return result;
+}
+
+inline bool testSharedPdf()
+{
+    qDebug() << "=== Integration: one PDF shared by two notebooks ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    QTemporaryDir sourceDir;
+    const QString pdfPath = sourceDir.filePath(QStringLiteral("shared.pdf"));
+    writeFile(pdfPath, QByteArray("%PDF-1.4\nshared by two notebooks\n%%EOF\n"));
+
+    const QString idA = QStringLiteral("abababab-abab-abab-abab-abababababab");
+    const QString idB = QStringLiteral("cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd");
+    makeBundle(QStringLiteral("SharedA"), idA, pdfPath);
+    makeBundle(QStringLiteral("SharedB"), idB, pdfPath);
+
+    const RunResult first = runSync(configFor(server));
+    bool ok = check(first.summary.success,
+                    QStringLiteral("upload succeeded: ") + first.summary.error);
+    ok &= check(first.summary.pdfsUploaded == 1,
+                QStringLiteral("the shared PDF is uploaded once"));
+    ok &= check(server.filesUnder(QStringLiteral("pdfs")).size() == 1,
+                QStringLiteral("only one content-addressed PDF on the server"));
+
+    const QString nameA = QJsonDocument::fromJson(
+                              server.data(QStringLiteral("notes/") + idA
+                                          + QStringLiteral("/sync.json")))
+                              .object()
+                              .value(QStringLiteral("pdfs"))
+                              .toObject()
+                              .value(QStringLiteral("primary"))
+                              .toObject()
+                              .value(QStringLiteral("remote_name"))
+                              .toString();
+    const QString nameB = QJsonDocument::fromJson(
+                              server.data(QStringLiteral("notes/") + idB
+                                          + QStringLiteral("/sync.json")))
+                              .object()
+                              .value(QStringLiteral("pdfs"))
+                              .toObject()
+                              .value(QStringLiteral("primary"))
+                              .toObject()
+                              .value(QStringLiteral("remote_name"))
+                              .toString();
+    ok &= check(!nameA.isEmpty() && nameA == nameB,
+                QStringLiteral("both notebooks reference the same remote PDF"));
+
+    resetLocalData();
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success,
+                QStringLiteral("download succeeded: ") + second.summary.error);
+    ok &= check(second.summary.pdfsDownloaded == 1,
+                QStringLiteral("the shared PDF is downloaded once"));
+    const QString downloadedA = bundleWithId(idA);
+    const QString downloadedB = bundleWithId(idB);
+    ok &= check(!downloadedA.isEmpty() && !downloadedB.isEmpty(),
+                QStringLiteral("both notebooks downloaded"));
+    const QString pathA =
+        readJson(downloadedA + QStringLiteral("/document.json"))
+            .value(QStringLiteral("pdf_path")).toString();
+    const QString pathB =
+        readJson(downloadedB + QStringLiteral("/document.json"))
+            .value(QStringLiteral("pdf_path")).toString();
+    ok &= check(!pathA.isEmpty() && pathA == pathB,
+                QStringLiteral("both notebooks point at the same local PDF"));
+    return ok;
+}
+
+inline bool testUploadDownloadRoundtrip()
+{
+    qDebug() << "=== Integration: upload, new-device download, stable rerun ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    server.requireAuth(QStringLiteral("alice"), QStringLiteral("secret"));
+    resetLocalData();
+
+    QTemporaryDir sourceDir;
+    const QString pdfPath = sourceDir.filePath(QStringLiteral("paper.pdf"));
+    writeFile(pdfPath, QByteArray("%PDF-1.4\nroundtrip test\n%%EOF\n"));
+
+    const QString documentId = QStringLiteral("11111111-1111-1111-1111-111111111111");
+    const QString bundlePath = makeBundle(QStringLiteral("Roundtrip"), documentId, pdfPath);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+
+    const RunResult first = runSync(configFor(server));
+    ok &= check(first.finished && !first.timedOut, QStringLiteral("first sync finished"));
+    ok &= check(first.summary.success, QStringLiteral("first sync succeeded: ") + first.summary.error);
+    ok &= check(first.summary.uploaded >= 4, QStringLiteral("notebook files uploaded"));
+    ok &= check(first.summary.pdfsUploaded == 1, QStringLiteral("PDF uploaded once"));
+    ok &= check(first.summary.warnings.isEmpty(),
+                QStringLiteral("no warnings on the first sync: ")
+                    + first.summary.warnings.join(QStringLiteral(" | ")));
+    ok &= check(server.has(QStringLiteral("notes/") + documentId + QStringLiteral("/document.json")),
+                QStringLiteral("document.json on the server"));
+    ok &= check(server.has(QStringLiteral("notes/") + documentId + QStringLiteral("/pages/page-1.json")),
+                QStringLiteral("page file on the server"));
+    ok &= check(server.has(QStringLiteral("notes/") + documentId + QStringLiteral("/sync.json")),
+                QStringLiteral("sync manifest on the server"));
+
+    const QStringList remotePdfs = server.filesUnder(QStringLiteral("pdfs"));
+    ok &= check(remotePdfs.size() == 1, QStringLiteral("exactly one remote PDF"));
+    const QString remotePdfName =
+        remotePdfs.isEmpty() ? QString() : QFileInfo(remotePdfs.first()).fileName();
+    ok &= check(remotePdfName.endsWith(QStringLiteral("_paper.pdf")),
+                QStringLiteral("remote PDF keeps its name: ") + remotePdfName);
+    const QJsonObject remoteManifest =
+        QJsonDocument::fromJson(server.data(QStringLiteral("notes/") + documentId
+                                            + QStringLiteral("/sync.json")))
+            .object();
+    ok &= check(remoteManifest.value(QStringLiteral("pdfs"))
+                    .toObject()
+                    .value(QStringLiteral("primary"))
+                    .toObject()
+                    .value(QStringLiteral("remote_name"))
+                    .toString()
+                == remotePdfName,
+                QStringLiteral("manifest maps the PDF source to the uploaded file"));
+
+    // Fresh device: same server, no local notebooks, no sync baseline.
+    resetLocalData();
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.finished && !second.timedOut, QStringLiteral("download sync finished"));
+    ok &= check(second.summary.success,
+                QStringLiteral("download sync succeeded: ") + second.summary.error);
+    ok &= check(second.summary.downloaded >= 4, QStringLiteral("notebook files downloaded"));
+    ok &= check(second.summary.pdfsDownloaded == 1, QStringLiteral("PDF downloaded once"));
+
+    const QString downloaded = bundleWithId(documentId);
+    ok &= check(!downloaded.isEmpty(), QStringLiteral("notebook downloaded into the library"));
+
+    const QJsonObject downloadedDoc = readJson(downloaded + QStringLiteral("/document.json"));
+    ok &= check(downloadedDoc.value(QStringLiteral("name")).toString() == QStringLiteral("Roundtrip"),
+                QStringLiteral("notebook name preserved"));
+    const QString localPdfPath = downloadedDoc.value(QStringLiteral("pdf_path")).toString();
+    ok &= check(QFileInfo::exists(localPdfPath), QStringLiteral("PDF path patched to a local file"));
+    ok &= check(QFileInfo(localPdfPath).absolutePath() == QDir(pdfsDir()).absolutePath(),
+                QStringLiteral("PDF stored in the pdfs folder"));
+    ok &= check(downloadedDoc.value(QStringLiteral("pdf_hash")).toString().startsWith(
+                    QStringLiteral("sha256:")),
+                QStringLiteral("PDF identity hash restored"));
+    ok &= check(readFile(downloaded + QStringLiteral("/pages/page-1.json"))
+                == QByteArray("{\"page\":1,\"strokes\":[]}"),
+                QStringLiteral("page content downloaded"));
+    ok &= check(QFileInfo::exists(downloaded + QStringLiteral("/pages/\u7b14\u8bb0 2.json")),
+                QStringLiteral("non-ASCII file name round-trips"));
+
+    const RunResult third = runSync(configFor(server));
+    ok &= check(third.summary.success,
+                QStringLiteral("third sync succeeded: ") + third.summary.error);
+    ok &= check(third.summary.uploaded == 0 && third.summary.downloaded == 0,
+                QStringLiteral("third sync is a no-op"));
+    ok &= check(third.summary.pdfsUploaded == 0 && third.summary.pdfsDownloaded == 0,
+                QStringLiteral("no PDF traffic on the stable rerun"));
+    return ok;
+}
+
+inline bool testRemoteEditPullsDown()
+{
+    qDebug() << "=== Integration: remote edit downloads ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("22222222-2222-2222-2222-222222222222");
+    const QString bundlePath = makeBundle(QStringLiteral("RemoteEdit"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+    ok &= check(runSync(configFor(server)).summary.success, QStringLiteral("initial upload succeeded"));
+
+    const QByteArray remoteContent("{\"page\":1,\"editedRemotely\":true}");
+    server.putFixture(QStringLiteral("notes/") + documentId + QStringLiteral("/pages/page-1.json"),
+                      remoteContent);
+
+    const RunResult result = runSync(configFor(server));
+    ok &= check(result.summary.success,
+                QStringLiteral("pull sync succeeded: ") + result.summary.error);
+    ok &= check(result.summary.downloaded >= 1, QStringLiteral("remote edit downloaded"));
+    ok &= check(result.summary.uploaded == 0, QStringLiteral("unchanged files not re-uploaded"));
+    ok &= check(readFile(bundlePath + QStringLiteral("/pages/page-1.json")) == remoteContent,
+                QStringLiteral("local file matches the server content"));
+    return ok;
+}
+
+inline bool testConflictKeepBoth()
+{
+    qDebug() << "=== Integration: conflict resolved by keeping both ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("33333333-3333-3333-3333-333333333333");
+    const QString bundlePath = makeBundle(QStringLiteral("Conflict"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+    ok &= check(runSync(configFor(server)).summary.success, QStringLiteral("initial upload succeeded"));
+
+    const QByteArray localContent("{\"page\":1,\"side\":\"local\"}");
+    const QByteArray remoteContent("{\"page\":1,\"side\":\"remote\"}");
+    writeFile(bundlePath + QStringLiteral("/pages/page-1.json"), localContent);
+    server.putFixture(QStringLiteral("notes/") + documentId + QStringLiteral("/pages/page-1.json"),
+                      remoteContent);
+
+    const RunResult result = runSync(configFor(server), chooseAll(ConflictChoice::KeepBoth));
+    ok &= check(result.finished && !result.timedOut, QStringLiteral("conflict sync finished"));
+    ok &= check(result.conflicts.size() == 1, QStringLiteral("one conflict reported"));
+    ok &= check(result.summary.conflictsResolved == 1, QStringLiteral("conflict resolved"));
+    ok &= check(localBundles().size() == 2, QStringLiteral("server copy kept next to the original"));
+    ok &= check(readFile(bundlePath + QStringLiteral("/pages/page-1.json")) == localContent,
+                QStringLiteral("original keeps the local content"));
+    ok &= check(server.data(QStringLiteral("notes/") + documentId
+                            + QStringLiteral("/pages/page-1.json"))
+                == localContent,
+                QStringLiteral("server now holds the local version"));
+
+    QString serverCopyId;
+    for (const QString& entry : localBundles()) {
+        const QString path = QDir(notebooksDir()).absoluteFilePath(entry);
+        const QJsonObject doc = readJson(path + QStringLiteral("/document.json"));
+        const QString id = doc.value(QStringLiteral("notebook_id")).toString();
+        if (id == documentId) {
+            continue;
+        }
+        serverCopyId = id;
+        ok &= check(doc.value(QStringLiteral("name")).toString().contains(
+                        QStringLiteral("server copy")),
+                    QStringLiteral("copy is labelled as a server copy"));
+        ok &= check(readFile(path + QStringLiteral("/pages/page-1.json")) == remoteContent,
+                    QStringLiteral("copy contains the server content"));
+    }
+    ok &= check(!serverCopyId.isEmpty() && serverCopyId != documentId,
+                QStringLiteral("copy has a new notebook id"));
+    return ok;
+}
+
+inline bool testConflictKeepRemote()
+{
+    qDebug() << "=== Integration: conflict resolved by keeping the server ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("44444444-4444-4444-4444-444444444444");
+    const QString bundlePath = makeBundle(QStringLiteral("KeepRemote"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+    ok &= check(runSync(configFor(server)).summary.success, QStringLiteral("initial upload succeeded"));
+
+    writeFile(bundlePath + QStringLiteral("/pages/page-1.json"), QByteArray("{\"side\":\"local\"}"));
+    const QByteArray remoteContent("{\"side\":\"remote\"}");
+    server.putFixture(QStringLiteral("notes/") + documentId + QStringLiteral("/pages/page-1.json"),
+                      remoteContent);
+
+    const RunResult result = runSync(configFor(server), chooseAll(ConflictChoice::KeepRemote));
+    ok &= check(result.finished && !result.timedOut, QStringLiteral("conflict sync finished"));
+    ok &= check(result.summary.conflictsResolved == 1, QStringLiteral("conflict resolved"));
+    ok &= check(localBundles().size() == 1, QStringLiteral("no extra notebook created"));
+    ok &= check(readFile(bundlePath + QStringLiteral("/pages/page-1.json")) == remoteContent,
+                QStringLiteral("local file replaced by the server content"));
+    ok &= check(server.data(QStringLiteral("notes/") + documentId
+                            + QStringLiteral("/pages/page-1.json"))
+                == remoteContent,
+                QStringLiteral("server content untouched"));
+    return ok;
+}
+
+inline bool testAuthFailure()
+{
+    qDebug() << "=== Integration: authentication failure ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    server.requireAuth(QStringLiteral("alice"), QStringLiteral("secret"));
+    resetLocalData();
+    makeBundle(QStringLiteral("Auth"), QStringLiteral("55555555-5555-5555-5555-555555555555"));
+
+    const RunResult result = runSync(configFor(server, QStringLiteral("alice"),
+                                               QStringLiteral("wrong-password")));
+    bool ok = check(result.finished && !result.timedOut, QStringLiteral("sync finished"));
+    ok &= check(!result.summary.success, QStringLiteral("sync reports failure"));
+    ok &= check(!result.summary.error.isEmpty(), QStringLiteral("failure carries a message"));
+    ok &= check(localBundles().size() == 1, QStringLiteral("local notebook untouched"));
+    return ok;
+}
+
+inline bool testHostilePdfReference()
+{
+    qDebug() << "=== Integration: hostile PDF reference is ignored ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("66666666-6666-6666-6666-666666666666");
+    const QString remoteDir = QStringLiteral("notes/") + documentId + QLatin1Char('/');
+    server.putFixture(remoteDir + QStringLiteral("document.json"),
+                      QByteArray("{\"name\":\"Hostile\",\"notebook_id\":\"")
+                          + documentId.toUtf8() + QByteArray("\",\"mode\":\"paged\"}"));
+    server.putFixture(remoteDir + QStringLiteral("pages/page-1.json"), QByteArray("{\"page\":1}"));
+    server.putFixture(remoteDir + QStringLiteral("sync.json"),
+                      QByteArray("{\"format\":1,\"document_id\":\"") + documentId.toUtf8()
+                          + QByteArray("\",\"pdfs\":{\"primary\":{\"remote_name\":"
+                                       "\"../escaped.pdf\",\"sha256\":\"deadbeef\","
+                                       "\"size\":1,\"file_name\":\"escaped.pdf\"}}}"));
+
+    const RunResult result = runSync(configFor(server));
+    bool ok = check(result.finished && !result.timedOut, QStringLiteral("sync finished"));
+    ok &= check(result.summary.success,
+                QStringLiteral("notebook still downloads: ") + result.summary.error);
+    ok &= check(!bundleWithId(documentId).isEmpty(), QStringLiteral("notebook downloaded"));
+    const QString escaped = QFileInfo(pdfsDir()).absolutePath() + QStringLiteral("/escaped.pdf");
+    ok &= check(!QFileInfo::exists(escaped), QStringLiteral("no file written outside the pdfs folder"));
+
+    bool warned = false;
+    for (const QString& warning : result.summary.warnings) {
+        if (warning.contains(QStringLiteral("unsafe"), Qt::CaseInsensitive)) {
+            warned = true;
+        }
+    }
+    ok &= check(warned, QStringLiteral("unsafe PDF reference reported as a warning"));
+    return ok;
+}
+
+inline bool testHostileRemotePath()
+{
+    qDebug() << "=== Integration: hostile remote path is ignored ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("77777777-7777-7777-7777-777777777777");
+    makeBundle(QStringLiteral("HostilePath"), documentId);
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("initial upload succeeded"));
+    server.addHostileListing(QStringLiteral("notes/") + documentId
+                             + QStringLiteral("/../../escaped.json"));
+
+    resetLocalData();
+    const RunResult result = runSync(configFor(server));
+    ok &= check(result.finished && !result.timedOut, QStringLiteral("sync finished"));
+    ok &= check(result.summary.success,
+                QStringLiteral("notebook still downloads: ") + result.summary.error);
+    ok &= check(!bundleWithId(documentId).isEmpty(), QStringLiteral("notebook downloaded"));
+
+    const QString appData = QFileInfo(notebooksDir()).absolutePath();
+    const QString escapedOutside =
+        QDir(notebooksDir()).absoluteFilePath(QStringLiteral("../escaped.json"));
+    ok &= check(!QFileInfo::exists(appData + QStringLiteral("/escaped.json")),
+                QStringLiteral("no file escaped the notebooks folder"));
+    ok &= check(!QFileInfo::exists(escapedOutside),
+                QStringLiteral("no file escaped into the app data folder"));
+
+    bool warned = false;
+    for (const QString& warning : result.summary.warnings) {
+        if (warning.contains(QStringLiteral("unsafe"), Qt::CaseInsensitive)) {
+            warned = true;
+        }
+    }
+    ok &= check(warned, QStringLiteral("unsafe remote path reported as a warning"));
+    return ok;
+}
+
+inline bool testFailedUploadRetries()
+{
+    qDebug() << "=== Integration: failed upload retries on the next run ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("88888888-8888-8888-8888-888888888888");
+    const QString bundlePath = makeBundle(QStringLiteral("Retry"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+    writeFile(bundlePath + QStringLiteral("/pages/page-2.json"), QByteArray("{\"page\":2}"));
+    server.failNextPut(QStringLiteral("notes/") + documentId + QStringLiteral("/pages/page-2.json"));
+
+    const RunResult first = runSync(configFor(server));
+    ok &= check(first.finished && !first.timedOut, QStringLiteral("first sync finished"));
+    ok &= check(!server.has(QStringLiteral("notes/") + documentId
+                            + QStringLiteral("/pages/page-2.json")),
+                QStringLiteral("failed upload is missing on the server"));
+    ok &= check(!first.summary.warnings.isEmpty(), QStringLiteral("failure reported as a warning"));
+
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success,
+                QStringLiteral("retry succeeded: ") + second.summary.error);
+    ok &= check(server.has(QStringLiteral("notes/") + documentId
+                           + QStringLiteral("/pages/page-2.json")),
+                QStringLiteral("retry uploaded the missing file"));
+    ok &= check(server.data(QStringLiteral("notes/") + documentId
+                            + QStringLiteral("/pages/page-2.json"))
+                == QByteArray("{\"page\":2}"),
+                QStringLiteral("retried file has the right content"));
+
+    const RunResult third = runSync(configFor(server));
+    ok &= check(third.summary.success && third.summary.uploaded == 0,
+                QStringLiteral("converged run uploads nothing"));
+    return ok;
+}
+
+inline bool testFailedDeleteRetries()
+{
+    qDebug() << "=== Integration: failed remote delete retries and is not resurrected ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("99999999-9999-9999-9999-999999999999");
+    const QString bundlePath = makeBundle(QStringLiteral("DeleteRetry"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+    ok &= check(runSync(configFor(server)).summary.success, QStringLiteral("initial upload succeeded"));
+    ok &= check(server.hasDir(QStringLiteral("notes/") + documentId),
+                QStringLiteral("remote notebook exists"));
+
+    QDir(bundlePath).removeRecursively();
+    const QString remoteDir = QStringLiteral("notes/") + documentId;
+    server.failNextDelete(remoteDir);
+
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.finished && !second.timedOut, QStringLiteral("delete sync finished"));
+    ok &= check(server.hasDir(remoteDir), QStringLiteral("delete failure left the server copy"));
+    ok &= check(localBundles().isEmpty(), QStringLiteral("notebook not resurrected locally"));
+
+    const RunResult third = runSync(configFor(server));
+    ok &= check(third.summary.success,
+                QStringLiteral("delete retry succeeded: ") + third.summary.error);
+    ok &= check(!server.hasDir(remoteDir), QStringLiteral("remote notebook deleted on retry"));
+    ok &= check(localBundles().isEmpty(), QStringLiteral("no local notebook reappeared"));
+    return ok;
+}
+
+inline bool testCrossHostRedirectRejected()
+{
+    qDebug() << "=== Integration: cross-host redirect is rejected ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+    makeBundle(QStringLiteral("Redirect"), QStringLiteral("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"));
+    server.redirectNextRequestTo(QUrl(QStringLiteral("http://example.invalid/dav/")));
+
+    const RunResult result = runSync(configFor(server));
+    bool ok = check(result.finished && !result.timedOut, QStringLiteral("sync finished"));
+    ok &= check(!result.summary.success, QStringLiteral("redirect aborts the sync"));
+    ok &= check(!result.summary.error.isEmpty(), QStringLiteral("redirect failure has a message"));
+    return ok;
+}
+
+inline bool runAllTests()
+{
+    qDebug() << "\n========================================";
+    qDebug() << "Running WebDAV Sync Integration Tests";
+    qDebug() << "========================================";
+
+    QCoreApplication::setApplicationName(QStringLiteral("SpeedyNote-SyncIntegrationTests"));
+    QStandardPaths::setTestModeEnabled(true);
+    QNetworkProxyFactory::setUseSystemConfiguration(false);
+
+    // Make sure a configured auto-sync from the developer's settings cannot
+    // start mid-test.
+    WebDavSyncManager::instance()->saveSettings(WebDavSettings());
+
+    resetLocalData();
+
+    bool success = true;
+    success &= testUploadDownloadRoundtrip();
+    success &= testSharedPdf();
+    success &= testRemoteEditPullsDown();
+    success &= testConflictKeepBoth();
+    success &= testConflictKeepRemote();
+    success &= testAuthFailure();
+    success &= testHostilePdfReference();
+    success &= testHostileRemotePath();
+    success &= testFailedUploadRetries();
+    success &= testFailedDeleteRetries();
+    success &= testCrossHostRedirectRejected();
+
+    resetLocalData();
+    QDir(notebooksDir()).removeRecursively();
+    QDir(pdfsDir()).removeRecursively();
+    QFile::remove(stateFilePath());
+    // Drop the whole test-mode app data folder; its name is unique to this
+    // test binary, so no real settings or notebooks are touched.
+    QDir(QFileInfo(notebooksDir()).absolutePath()).removeRecursively();
+    QStandardPaths::setTestModeEnabled(false);
+
+    qDebug() << "========================================";
+    qDebug() << (success ? "All sync integration tests PASSED"
+                         : "Some sync integration tests FAILED");
+    qDebug() << "========================================\n";
+    return success;
+}
+
+}  // namespace SyncIntegrationTests

@@ -17,6 +17,8 @@
 #include "../dialogs/BatchImportDialog.h"
 #endif
 #include "../widgets/ExportProgressWidget.h"
+#include "../sync/WebDavSettingsDialog.h"
+#include "../../sync/WebDavSyncManager.h"
 #include "../../MainWindow.h"
 #include "../../core/NotebookLibrary.h"
 #include "../../core/SandboxPdfOwnership.h"
@@ -38,6 +40,7 @@
 #include <QFileDialog>
 #include <QApplication>
 #include <QScrollBar>
+#include <QTime>
 #include <QCloseEvent>
 #include <QMenu>
 #include <QMessageBox>
@@ -269,6 +272,9 @@ void Launcher::setupUi()
     
     // FAB
     setupFAB();
+
+    // WebDAV sync status wiring
+    setupSyncUi();
     
     // Export progress widget (Phase 3)
     setupExportProgress();
@@ -330,8 +336,28 @@ void Launcher::setupNavigation()
     m_searchBtn->setCheckable(true);
     navLayout->addWidget(m_searchBtn);
     
-    // Spacer to push buttons to top
+    // Spacer to push the sync controls to the bottom
     navLayout->addStretch();
+
+    // WebDAV sync controls
+    m_syncBtn = new LauncherNavButton(m_navSidebar);
+    m_syncBtn->setIconName("cloud");
+    m_syncBtn->setText(tr("Sync"));
+    m_syncBtn->setCheckable(false);
+    navLayout->addWidget(m_syncBtn);
+
+    m_cloudSettingsBtn = new LauncherNavButton(m_navSidebar);
+    m_cloudSettingsBtn->setIconName("settings");
+    m_cloudSettingsBtn->setText(tr("WebDAV"));
+    m_cloudSettingsBtn->setCheckable(false);
+    navLayout->addWidget(m_cloudSettingsBtn);
+
+    m_syncStatusLabel = new QLabel(m_navSidebar);
+    m_syncStatusLabel->setObjectName("LauncherSyncStatus");
+    m_syncStatusLabel->setWordWrap(true);
+    m_syncStatusLabel->setMaximumWidth(LauncherNavButton::EXPANDED_WIDTH);
+    m_syncStatusLabel->setStyleSheet(QStringLiteral("color: gray; font-size: 10px;"));
+    navLayout->addWidget(m_syncStatusLabel);
     
     // Connect navigation buttons
     connect(m_returnBtn, &LauncherNavButton::clicked, this, [this]() {
@@ -358,6 +384,18 @@ void Launcher::setupNavigation()
     connect(m_searchBtn, &LauncherNavButton::clicked, this, [this]() {
         switchToView(View::Search);
     });
+
+    connect(m_syncBtn, &LauncherNavButton::clicked, this, [this]() {
+        auto* manager = Sync::WebDavSyncManager::instance();
+        if (!manager->isEnabled() || !manager->isConfigured()) {
+            openWebDavSettings();
+            return;
+        }
+        manager->syncNow(Sync::Trigger::Manual);
+    });
+
+    connect(m_cloudSettingsBtn, &LauncherNavButton::clicked, this,
+            &Launcher::openWebDavSettings);
 }
 
 // ============================================================================
@@ -656,6 +694,15 @@ void Launcher::setNavigationCompact(bool compact)
     m_timelineBtn->setCompact(compact);
     m_starredBtn->setCompact(compact);
     m_searchBtn->setCompact(compact);
+    if (m_syncBtn) {
+        m_syncBtn->setCompact(compact);
+    }
+    if (m_cloudSettingsBtn) {
+        m_cloudSettingsBtn->setCompact(compact);
+    }
+    if (m_syncStatusLabel) {
+        m_syncStatusLabel->setVisible(!compact);
+    }
     
     // Update sidebar width
     if (compact) {
@@ -2066,3 +2113,88 @@ QStringList Launcher::survivingNotebookBundles(const QStringList& bundlesBeingDe
 }
 #endif
 
+
+// ============================================================================
+// WebDAV Sync
+// ============================================================================
+
+void Launcher::setupSyncUi()
+{
+    auto* manager = Sync::WebDavSyncManager::instance();
+
+    connect(manager, &Sync::WebDavSyncManager::syncStarted, this,
+            [this](Sync::Trigger) {
+                if (m_syncBtn) {
+                    m_syncBtn->setEnabled(false);
+                }
+                if (m_syncStatusLabel) {
+                    m_syncStatusLabel->setText(tr("Syncing..."));
+                }
+            });
+
+    connect(manager, &Sync::WebDavSyncManager::syncProgress, this,
+            [this](const Sync::SyncProgress& progress) {
+                if (m_syncStatusLabel && !progress.detail.isEmpty()) {
+                    m_syncStatusLabel->setText(progress.detail);
+                }
+            });
+
+    connect(manager, &Sync::WebDavSyncManager::syncFinished, this,
+            [this](const Sync::SyncSummary& summary) {
+                if (m_syncBtn) {
+                    m_syncBtn->setEnabled(true);
+                }
+                if (!m_syncStatusLabel) {
+                    return;
+                }
+                if (summary.cancelled) {
+                    m_syncStatusLabel->setText(tr("Sync cancelled"));
+                } else if (!summary.error.isEmpty()) {
+                    m_syncStatusLabel->setText(tr("Sync failed"));
+                } else if (!summary.warnings.isEmpty()) {
+                    m_syncStatusLabel->setText(
+                        tr("Synced with warnings at %1").arg(QTime::currentTime().toString(
+                            QStringLiteral("HH:mm"))));
+                } else {
+                    m_syncStatusLabel->setText(
+                        tr("Synced at %1").arg(QTime::currentTime().toString(
+                            QStringLiteral("HH:mm"))));
+                }
+            });
+
+    connect(manager, &Sync::WebDavSyncManager::settingsChanged, this,
+            [this]() { updateSyncStatusLabel(); });
+
+    updateSyncStatusLabel();
+}
+
+void Launcher::openWebDavSettings()
+{
+    WebDavSettingsDialog dialog(this);
+    if (dialog.exec() == QDialog::Accepted) {
+        updateSyncStatusLabel();
+    }
+}
+
+void Launcher::updateSyncStatusLabel()
+{
+    if (!m_syncStatusLabel) {
+        return;
+    }
+    auto* manager = Sync::WebDavSyncManager::instance();
+    if (!manager->isEnabled()) {
+        m_syncStatusLabel->setText(tr("Sync is off"));
+        return;
+    }
+    if (!manager->isConfigured()) {
+        m_syncStatusLabel->setText(tr("WebDAV not configured"));
+        return;
+    }
+
+    const Sync::WebDavSettings settings = manager->settings();
+    QString text = settings.url.host();
+    if (settings.intervalMinutes > 0) {
+        text += tr("\nEvery %1 min").arg(settings.intervalMinutes);
+    }
+    m_syncStatusLabel->setText(text);
+}

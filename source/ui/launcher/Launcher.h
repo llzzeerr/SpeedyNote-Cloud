@@ -157,6 +157,11 @@ private:
     void showSnbxExportDialog(const QStringList& bundlePaths);
     void showExportDialog(const QStringList& bundlePaths, bool preferSnbx);
     
+    // === WebDAV Sync ===
+    void setupSyncUi();
+    void openWebDavSettings();
+    void updateSyncStatusLabel();
+
     // === Export Progress (Phase 3) ===
     void setupExportProgress();
     void onExportProgress(const QString& currentFile, int current, int total, int queuedJobs);
@@ -184,6 +189,9 @@ private:
     LauncherNavButton* m_timelineBtn = nullptr;
     LauncherNavButton* m_starredBtn = nullptr;
     LauncherNavButton* m_searchBtn = nullptr;
+    LauncherNavButton* m_syncBtn = nullptr;
+    LauncherNavButton* m_cloudSettingsBtn = nullptr;
+    QLabel* m_syncStatusLabel = nullptr;
     
     // Timeline view
     QWidget* m_timelineView = nullptr;

@@ -70,6 +70,7 @@
 - **Link objects** - create clickable links to markdown notes, URLs, or positions
 - **Markdown notes** - attach rich text notes to any page or position
 - **Multi-tab editing** - work on multiple documents simultaneously
+- **WebDAV sync** - two-way sync of notebooks and PDFs with Nextcloud, ownCloud, or any WebDAV server
 
 ---
 
@@ -125,6 +126,52 @@ Download the latest release from **[GitHub Releases](https://github.com/alpha-li
 **Option 3: Build from source** - See [iPadOS Build Guide](./docs/build_docs/IOS_BUILD_GUIDE.md)
 
 > iPadOS builds require a jailbroken device or TrollStore. App Store distribution is not available at this time.
+
+---
+
+## WebDAV Sync
+
+This fork adds optional two-way synchronisation with a WebDAV server
+(Nextcloud, ownCloud, Hetzner Storage Box, or anything else speaking WebDAV).
+
+- Open the Launcher and click **WebDAV** to configure the server URL, account,
+  auto-sync interval, and conflict policy.
+- **Sync** synchronises on demand; with an interval set, it also runs on a timer
+  while the app is open.
+- Notes and PDFs are stored separately on the server:
+  - `notes/<notebook-id>/...` - the notebook bundle
+  - `pdfs/<sha256-prefix>_<name>.pdf` - full-size PDFs, content-addressed and shared
+    between notebooks
+- Conflicts are shown per notebook with *keep local*, *keep server*, and
+  *keep both* options. Choosing "automatically keep the newer version" in the
+  settings skips the prompt and picks the side with the newer modification time.
+- The password is stored obfuscated in the app settings (not encrypted), or you
+  can disable **Save password** and enter it again each session.
+
+Sync covers notebooks in SpeedyNote's managed library folder
+(`QStandardPaths::AppDataLocation/notebooks`). Downloaded PDFs live under
+`QStandardPaths::AppDataLocation/pdfs`.
+
+Notes and limitations:
+
+- Failed transfers are retried on the next run; they are never recorded as
+  successfully synced.
+- Redirects are only followed within the configured server (same host), so
+  credentials are never sent elsewhere. Remote paths that would escape the
+  notebook folder or the `pdfs/` folder are ignored with a warning.
+- Plain HTTP is intended for local testing only. Android blocks cleartext HTTP
+  for apps targeting current SDKs, so use an `https://` URL there.
+- Syncing replaces notebook files on disk. Close a notebook in the other window
+  before syncing if you are not sure which copy is current.
+
+To run the sync tests:
+
+```bash
+./speedynote --test-sync              # three-way planning rules
+./speedynote --test-sync-integration  # end-to-end runs against a local WebDAV test server
+```
+
+Both require a debug build (`-DENABLE_DEBUG_OUTPUT=ON`).
 
 ---
 

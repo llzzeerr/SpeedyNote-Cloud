@@ -989,6 +989,10 @@ set(UI_SOURCES
     source/ui/widgets/PdfSearchBar.cpp
     source/ui/widgets/ExpandableToolButton.cpp
     source/ui/widgets/ViewportScrollBar.cpp
+    # WebDAV sync UI
+    source/ui/sync/WebDavSettingsDialog.cpp
+    source/ui/sync/SyncConflictDialog.cpp
+    source/ui/sync/SyncUiController.cpp
     # Subtoolbars
     source/ui/subtoolbars/SubToolbar.cpp
     
@@ -1050,6 +1054,15 @@ set(SHARING_SOURCES
     source/sharing/NotebookExporter.cpp
     source/sharing/NotebookImporter.cpp
     thirdparty/miniz/miniz.c
+)
+
+# WebDAV synchronisation (settings, planner, client, engine, manager)
+set(SYNC_SOURCES
+    source/sync/SyncTypes.cpp
+    source/sync/SyncPlanner.cpp
+    source/sync/WebDavClient.cpp
+    source/sync/WebDavSyncEngine.cpp
+    source/sync/WebDavSyncManager.cpp
 )
 
 # Batch operations module (CLI and bulk export/import)
@@ -1187,6 +1200,7 @@ set(APP_SOURCES
         ${UI_SOURCES}
         ${PDF_SOURCES}
     ${SHARING_SOURCES}
+    ${SYNC_SOURCES}
     ${BATCH_SOURCES}
     ${CLI_SOURCES}
     ${PLATFORM_SOURCES}

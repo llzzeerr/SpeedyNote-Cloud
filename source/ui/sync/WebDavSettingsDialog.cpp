@@ -1,0 +1,195 @@
+#include "WebDavSettingsDialog.h"
+
+#include "../../sync/WebDavClient.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QVBoxLayout>
+
+using Sync::WebDavClient;
+using Sync::WebDavSettings;
+using Sync::WebDavSyncManager;
+
+WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
+    : QDialog(parent)
+{
+    setWindowTitle(tr("WebDAV Sync"));
+    resize(520, 430);
+
+    auto* mainLayout = new QVBoxLayout(this);
+    auto* form = new QFormLayout();
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+
+    m_enabledCheck = new QCheckBox(tr("Enable WebDAV sync"), this);
+    form->addRow(QString(), m_enabledCheck);
+
+    m_urlEdit = new QLineEdit(this);
+    m_urlEdit->setPlaceholderText(
+        QStringLiteral("https://cloud.example.com/remote.php/dav/files/user/Notes/"));
+    form->addRow(tr("Server URL:"), m_urlEdit);
+
+    m_userEdit = new QLineEdit(this);
+    form->addRow(tr("Username:"), m_userEdit);
+
+    m_passwordEdit = new QLineEdit(this);
+    m_passwordEdit->setEchoMode(QLineEdit::Password);
+    form->addRow(tr("Password:"), m_passwordEdit);
+
+    auto* passwordRow = new QHBoxLayout();
+    m_showPasswordCheck = new QCheckBox(tr("Show password"), this);
+    m_savePasswordCheck = new QCheckBox(tr("Save password"), this);
+    passwordRow->addWidget(m_showPasswordCheck);
+    passwordRow->addWidget(m_savePasswordCheck);
+    passwordRow->addStretch();
+    form->addRow(QString(), passwordRow);
+
+    m_allowInsecureCheck = new QCheckBox(
+        tr("Allow HTTP and self-signed certificates (not recommended)"), this);
+    form->addRow(QString(), m_allowInsecureCheck);
+
+    m_intervalSpin = new QSpinBox(this);
+    m_intervalSpin->setRange(0, 24 * 60);
+    m_intervalSpin->setSuffix(tr(" min"));
+    m_intervalSpin->setSpecialValueText(tr("Off"));
+    form->addRow(tr("Auto-sync interval:"), m_intervalSpin);
+
+    m_startupCheck = new QCheckBox(tr("Sync when SpeedyNote starts"), this);
+    form->addRow(QString(), m_startupCheck);
+
+    m_conflictCombo = new QComboBox(this);
+    m_conflictCombo->addItem(tr("Ask me"), QStringLiteral("ask"));
+    m_conflictCombo->addItem(tr("Automatically keep the newer version"),
+                             QStringLiteral("newer"));
+    form->addRow(tr("On conflict:"), m_conflictCombo);
+
+    mainLayout->addLayout(form);
+
+    auto* testRow = new QHBoxLayout();
+    m_testButton = new QPushButton(tr("Test connection"), this);
+    m_testStatus = new QLabel(this);
+    m_testStatus->setWordWrap(true);
+    testRow->addWidget(m_testButton);
+    testRow->addWidget(m_testStatus, 1);
+    mainLayout->addLayout(testRow);
+
+    auto* hint = new QLabel(
+        tr("Notes and PDFs are stored separately: notes under notes/, PDFs under pdfs/ "
+           "in the configured folder."),
+        this);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color: gray;"));
+    mainLayout->addWidget(hint);
+
+    mainLayout->addStretch();
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    mainLayout->addWidget(buttons);
+
+    connect(m_testButton, &QPushButton::clicked, this, &WebDavSettingsDialog::testConnection);
+    connect(m_showPasswordCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        m_passwordEdit->setEchoMode(checked ? QLineEdit::Normal : QLineEdit::Password);
+    });
+    connect(buttons, &QDialogButtonBox::accepted, this, &WebDavSettingsDialog::onAccepted);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    loadSettings();
+}
+
+void WebDavSettingsDialog::loadSettings()
+{
+    const WebDavSettings settings = WebDavSyncManager::instance()->settings();
+    m_enabledCheck->setChecked(settings.enabled);
+    m_urlEdit->setText(settings.url.toString());
+    m_userEdit->setText(settings.username);
+    m_passwordEdit->setText(settings.password);
+    m_savePasswordCheck->setChecked(settings.savePassword);
+    m_allowInsecureCheck->setChecked(settings.allowInsecure);
+    m_intervalSpin->setValue(settings.intervalMinutes);
+    m_startupCheck->setChecked(settings.syncOnStartup);
+    const int conflictIndex =
+        m_conflictCombo->findData(settings.conflictPolicy);
+    m_conflictCombo->setCurrentIndex(conflictIndex >= 0 ? conflictIndex : 0);
+}
+
+WebDavSettings WebDavSettingsDialog::settingsFromUi() const
+{
+    WebDavSettings settings;
+    settings.enabled = m_enabledCheck->isChecked();
+    settings.url = QUrl(m_urlEdit->text().trimmed());
+    settings.username = m_userEdit->text();
+    settings.password = m_passwordEdit->text();
+    settings.savePassword = m_savePasswordCheck->isChecked();
+    settings.allowInsecure = m_allowInsecureCheck->isChecked();
+    settings.intervalMinutes = m_intervalSpin->value();
+    settings.syncOnStartup = m_startupCheck->isChecked();
+    settings.conflictPolicy = m_conflictCombo->currentData().toString();
+    return settings;
+}
+
+void WebDavSettingsDialog::onAccepted()
+{
+    const WebDavSettings settings = settingsFromUi();
+    if (settings.enabled) {
+        QString error;
+        const QUrl baseUrl = WebDavClient::normaliseBaseUrl(settings.url, &error);
+        if (!baseUrl.isValid()) {
+            QMessageBox::warning(this, tr("WebDAV Sync"), error);
+            return;
+        }
+        if (baseUrl.scheme() == QLatin1String("http") && !settings.allowInsecure) {
+            QMessageBox::warning(
+                this, tr("WebDAV Sync"),
+                tr("This URL uses plain HTTP. Enable \"Allow HTTP and self-signed "
+                   "certificates\" if you really want to sync without TLS."));
+            return;
+        }
+    }
+    WebDavSyncManager::instance()->saveSettings(settings);
+    accept();
+}
+
+void WebDavSettingsDialog::testConnection()
+{
+    const WebDavSettings settings = settingsFromUi();
+    QString error;
+    const QUrl baseUrl = WebDavClient::normaliseBaseUrl(settings.url, &error);
+    if (!baseUrl.isValid()) {
+        m_testStatus->setText(error);
+        return;
+    }
+
+    WebDavClient::Config config;
+    config.baseUrl = baseUrl;
+    config.username = settings.username;
+    config.password = settings.password;
+    config.allowInsecure = settings.allowInsecure;
+
+    m_testButton->setEnabled(false);
+    m_testStatus->setText(tr("Testing..."));
+
+    auto* client = new WebDavClient(this);
+    client->setConfig(config);
+    client->list(QString(), false,
+                 [this, client](bool ok, const QVector<Sync::WebDavEntry>&, const QString& error,
+                                int) {
+        if (!isVisible()) {
+            client->deleteLater();
+            return;
+        }
+        m_testButton->setEnabled(true);
+        if (ok) {
+            m_testStatus->setText(tr("Connection successful."));
+        } else {
+            m_testStatus->setText(tr("Connection failed: %1").arg(error));
+        }
+        client->deleteLater();
+    });
+}
