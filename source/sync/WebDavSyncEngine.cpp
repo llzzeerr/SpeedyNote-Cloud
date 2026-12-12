@@ -215,6 +215,13 @@ void WebDavSyncEngine::scanLocalNotebooks()
             continue;
         }
 
+        QString notebookId;
+        if (!ensureNotebookId(bundlePath, &notebookId)) {
+            addWarning(tr("Skipped notebook without a valid document.json: %1")
+                           .arg(bundlePath));
+            continue;
+        }
+
         LocalNotebookSnapshot snapshot = scanNotebook(bundlePath);
         if (!snapshot.isValid()) {
             addWarning(tr("Skipped notebook without a valid document.json: %1")
@@ -257,6 +264,44 @@ bool WebDavSyncEngine::isTemporaryBundle(const QString& bundlePath)
     const QString absolute = QDir(bundlePath).absolutePath();
     return absolute.startsWith(appData + QLatin1String("/temp_session/"))
         || absolute.contains(QLatin1String("/.sync-"));
+}
+
+bool WebDavSyncEngine::ensureNotebookId(const QString& bundlePath, QString* idOut)
+{
+    const QString manifestPath =
+        QDir(bundlePath).absoluteFilePath(QStringLiteral("document.json"));
+    QFile file(manifestPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    file.close();
+    if (!doc.isObject()) {
+        return false;
+    }
+
+    QJsonObject obj = doc.object();
+    QString id = obj.value(QStringLiteral("notebook_id")).toString();
+    if (id.isEmpty()) {
+        // Legacy bundles used "id"; reuse it when it is already a UUID so both
+        // devices agree on the identity and the server does not collect copies.
+        const QString legacy = obj.value(QStringLiteral("id")).toString();
+        if (isValidDocumentId(legacy)) {
+            id = legacy;
+        }
+    }
+    if (id.isEmpty()) {
+        id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        obj[QStringLiteral("notebook_id")] = id;
+        if (!writeJsonFile(manifestPath, obj)) {
+            addWarning(tr("Could not add a notebook ID to %1").arg(bundlePath));
+            return false;
+        }
+        appendLog(QStringLiteral("assigned notebook id %1 to %2").arg(id, bundlePath));
+    }
+
+    *idOut = id;
+    return true;
 }
 
 LocalNotebookSnapshot WebDavSyncEngine::scanNotebook(const QString& bundlePath) const
@@ -1238,6 +1283,11 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
         if (source.bundled) {
             continue;
         }
+        // A notebook without a PDF has an empty pdf_path; that is normal and
+        // must not be reported as a missing file.
+        if (source.path.isEmpty() && source.relativePath.isEmpty()) {
+            continue;
+        }
         QString resolved = source.path;
         if (resolved.isEmpty() || !QFileInfo::exists(resolved)) {
             if (!source.relativePath.isEmpty()) {
@@ -1246,8 +1296,9 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
         }
         const QFileInfo info(resolved);
         if (resolved.isEmpty() || !info.exists() || !info.isFile()) {
-            addWarning(tr("PDF is missing for notebook %1").arg(
-                QFileInfo(bundlePath).fileName()));
+            addWarning(tr("The PDF for notebook %1 is missing: %2")
+                           .arg(QFileInfo(bundlePath).fileName(),
+                                source.path.isEmpty() ? source.relativePath : source.path));
             continue;
         }
 
@@ -1294,6 +1345,12 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
 
     const NotebookSyncManifest existing = NotebookSyncManifest::load(bundlePath);
     const bool changed = existing.toJson() != manifest.toJson();
+    const QString manifestPath =
+        QDir(bundlePath).absoluteFilePath(QStringLiteral("sync.json"));
+    // Nothing to map and no older manifest: leave the bundle untouched.
+    if (manifest.pdfs.isEmpty() && !QFileInfo::exists(manifestPath)) {
+        return transfers;
+    }
     if (changed) {
         if (manifest.save(bundlePath)) {
             *manifestChanged = true;

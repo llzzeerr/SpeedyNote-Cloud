@@ -37,6 +37,7 @@ private:
     QCheckBox* m_savePasswordCheck = nullptr;
     QCheckBox* m_allowInsecureCheck = nullptr;
     QSpinBox* m_intervalSpin = nullptr;
+    QCheckBox* m_afterChangesCheck = nullptr;
     QCheckBox* m_startupCheck = nullptr;
     QComboBox* m_conflictCombo = nullptr;
     QPushButton* m_testButton = nullptr;

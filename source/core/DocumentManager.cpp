@@ -537,6 +537,8 @@ bool DocumentManager::doSave(Document* doc, const QString& path)
     
     // Phase P.2.8: Update NotebookLibrary for launcher
     NotebookLibrary::instance()->addToRecent(bundlePath);
+    // Lets WebDAV sync pick the new state up automatically.
+    NotebookLibrary::instance()->notifyNotebookSaved(bundlePath);
     
     emit documentSaved(doc);
     return true;
@@ -740,6 +742,7 @@ int DocumentManager::autoSaveModifiedDocuments()
             
             // Add to NotebookLibrary so it appears in Launcher
             NotebookLibrary::instance()->addToRecent(savePath);
+            NotebookLibrary::instance()->notifyNotebookSaved(savePath);
             
             savedCount++;
             

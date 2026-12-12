@@ -159,6 +159,8 @@ static QFileDialog::Options bundleDialogOptions()
 // #include "HandwritingLineEdit.h"
 #include "ControlPanelDialog.h"  // Phase CP.1: Re-enabled with cleaned up tabs
 #include "ui/dialogs/DocumentSettingsDialog.h"  // Per-document override panel
+#include "ui/sync/WebDavSettingsDialog.h"
+#include "sync/WebDavSyncManager.h"
 #include "ui/dialogs/CopyPagesToDocDialog.h"  // Plan D1: cross-document page copy
 // #include "LauncherWindow.h" // Phase 3.1: Disconnected - LauncherWindow will be re-linked later
 
@@ -1056,6 +1058,28 @@ void MainWindow::setupUi() {
     connect(openControlPanelAction, &QAction::triggered, this, [this]() {
         // Phase CP.1: Open the cleaned-up Control Panel dialog
         ControlPanelDialog dialog(this, this);
+        dialog.exec();
+    });
+
+    // WebDAV sync is reachable from inside a notebook as well as from the
+    // Launcher, so it works the same on tablets where the Launcher is not
+    // part of the editing flow.
+    overflowMenu->addSeparator();
+    QAction *syncNowAction = overflowMenu->addAction(tr("Sync Now (WebDAV)"));
+    connect(syncNowAction, &QAction::triggered, this, []() {
+        auto* manager = Sync::WebDavSyncManager::instance();
+        if (!manager->isEnabled() || !manager->isConfigured()) {
+            WebDavSettingsDialog dialog;
+            if (dialog.exec() != QDialog::Accepted) {
+                return;
+            }
+        }
+        Sync::WebDavSyncManager::instance()->syncNow(Sync::Trigger::Manual);
+    });
+
+    QAction *webDavSettingsAction = overflowMenu->addAction(tr("WebDAV Settings..."));
+    connect(webDavSettingsAction, &QAction::triggered, this, [this]() {
+        WebDavSettingsDialog dialog(this);
         dialog.exec();
     });
     

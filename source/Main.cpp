@@ -1279,13 +1279,6 @@ int main(int argc, char* argv[])
     QTranslator translator;
     loadTranslations(app, translator);
 
-    // ========== WebDAV Sync ==========
-    // The manager owns the WebDAV settings and the auto-sync timer for the
-    // whole process; the controller binds its progress/conflict UI to whatever
-    // window is active. Created before the Launcher so a startup sync can run.
-    Sync::WebDavSyncManager::instance();
-    new SyncUiController(&app);
-
     // ========== Initialize Tool Settings ==========
     // Note: the old global minimum stroke width has moved to per-preset state
     // on PenSubToolbar.  The legacy `tools/minStrokeWidth` key is read there
@@ -1394,6 +1387,17 @@ int main(int argc, char* argv[])
         return result;
     }
 #endif
+
+    // ========== WebDAV Sync ==========
+    // The manager owns the WebDAV settings and the auto-sync timer for the
+    // whole process; the controller binds its progress/conflict UI to whatever
+    // window is active. Created before the Launcher so a startup sync can run.
+    //
+    // Deliberately after the debug test dispatch: constructing the manager
+    // pulls in the notebook library, which must not load the real library
+    // before the tests switch QStandardPaths to test mode.
+    Sync::WebDavSyncManager::instance();
+    new SyncUiController(&app);
 
     // ========== Single Instance Check ==========
     if (MainWindow::isInstanceRunning()) {

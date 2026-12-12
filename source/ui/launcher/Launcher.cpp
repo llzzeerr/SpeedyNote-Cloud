@@ -2144,6 +2144,14 @@ void Launcher::setupSyncUi()
                 if (m_syncBtn) {
                     m_syncBtn->setEnabled(true);
                 }
+                // A sync can add notebooks (downloads) or remove them (server
+                // deletions), so the visible lists must be rebuilt.
+                if (m_timelineModel) {
+                    m_timelineModel->reload();
+                }
+                if (m_starredView) {
+                    m_starredView->reload();
+                }
                 if (!m_syncStatusLabel) {
                     return;
                 }

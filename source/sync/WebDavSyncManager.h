@@ -13,6 +13,7 @@
 #include "SyncTypes.h"
 #include "WebDavClient.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QUrl>
 
@@ -33,6 +34,7 @@ struct WebDavSettings {
     bool allowInsecure = false;
     int intervalMinutes = 0;  ///< 0 = timer disabled
     bool syncOnStartup = false;
+    bool syncAfterChanges = true;  ///< Sync shortly after a notebook is saved
     QString conflictPolicy = QStringLiteral("ask");  ///< "ask" or "newer"
 };
 
@@ -47,6 +49,11 @@ public:
     WebDavSettings settings() const;
     void saveSettings(const WebDavSettings& settings);
     void reloadSettings();
+
+    /// Milliseconds between the last notebook save and the automatic sync.
+    static constexpr int kChangeSyncDelayMs = 15000;
+    /// Minimum spacing between automatic (save-triggered) syncs.
+    static constexpr int kChangeSyncMinIntervalMs = 60000;
 
     bool isConfigured() const;
     bool isEnabled() const;
@@ -78,6 +85,7 @@ private:
 
     WebDavSettings loadSettings() const;
     void startTimer();
+    void scheduleChangeSync();
     void finishWithError(Trigger trigger, const QString& error);
     QVector<ConflictResolution> resolveWithPolicy(const QVector<SyncConflict>& conflicts) const;
 
@@ -87,6 +95,8 @@ private:
     WebDavSettings m_settings;
     QString m_sessionPassword;  ///< Kept when the user opts out of saving it
     QTimer* m_timer = nullptr;
+    QTimer* m_changeTimer = nullptr;  ///< Debounces syncs after notebook saves
+    QElapsedTimer m_lastChangeSync;   ///< Rate-limits auto syncs while editing
     WebDavSyncEngine* m_engine = nullptr;
     ConflictHandler m_conflictHandler;
     bool m_syncing = false;

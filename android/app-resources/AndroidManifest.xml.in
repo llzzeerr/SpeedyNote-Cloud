@@ -41,6 +41,7 @@
         android:allowBackup="true"
         android:fullBackupOnly="false"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
         <!-- Main activity - custom class to handle PDF picker results -->

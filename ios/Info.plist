@@ -27,6 +27,20 @@
     <string>AppIcon</string>
 
     <!-- ================================================================ -->
+    <!-- Network                                                          -->
+    <!-- ================================================================ -->
+    <!-- WebDAV sync defaults to HTTPS. The settings dialog lets the user -->
+    <!-- opt into plain HTTP for a self-hosted server; without this        -->
+    <!-- exception App Transport Security would block those requests.      -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+
+    <!-- ================================================================ -->
     <!-- Device and OS Requirements                                       -->
     <!-- ================================================================ -->
     <!-- iPad only (2 = iPad). No iPhone support. -->

@@ -59,6 +59,13 @@ QList<NotebookInfo> NotebookLibrary::recentNotebooks() const
     return sorted;
 }
 
+void NotebookLibrary::notifyNotebookSaved(const QString& bundlePath)
+{
+    if (!bundlePath.isEmpty()) {
+        emit notebookSaved(bundlePath);
+    }
+}
+
 void NotebookLibrary::addToRecent(const QString& bundlePath)
 {
     // Check if already exists

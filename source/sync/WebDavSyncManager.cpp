@@ -1,6 +1,7 @@
 #include "WebDavSyncManager.h"
 
 #include "WebDavSyncEngine.h"
+#include "../core/NotebookLibrary.h"
 
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -26,6 +27,7 @@ WebDavSyncManager* WebDavSyncManager::instance()
 WebDavSyncManager::WebDavSyncManager(QObject* parent)
     : QObject(parent)
     , m_timer(new QTimer(this))
+    , m_changeTimer(new QTimer(this))
 {
     m_settings = loadSettings();
     m_timer->setSingleShot(false);
@@ -35,6 +37,20 @@ WebDavSyncManager::WebDavSyncManager(QObject* parent)
         }
     });
     startTimer();
+
+    // A notebook that was just saved is exactly the work the user expects to
+    // reach the server, so sync shortly after saves instead of waiting for the
+    // user to press Sync. Saves arrive in bursts while drawing, hence the
+    // debounce.
+    m_changeTimer->setSingleShot(true);
+    connect(m_changeTimer, &QTimer::timeout, this, [this]() {
+        if (m_settings.enabled && m_settings.syncAfterChanges && isConfigured()) {
+            m_lastChangeSync.restart();
+            syncNow(Trigger::Change);
+        }
+    });
+    connect(NotebookLibrary::instance(), &NotebookLibrary::notebookSaved, this,
+            [this](const QString&) { scheduleChangeSync(); });
 
     if (m_settings.enabled && m_settings.syncOnStartup && isConfigured()) {
         QTimer::singleShot(kStartupSyncDelayMs, this, [this]() {
@@ -65,6 +81,8 @@ WebDavSettings WebDavSyncManager::loadSettings() const
     settings.allowInsecure = store.value(QStringLiteral("allow_insecure"), false).toBool();
     settings.intervalMinutes = store.value(QStringLiteral("interval_minutes"), 0).toInt();
     settings.syncOnStartup = store.value(QStringLiteral("sync_on_startup"), false).toBool();
+    settings.syncAfterChanges =
+        store.value(QStringLiteral("sync_after_changes"), true).toBool();
     settings.conflictPolicy =
         store.value(QStringLiteral("conflict_policy"), QStringLiteral("ask")).toString();
     if (settings.savePassword) {
@@ -92,6 +110,7 @@ void WebDavSyncManager::saveSettings(const WebDavSettings& settings)
     store.setValue(QStringLiteral("allow_insecure"), settings.allowInsecure);
     store.setValue(QStringLiteral("interval_minutes"), settings.intervalMinutes);
     store.setValue(QStringLiteral("sync_on_startup"), settings.syncOnStartup);
+    store.setValue(QStringLiteral("sync_after_changes"), settings.syncAfterChanges);
     store.setValue(QStringLiteral("conflict_policy"), settings.conflictPolicy);
     store.endGroup();
     store.sync();
@@ -105,6 +124,27 @@ void WebDavSyncManager::reloadSettings()
     m_settings = loadSettings();
     startTimer();
     emit settingsChanged();
+}
+
+void WebDavSyncManager::scheduleChangeSync()
+{
+    if (!m_settings.enabled || !m_settings.syncAfterChanges || !isConfigured()) {
+        return;
+    }
+    // Do not start a timer while a run is in flight: the save that landed
+    // mid-sync is covered by the next periodic run, and restarting here would
+    // pile up syncs behind long transfers.
+    if (m_syncing || m_changeTimer->isActive()) {
+        return;
+    }
+    // While the user is writing, autosave fires repeatedly. Keep automatic
+    // syncs to at most one per kChangeSyncMinIntervalMs.
+    if (m_lastChangeSync.isValid()
+        && m_lastChangeSync.elapsed() < kChangeSyncMinIntervalMs) {
+        m_changeTimer->start(int(kChangeSyncMinIntervalMs - m_lastChangeSync.elapsed()));
+        return;
+    }
+    m_changeTimer->start(kChangeSyncDelayMs);
 }
 
 void WebDavSyncManager::startTimer()

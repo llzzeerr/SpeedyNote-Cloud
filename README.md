@@ -136,8 +136,13 @@ This fork adds optional two-way synchronisation with a WebDAV server
 
 - Open the Launcher and click **WebDAV** to configure the server URL, account,
   auto-sync interval, and conflict policy.
-- **Sync** synchronises on demand; with an interval set, it also runs on a timer
-  while the app is open.
+- **Sync** synchronises on demand. With **Sync automatically after saving**
+  enabled (the default) a sync runs about 15 seconds after you save a notebook,
+  so blank notebooks, PDF annotations and every other edit reach the server
+  without pressing anything. An optional interval adds a periodic run, and
+  **Sync when SpeedyNote starts** syncs at launch.
+- Inside a notebook, the overflow menu offers **Sync Now (WebDAV)** and
+  **WebDAV Settings...**, so the feature is reachable on tablets as well.
 - Notes and PDFs are stored separately on the server:
   - `notes/<notebook-id>/...` - the notebook bundle
   - `pdfs/<sha256-prefix>_<name>.pdf` - full-size PDFs, content-addressed and shared

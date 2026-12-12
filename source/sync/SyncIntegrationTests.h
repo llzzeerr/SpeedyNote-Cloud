@@ -15,6 +15,7 @@
 #include "WebDavSyncManager.h"
 #include "WebDavTestServer.h"
 #include "../core/NotebookLibrary.h"
+#include "WebDavSyncManager.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -242,12 +243,56 @@ inline bool testNotebookOutsideManagedFolder()
     ok &= check(server.has(QStringLiteral("notes/") + documentId
                            + QStringLiteral("/pages/page-1.json")),
                 QStringLiteral("page file uploaded from its own folder"));
+    ok &= check(!server.has(QStringLiteral("notes/") + documentId
+                            + QStringLiteral("/sync.json")),
+                QStringLiteral("no PDF manifest written for a notebook without a PDF"));
+    ok &= check(result.summary.warnings.isEmpty(),
+                QStringLiteral("no warnings for a notebook without a PDF: ")
+                    + result.summary.warnings.join(QStringLiteral(" | ")));
 
     // A second run must not upload anything again.
     const RunResult second = runSync(configFor(server));
     ok &= check(second.summary.success && second.summary.uploaded == 0,
                 QStringLiteral("rerun is a no-op"));
 
+    NotebookLibrary::instance()->removeFromRecent(bundlePath);
+    return ok;
+}
+
+inline bool testLegacyBundleGetsId()
+{
+    qDebug() << "=== Integration: legacy bundle without a notebook id ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    QTemporaryDir externalRoot;
+    const QString bundlePath = externalRoot.filePath(QStringLiteral("Legacy.snb"));
+    QDir().mkpath(bundlePath);
+    // Written by an old version: no notebook_id.
+    writeFile(bundlePath + QStringLiteral("/document.json"),
+              QByteArray("{\"name\":\"Legacy\",\"mode\":\"paged\"}"));
+    writeFile(bundlePath + QStringLiteral("/pages/page-1.json"), QByteArray("{\"page\":1}"));
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+
+    const RunResult result = runSync(configFor(server));
+    bool ok = check(result.summary.success,
+                    QStringLiteral("sync succeeded: ") + result.summary.error);
+    ok &= check(result.summary.localNotebooks == 1,
+                QStringLiteral("legacy notebook was scanned"));
+
+    const QJsonObject manifest = readJson(bundlePath + QStringLiteral("/document.json"));
+    const QString assignedId = manifest.value(QStringLiteral("notebook_id")).toString();
+    ok &= check(assignedId.size() == 36, QStringLiteral("a notebook id was written back"));
+    ok &= check(server.has(QStringLiteral("notes/") + assignedId
+                           + QStringLiteral("/document.json")),
+                QStringLiteral("legacy notebook uploaded under the new id"));
+
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success && second.summary.uploaded == 0,
+                QStringLiteral("the assigned id is stable across runs"));
     NotebookLibrary::instance()->removeFromRecent(bundlePath);
     return ok;
 }
@@ -743,6 +788,64 @@ inline bool testCrossHostRedirectRejected()
     return ok;
 }
 
+inline bool testAutoSyncAfterSave()
+{
+    qDebug() << "=== Integration: saving a notebook triggers a sync ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("f0f0f0f0-f0f0-f0f0-f0f0-f0f0f0f0f0f0");
+    const QString bundlePath = makeBundle(QStringLiteral("AutoSave"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+
+    WebDavSettings settings;
+    settings.enabled = true;
+    settings.url = server.baseUrl();
+    settings.allowInsecure = true;
+    settings.syncAfterChanges = true;
+    settings.syncOnStartup = false;
+    settings.intervalMinutes = 0;
+    auto* manager = WebDavSyncManager::instance();
+    manager->saveSettings(settings);
+
+    QEventLoop loop;
+    SyncSummary summary;
+    bool finished = false;
+    QObject::connect(manager, &WebDavSyncManager::syncFinished, &loop,
+                     [&summary, &finished, &loop](const SyncSummary& result) {
+                         // Ignore the immediate error we would emit if the
+                         // manager refused the run.
+                         summary = result;
+                         finished = true;
+                         loop.quit();
+                     });
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [&loop]() { loop.quit(); });
+    // Debounce (15 s) plus transfer time.
+    timeout.start(40000);
+
+    NotebookLibrary::instance()->notifyNotebookSaved(bundlePath);
+    if (!finished) {
+        loop.exec();
+    }
+
+    ok &= check(finished, QStringLiteral("automatic sync ran after the save"));
+    ok &= check(summary.success,
+                QStringLiteral("automatic sync succeeded: ") + summary.error);
+    ok &= check(server.has(QStringLiteral("notes/") + documentId
+                           + QStringLiteral("/document.json")),
+                QStringLiteral("saved notebook reached the server without pressing Sync"));
+
+    // Leave the singleton disabled so later tests are unaffected.
+    manager->saveSettings(WebDavSettings());
+    return ok;
+}
+
 inline bool runAllTests()
 {
     qDebug() << "\n========================================";
@@ -763,6 +866,7 @@ inline bool runAllTests()
     success &= testUploadDownloadRoundtrip();
     success &= testNotebookOutsideManagedFolder();
     success &= testTemporaryBundlesIgnored();
+    success &= testLegacyBundleGetsId();
     success &= testSharedPdf();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
@@ -773,6 +877,18 @@ inline bool runAllTests()
     success &= testFailedUploadRetries();
     success &= testFailedDeleteRetries();
     success &= testCrossHostRedirectRejected();
+    success &= testAutoSyncAfterSave();
+
+    if (!success) {
+        qDebug() << "--- webdav_sync.log (tail) ---";
+        QFile logFile(logFilePath());
+        if (logFile.open(QIODevice::ReadOnly)) {
+            const QList<QByteArray> lines = logFile.readAll().split('\n');
+            for (const QByteArray& line : lines.mid(qMax<int>(0, lines.size() - 80))) {
+                qDebug().noquote() << line;
+            }
+        }
+    }
 
     resetLocalData();
     QDir(notebooksDir()).removeRecursively();

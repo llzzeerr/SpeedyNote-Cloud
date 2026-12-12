@@ -106,6 +106,9 @@ private:
 
     LocalNotebookSnapshot scanNotebook(const QString& bundlePath) const;
     static bool isTemporaryBundle(const QString& bundlePath);
+    /// Make sure document.json carries a notebook_id; every notebook must be
+    /// syncable, including bundles written by older versions.
+    bool ensureNotebookId(const QString& bundlePath, QString* idOut);
     void refreshBaseline(const QString& documentId, const QString& bundlePath,
                          std::function<void()> done);
 

@@ -240,7 +240,8 @@ struct ConflictResolution {
 enum class Trigger {
     Manual,
     Timer,
-    Startup
+    Startup,
+    Change  ///< A notebook was saved; synced automatically after a short delay
 };
 
 struct SyncProgress {

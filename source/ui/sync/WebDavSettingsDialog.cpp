@@ -65,6 +65,13 @@ WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
     m_startupCheck = new QCheckBox(tr("Sync when SpeedyNote starts"), this);
     form->addRow(QString(), m_startupCheck);
 
+    m_afterChangesCheck =
+        new QCheckBox(tr("Sync automatically after saving a notebook"), this);
+    m_afterChangesCheck->setToolTip(
+        tr("Runs a sync about 15 seconds after a notebook is saved, so new and "
+           "edited notebooks reach the server without pressing Sync."));
+    form->addRow(QString(), m_afterChangesCheck);
+
     m_conflictCombo = new QComboBox(this);
     m_conflictCombo->addItem(tr("Ask me"), QStringLiteral("ask"));
     m_conflictCombo->addItem(tr("Automatically keep the newer version"),
@@ -123,6 +130,7 @@ void WebDavSettingsDialog::loadSettings()
     m_allowInsecureCheck->setChecked(settings.allowInsecure);
     m_intervalSpin->setValue(settings.intervalMinutes);
     m_startupCheck->setChecked(settings.syncOnStartup);
+    m_afterChangesCheck->setChecked(settings.syncAfterChanges);
     const int conflictIndex =
         m_conflictCombo->findData(settings.conflictPolicy);
     m_conflictCombo->setCurrentIndex(conflictIndex >= 0 ? conflictIndex : 0);
@@ -151,6 +159,7 @@ WebDavSettings WebDavSettingsDialog::settingsFromUi() const
     settings.allowInsecure = m_allowInsecureCheck->isChecked();
     settings.intervalMinutes = m_intervalSpin->value();
     settings.syncOnStartup = m_startupCheck->isChecked();
+    settings.syncAfterChanges = m_afterChangesCheck->isChecked();
     settings.conflictPolicy = m_conflictCombo->currentData().toString();
     return settings;
 }

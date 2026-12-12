@@ -101,6 +101,14 @@ public:
     void addToRecent(const QString& bundlePath);
 
     /**
+     * @brief Announce that a notebook was just written to disk.
+     *
+     * WebDAV sync listens to this to schedule an automatic sync, so new and
+     * edited notebooks are included without the user pressing Sync.
+     */
+    void notifyNotebookSaved(const QString& bundlePath);
+
+    /**
      * @brief Update a tracked notebook after its bundle directory is renamed.
      * @param oldPath Previous full path to the .snb bundle.
      * @param newPath New full path to the .snb bundle.
@@ -295,6 +303,12 @@ signals:
      * @param bundlePath The notebook whose thumbnail changed.
      */
     void thumbnailUpdated(const QString& bundlePath);
+
+    /**
+     * @brief Emitted after a notebook bundle was saved.
+     * @param bundlePath Full path to the saved .snb bundle.
+     */
+    void notebookSaved(const QString& bundlePath);
 
 private:
     /**
