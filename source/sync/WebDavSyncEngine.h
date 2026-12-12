@@ -106,6 +106,10 @@ private:
 
     LocalNotebookSnapshot scanNotebook(const QString& bundlePath) const;
     static bool isTemporaryBundle(const QString& bundlePath);
+    /// Find a notebook whose recorded absolute path moved: iOS and Android can
+    /// relocate the app container (app update, device transfer), which
+    /// invalidates every path stored in the library.
+    static QString relocateStaleBundlePath(const QString& bundlePath);
     /// Make sure document.json carries a notebook_id; every notebook must be
     /// syncable, including bundles written by older versions.
     bool ensureNotebookId(const QString& bundlePath, QString* idOut);

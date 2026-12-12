@@ -259,6 +259,62 @@ inline bool testNotebookOutsideManagedFolder()
     return ok;
 }
 
+inline bool testRelocatedNotebook()
+{
+    qDebug() << "=== Integration: notebook moved to a new container path ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    // What iOS leaves behind after an app update: the library remembers the old
+    // container, while the bundle now lives under the current Documents dir.
+    const QString documentId = QStringLiteral("dadadada-dada-dada-dada-dadadadadada");
+    const QString documents =
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString current =
+        QDir(documents).absoluteFilePath(QStringLiteral("SpeedyNote/Relocated.snb"));
+
+    QTemporaryDir oldContainer;
+    const QString stale = oldContainer.filePath(
+        QStringLiteral("OLD-UUID/Documents/SpeedyNote/Relocated.snb"));
+    QDir().mkpath(stale);
+    writeFile(stale + QStringLiteral("/document.json"),
+              QByteArray("{\"name\":\"Relocated\",\"notebook_id\":\"")
+                  + documentId.toUtf8() + QByteArray("\",\"mode\":\"paged\"}"));
+    writeFile(stale + QStringLiteral("/pages/page-1.json"), QByteArray("{\"page\":1}"));
+    NotebookLibrary::instance()->addToRecent(stale);
+
+    // Move the bundle to the current container and drop the old one.
+    QDir().mkpath(QFileInfo(current).absolutePath());
+    QDir(current).removeRecursively();
+    bool moved = QDir().rename(stale, current);
+    QDir(oldContainer.filePath(QStringLiteral("OLD-UUID"))).removeRecursively();
+    bool ok = check(moved || QDir(current).exists(),
+                    QStringLiteral("bundle moved to the current container"));
+    ok &= check(!QDir(stale).exists(), QStringLiteral("old container path is gone"));
+
+    const RunResult result = runSync(configFor(server));
+    ok &= check(result.summary.success,
+                QStringLiteral("sync succeeded: ") + result.summary.error);
+    ok &= check(server.has(QStringLiteral("notes/") + documentId
+                           + QStringLiteral("/document.json")),
+                QStringLiteral("relocated notebook was uploaded"));
+
+    bool tracked = false;
+    for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
+        if (QFileInfo(info.bundlePath).absoluteFilePath()
+            == QFileInfo(current).absoluteFilePath()) {
+            tracked = true;
+        }
+    }
+    ok &= check(tracked, QStringLiteral("library now tracks the relocated path"));
+
+    QDir(current).removeRecursively();
+    return ok;
+}
+
 inline bool testLegacyBundleGetsId()
 {
     qDebug() << "=== Integration: legacy bundle without a notebook id ===";
@@ -867,6 +923,7 @@ inline bool runAllTests()
     success &= testNotebookOutsideManagedFolder();
     success &= testTemporaryBundlesIgnored();
     success &= testLegacyBundleGetsId();
+    success &= testRelocatedNotebook();
     success &= testSharedPdf();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();

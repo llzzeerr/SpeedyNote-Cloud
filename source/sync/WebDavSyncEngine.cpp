@@ -204,7 +204,14 @@ void WebDavSyncEngine::scanLocalNotebooks()
 
     QSet<QString> seenPaths;
     for (const QString& candidate : candidates) {
-        const QString bundlePath = QDir(candidate).absolutePath();
+        QString bundlePath = QDir(candidate).absolutePath();
+        const QString relocated = relocateStaleBundlePath(bundlePath);
+        if (relocated != bundlePath) {
+            appendLog(QStringLiteral("relocated %1 -> %2").arg(bundlePath, relocated));
+            NotebookLibrary::instance()->updateBundlePath(bundlePath, relocated);
+            bundlePath = relocated;
+        }
+
         if (seenPaths.contains(bundlePath)) {
             continue;
         }
@@ -264,6 +271,52 @@ bool WebDavSyncEngine::isTemporaryBundle(const QString& bundlePath)
     const QString absolute = QDir(bundlePath).absolutePath();
     return absolute.startsWith(appData + QLatin1String("/temp_session/"))
         || absolute.contains(QLatin1String("/.sync-"));
+}
+
+QString WebDavSyncEngine::relocateStaleBundlePath(const QString& bundlePath)
+{
+    if (QDir(bundlePath).exists()) {
+        return bundlePath;
+    }
+
+    // Stored paths look like
+    //   <container>/Documents/SpeedyNote/name.snb
+    //   <container>/Library/Application Support/SpeedyNote/App/notebooks/name.snb
+    //   <container>/.../App/notebooks/name.snb
+    // When the container moves, only the prefix changes, so re-root the suffix
+    // under the current locations.
+    const QString appData =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString documents =
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString appDataParent =
+        appData.isEmpty() ? QString() : QFileInfo(appData).absolutePath();
+
+    struct Mapping {
+        QString marker;
+        QString root;
+    };
+    const QVector<Mapping> mappings = {
+        {QStringLiteral("/Documents/"), documents},
+        {QStringLiteral("/Application Support/"), appDataParent},
+        {QStringLiteral("/App/notebooks/"), appData + QStringLiteral("/notebooks")},
+    };
+
+    for (const Mapping& mapping : mappings) {
+        if (mapping.root.isEmpty()) {
+            continue;
+        }
+        const int index = bundlePath.lastIndexOf(mapping.marker);
+        if (index < 0) {
+            continue;
+        }
+        const QString tail = bundlePath.mid(index + mapping.marker.size());
+        const QString candidate = mapping.root + QLatin1Char('/') + tail;
+        if (QDir(candidate).exists()) {
+            return candidate;
+        }
+    }
+    return bundlePath;
 }
 
 bool WebDavSyncEngine::ensureNotebookId(const QString& bundlePath, QString* idOut)
