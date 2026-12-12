@@ -310,8 +310,7 @@ jobs:
           if-no-files-found: error
 
       # softprops/action-gh-release@v2, not @v1: v1 runs on node16, which
-      # GitHub Actions no longer provides. The other workflows in this repo
-      # still pin @v1 and will need the same bump.
+      # GitHub Actions no longer provides. All workflows now use @v2.
       - name: Upload to Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
