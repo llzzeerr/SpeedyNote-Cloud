@@ -63,7 +63,10 @@ done
 # =============================================================================
 echo -e "${CYAN}=== Detecting macOS toolchain ===${NC}"
 
-ARCH="$(uname -m)"
+# SPEEDYNOTE_TARGET_ARCH lets CI cross-compile (x86_64 on an Apple Silicon
+# runner). The generated helper tools inherit the same -arch, so the host needs
+# Rosetta to run them.
+ARCH="${SPEEDYNOTE_TARGET_ARCH:-$(uname -m)}"
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 CC_BIN="$(xcrun --sdk macosx --find clang)"
 CXX_BIN="$(xcrun --sdk macosx --find clang++)"

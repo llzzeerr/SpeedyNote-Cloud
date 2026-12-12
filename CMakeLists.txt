@@ -528,8 +528,14 @@ elseif(APPLE)
         include_directories(${MUPDF_INCLUDE_DIR})
     endif()
 
-    # CPU optimizations
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    # CPU optimizations. Honour an explicit single-architecture build so a
+    # cross-compiled slice gets the right -mcpu/-march, not the host's.
+    set(_macos_target_arch "${CMAKE_SYSTEM_PROCESSOR}")
+    if(CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES MATCHES ";")
+        set(_macos_target_arch "${CMAKE_OSX_ARCHITECTURES}")
+    endif()
+
+    if(_macos_target_arch MATCHES "arm64|aarch64")
         message(STATUS "🚀 Optimizing for Apple Silicon")
         add_compile_options(-mcpu=apple-m1 -O3 -ffast-math -funroll-loops
             -fomit-frame-pointer -DNDEBUG)

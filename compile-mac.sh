@@ -128,6 +128,12 @@ check_project_directory() {
 }
 
 detect_architecture() {
+    # CI may cross-compile a slice other than the host's; the DMG name and the
+    # optimization flags must follow the target, not `uname -m`.
+    if [[ -n "${SPEEDYNOTE_TARGET_ARCH:-}" ]]; then
+        echo "${SPEEDYNOTE_TARGET_ARCH}"
+        return
+    fi
     local arch=$(uname -m)
     case $arch in
         x86_64|amd64)
@@ -319,6 +325,9 @@ build_project() {
         -DCMAKE_BUILD_TYPE=Release
         -DCMAKE_OSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}
     )
+    if [[ -n "${SPEEDYNOTE_TARGET_ARCH:-}" ]]; then
+        cmake_args+=(-DCMAKE_OSX_ARCHITECTURES="${SPEEDYNOTE_TARGET_ARCH}")
+    fi
     if [[ -n "${SPEEDYNOTE_QT_PREFIX:-}" ]]; then
         cmake_args+=(-DCMAKE_PREFIX_PATH="${SPEEDYNOTE_QT_PREFIX}")
     fi
