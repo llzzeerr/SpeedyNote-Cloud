@@ -844,6 +844,35 @@ inline bool testCrossHostRedirectRejected()
     return ok;
 }
 
+inline bool testRemoteDeleteRemovesLocal()
+{
+    qDebug() << "=== Integration: remote deletion removes the local notebook ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("dededede-dede-dede-dede-dededededede");
+    const QString bundlePath = makeBundle(QStringLiteral("RemoteDelete"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("initial upload succeeded"));
+
+    // The server copy disappears while the local copy is untouched.
+    server.removeFixture(QStringLiteral("notes/") + documentId);
+    ok &= check(!server.hasDir(QStringLiteral("notes/") + documentId),
+                QStringLiteral("remote notebook removed"));
+
+    const RunResult result = runSync(configFor(server));
+    ok &= check(result.summary.success,
+                QStringLiteral("sync succeeded: ") + result.summary.error);
+    ok &= check(result.summary.deletedLocal == 1, QStringLiteral("local copy deleted"));
+    ok &= check(!QDir(bundlePath).exists(),
+                QStringLiteral("local bundle is gone from its folder"));
+    return ok;
+}
+
 inline bool testAutoSyncAfterSave()
 {
     qDebug() << "=== Integration: saving a notebook triggers a sync ===";
@@ -934,6 +963,7 @@ inline bool runAllTests()
     success &= testFailedUploadRetries();
     success &= testFailedDeleteRetries();
     success &= testCrossHostRedirectRejected();
+    success &= testRemoteDeleteRemovesLocal();
     success &= testAutoSyncAfterSave();
 
     if (!success) {

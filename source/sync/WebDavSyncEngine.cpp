@@ -1027,7 +1027,14 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
         const QString bundlePath = plan.localPath;
         bool removed = true;
         if (!bundlePath.isEmpty() && QDir(bundlePath).exists()) {
-            removed = QDir(bundlePath).removeRecursively();
+            // Automatic syncs can reach this path with the user not looking, so
+            // prefer the trash over an unrecoverable delete.
+            removed = QFile::moveToTrash(bundlePath);
+            if (removed) {
+                appendLog(QStringLiteral("moved deleted notebook to trash: ") + bundlePath);
+            } else {
+                removed = QDir(bundlePath).removeRecursively();
+            }
             if (removed) {
                 ++m_summary.deletedLocal;
             } else {

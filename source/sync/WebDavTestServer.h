@@ -81,6 +81,18 @@ public:
         m_nodes.insert(path, node);
     }
 
+    void removeFixture(const QString& relPath)
+    {
+        const QString path = normalize(relPath);
+        const QString prefix = path + QLatin1Char('/');
+        const QStringList keys = m_nodes.keys();
+        for (const QString& key : keys) {
+            if (key == path || key.startsWith(prefix)) {
+                m_nodes.remove(key);
+            }
+        }
+    }
+
     void makeDir(const QString& relPath)
     {
         const QString path = normalize(relPath);
