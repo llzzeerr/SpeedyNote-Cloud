@@ -1,4 +1,7 @@
 #include "TimelineListView.h"
+#include <QEvent>
+#include <QMouseEvent>
+#include "KineticScrollHelper.h"
 #include "TimelineModel.h"
 #include "NotebookCardDelegate.h"
 
@@ -220,6 +223,33 @@ void TimelineListView::handleItemTap(const QModelIndex& index, const QPoint& pos
                 emit clicked(index);
             }
         }
+    }
+}
+
+void TimelineListView::mouseMoveEvent(QMouseEvent* event)
+{
+    KineticListView::mouseMoveEvent(event);
+    if (!m_timelineModel) {
+        return;
+    }
+    // Only a real mouse gets a hover highlight: a finger tap would otherwise
+    // leave a row looking selected until something else is touched.
+    const QModelIndex index =
+        KineticScrollHelper::isTouchInput(event) ? QModelIndex() : indexAt(event->pos());
+    const int row = index.isValid() ? index.row() : -1;
+    if (row != m_hoveredRow) {
+        m_hoveredRow = row;
+        m_timelineModel->setHoveredRow(row);
+        viewport()->setCursor(index.isValid() ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    }
+}
+
+void TimelineListView::leaveEvent(QEvent* event)
+{
+    KineticListView::leaveEvent(event);
+    if (m_timelineModel && m_hoveredRow != -1) {
+        m_hoveredRow = -1;
+        m_timelineModel->setHoveredRow(-1);
     }
 }
 

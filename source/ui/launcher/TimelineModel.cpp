@@ -61,9 +61,7 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const
                 const qsizetype slash = item.sectionName.lastIndexOf(QLatin1Char('/'));
                 const QString leaf =
                     slash >= 0 ? item.sectionName.mid(slash + 1) : item.sectionName;
-                return item.itemCount > 0
-                    ? QStringLiteral("%1  \u00B7  %2").arg(leaf).arg(item.itemCount)
-                    : leaf;
+                return leaf;
             } else {
                 return item.notebook.displayName();
             }
@@ -82,6 +80,12 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const
             
         case SectionNameRole:
             return item.sectionName;
+
+        case IsHoveredRowRole:
+            return index.row() == m_hoveredRow;
+
+        case SectionItemCountRole:
+            return item.itemCount;
             
         case NotebookInfoRole:
             if (!item.isHeader) {
@@ -171,6 +175,8 @@ QHash<int, QByteArray> TimelineModel::roleNames() const
     roles[IsSectionCollapsedRole] = "isSectionCollapsed";
     roles[SectionNameRole] = "sectionName";
     roles[LastAccessedRole] = "lastAccessed";
+    roles[IsHoveredRowRole] = "isHoveredRow";
+    roles[SectionItemCountRole] = "sectionItemCount";
     return roles;
 }
 
@@ -407,6 +413,24 @@ void TimelineModel::buildFolderList()
     }
     if (base.isEmpty() && !unfiled.isEmpty()) {
         appendSection(tr("Unfiled"), unfiled);
+    }
+}
+
+void TimelineModel::setHoveredRow(int row)
+{
+    if (row >= m_items.size()) {
+        row = -1;
+    }
+    if (row == m_hoveredRow) {
+        return;
+    }
+    const int previous = m_hoveredRow;
+    m_hoveredRow = row;
+    if (previous >= 0 && previous < m_items.size()) {
+        emit dataChanged(index(previous), index(previous), {IsHoveredRowRole});
+    }
+    if (m_hoveredRow >= 0 && m_hoveredRow < m_items.size()) {
+        emit dataChanged(index(m_hoveredRow), index(m_hoveredRow), {IsHoveredRowRole});
     }
 }
 

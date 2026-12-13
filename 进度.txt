@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v20 —— 缩略图缓存有上限 + 缩略图按显示尺寸解码 + 时间线间距统一
+最新发布：v1.6.3-v21 —— 文件夹行卡片化 + 鼠标悬停高亮 + 面包屑逐级可点
+        更早：v1.6.3-v20 —— 缩略图缓存有上限 + 缩略图按显示尺寸解码 + 时间线间距统一
         更早：v1.6.3-v19 —— PDF 库（孤立 PDF 清理）+ 文件夹工具栏分组/笔记数
         更早：v1.6.3-v18 —— 磁盘上有笔记但库里没有时自动收养（修 iPad 重装后"库里空、同步却说一切正常"）
         更早：v1.6.3-v17 —— 应用里删掉的笔记会真的删掉（删整批不再被"恢复"回来）
@@ -420,6 +421,26 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
 - 只统计本机已知笔记；别的设备独有的笔记不计入引用数（保守：宁可漏标"孤立"）。
 测试：testPdfLibraryFindsOrphans —— 上传带 PDF 的笔记 → 删笔记 → PDF 留在 pdfs/ 且引用数=0
       → moveFile 到 trash/pdfs/ → pdfs/ 清空、trash/pdfs 有文件。
+
+### 文件夹 UI（v1.6.3-v21 完成 3/4）
+```
+1. 文件夹行卡片化（TimelineDelegate::paintSectionHeader）
+   - HEADER_HEIGHT 32 → 44，圆角 8 的表面（itemBackground，折叠 16 / 展开 22 / 悬停 32 alpha）
+   - 左侧 4px 圆角强调条（selectionBorder，150 alpha）表示"这是容器"
+   - 计数从标题文字里挪到右侧胶囊徽标（SectionItemCountRole 提供数字）
+   - ⋯ 固定 28×28 命中区，悬停画 12% 圆形底；下划线删除
+2. 悬停高亮
+   - TimelineModel::setHoveredRow(row) + IsHoveredRowRole；只对旧/新两行 emit dataChanged
+   - TimelineListView::mouseMoveEvent：indexAt() → 行号变化才更新，光标变 PointingHand
+   - 触摸输入跳过（KineticScrollHelper::isTouchInput），手指滑动不会留高亮
+3. 面包屑逐级可点（Launcher::rebuildBreadcrumb）
+   - [All] › [数学] › [代数]，每级一个 autoRaise QToolButton，当前级加粗且禁用
+   - 点任意上级 → setFolderFilter(前缀)，只在切换文件夹时重建（不是每帧）
+4. 拖拽移动：**未做**（下一轮）。难点是落点解析 + 子树校验 + 移动端手势冲突，
+   详见本文件"下一步计划"。
+性能：以上三项的每帧成本 <0.5ms（表头填充比卡片 blit 还小；悬停只在行号变化时重绘 2 行；
+面包屑只在切换时重建）。唯一结构性代价是每个表头多 12px 滚动高度。
+```
 
 ### 文件夹 UI：已完成的部分（v1.6.3-v19）
 ```

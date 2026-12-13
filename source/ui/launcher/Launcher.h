@@ -5,6 +5,7 @@
 #include <QStackedWidget>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPointer>
 #include <QToolButton>
@@ -165,6 +166,7 @@ private:
     void openWebDavSettings();
     /// Show only the notebooks of one folder, or everything when empty.
     void setFolderFilter(const QString& folder);
+    void rebuildBreadcrumb(const QString& folder);
     void updateSyncStatusLabel();
 
     // === Export Progress (Phase 3) ===
@@ -213,7 +215,8 @@ private:
     /// when the window is narrow (tablet portrait), which hid all progress.
     QLabel* m_contentSyncLabel = nullptr;
     QToolButton* m_folderBackBtn = nullptr;
-    QLabel* m_folderCrumbLabel = nullptr;
+    QWidget* m_folderCrumbContainer = nullptr;
+    QHBoxLayout* m_folderCrumbLayout = nullptr;
     QString m_folderFilter;
     TimelineDelegate* m_timelineDelegate = nullptr;  // For section headers only
     

@@ -555,10 +555,14 @@ void Launcher::setupTimeline()
     m_folderBackBtn->setVisible(false);
     breadcrumbRow->addWidget(m_folderBackBtn);
 
-    m_folderCrumbLabel = new QLabel(m_timelineView);
-    m_folderCrumbLabel->setVisible(false);
-    m_folderCrumbLabel->setStyleSheet(QStringLiteral("font-weight: bold;"));
-    breadcrumbRow->addWidget(m_folderCrumbLabel);
+    // One button per level: any ancestor is one click away instead of pressing
+    // "up" repeatedly.
+    m_folderCrumbContainer = new QWidget(m_timelineView);
+    m_folderCrumbLayout = new QHBoxLayout(m_folderCrumbContainer);
+    m_folderCrumbLayout->setContentsMargins(0, 0, 0, 0);
+    m_folderCrumbLayout->setSpacing(4);
+    m_folderCrumbContainer->setVisible(false);
+    breadcrumbRow->addWidget(m_folderCrumbContainer);
     breadcrumbRow->addStretch();
     // Creating a folder acts on the level you are looking at, so it lives here
     // rather than with the view options.
@@ -2486,14 +2490,53 @@ void Launcher::setFolderFilter(const QString& folder)
         m_folderBackBtn->setToolTip(nested ? tr("Go to the parent folder")
                                            : tr("Leave this folder"));
     }
-    if (m_folderCrumbLabel) {
-        m_folderCrumbLabel->setVisible(filtering);
-        // "Math/Algebra/Chapter 1" reads better with spaced separators.
-        m_folderCrumbLabel->setText(filtering
-                                        ? folder.split(QLatin1Char('/')).join(QStringLiteral(" / "))
-                                        : QString());
-        m_folderCrumbLabel->setToolTip(folder);
+    rebuildBreadcrumb(folder);
+}
+
+void Launcher::rebuildBreadcrumb(const QString& folder)
+{
+    if (!m_folderCrumbContainer || !m_folderCrumbLayout) {
+        return;
     }
+    while (QLayoutItem* item = m_folderCrumbLayout->takeAt(0)) {
+        if (QWidget* widget = item->widget()) {
+            widget->deleteLater();
+        }
+        delete item;
+    }
+
+    auto addCrumb = [this](const QString& label, const QString& path, bool current) {
+        auto* button = new QToolButton(m_folderCrumbContainer);
+        button->setText(label);
+        button->setAutoRaise(true);
+        button->setCursor(Qt::PointingHandCursor);
+        QFont font = button->font();
+        font.setBold(current);
+        button->setFont(font);
+        button->setEnabled(!current);
+        button->setToolTip(path);
+        connect(button, &QToolButton::clicked, this,
+                [this, path]() { setFolderFilter(path); });
+        m_folderCrumbLayout->addWidget(button);
+    };
+
+    if (folder.isEmpty()) {
+        m_folderCrumbContainer->setVisible(false);
+        return;
+    }
+
+    const QStringList parts = folder.split(QLatin1Char('/'));
+    QString prefix;
+    for (int i = 0; i < parts.size(); ++i) {
+        if (i > 0) {
+            auto* separator = new QLabel(QStringLiteral("\u203A"), m_folderCrumbContainer);
+            separator->setEnabled(false);
+            m_folderCrumbLayout->addWidget(separator);
+        }
+        prefix = prefix.isEmpty() ? parts.at(i) : prefix + QLatin1Char('/') + parts.at(i);
+        addCrumb(parts.at(i), prefix, i == parts.size() - 1);
+    }
+    m_folderCrumbContainer->setVisible(true);
 }
 
 void Launcher::updateSyncStatusLabel()

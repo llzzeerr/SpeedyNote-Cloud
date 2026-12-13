@@ -47,13 +47,14 @@ private:
      * @brief Paint a section header item.
      */
     void paintSectionHeader(QPainter* painter, const QRect& rect,
-                            const QString& title, bool collapsed) const;
+                            const QString& title, bool collapsed, bool hovered,
+                            int itemCount) const;
     
     bool m_darkMode = false;
     bool m_folderMode = false;
     
     // Layout constants
-    static constexpr int HEADER_HEIGHT = 32;
+    static constexpr int HEADER_HEIGHT = 44;
     static constexpr int HEADER_PADDING = 8;
 };
 

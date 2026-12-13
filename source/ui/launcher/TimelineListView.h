@@ -116,6 +116,8 @@ protected:
     void handleItemTap(const QModelIndex& index, const QPoint& pos) override;
     void handleRightClick(const QModelIndex& index, const QPoint& globalPos) override;
     void handleLongPress(const QModelIndex& index, const QPoint& globalPos) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
 
 private:
     bool isSectionHeader(const QModelIndex& index) const;
@@ -127,6 +129,7 @@ private:
     // Batch select mode state (L-007)
     bool m_selectMode = false;
     QSet<QString> m_selectedBundlePaths;
+    int m_hoveredRow = -1;
 };
 
 #endif // TIMELINELISTVIEW_H

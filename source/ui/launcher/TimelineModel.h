@@ -55,6 +55,8 @@ public:
         SectionNameRole,
         IsSectionCollapsedRole,
         LastAccessedRole,
+        IsHoveredRowRole,
+        SectionItemCountRole,
     };
 
     /**
@@ -73,6 +75,10 @@ public:
 
     /// Show only the notebooks of one folder (empty = everything).
     void setFolderFilter(const QString& folder);
+
+    /// Row the mouse is over, so delegates can highlight without relying on
+    /// QStyle::State_MouseOver (Qt does not set it for our custom rows).
+    void setHoveredRow(int row);
     QString folderFilter() const { return m_folderFilter; }
 
     /// Collapse or expand a section; collapsed sections keep only their header.
@@ -173,6 +179,7 @@ private:
     QList<DisplayItem> m_items;
     Grouping m_grouping = Grouping::Date;
     QSet<QString> m_collapsedSections;
+    int m_hoveredRow = -1;
     QString m_folderFilter;
     
     // Date tracking for automatic refresh
