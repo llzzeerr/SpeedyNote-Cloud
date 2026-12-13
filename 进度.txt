@@ -2,11 +2,9 @@ SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
 最近更新：2026-12-13
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
-最新提交：10039ee "sync: drop a duplicated include"（仅删重复 include，无行为变化）
-        260877e "sync: keep the inactivity watchdog quiet during local work"
-        29d2387 "ci(android): fail the APK build when OpenSSL is not packaged"
-        854929e "sync: report PDF transfer progress and harden tablet dialogs"
-        9481855 "android: bundle OpenSSL so https:// works, and unstick the settings dialog"
+最新提交：35c9ab3 "docs: record the v1.6.3-webdav.9 release"
+最新发布：v1.6.3-webdav.9（fc52482）—— 垃圾箱、整批丢失保护、文件夹结构同步与点进文件夹
+        更早：.8（ea3cd18）PDF 托管副本/内容区进度/折叠/纯文字；.7（8cfc720）原地更新/文件夹分组/并发
 分支已推送到 public/main（llzzeerr/SpeedyNote-Cloud）。
 
 这份文件给人和后续 agent 用：记录已完成的部分、两个线上问题的根因和修复、验证状态、以及还需要做的事。
@@ -194,3 +192,70 @@ CI：
 同步状态：QStandardPaths::AppDataLocation/webdav_sync_state.json
 同步日志：QStandardPaths::AppDataLocation/webdav_sync.log
 Android 上两者都在应用私有目录；日志超过 512KB 会轮转为 .1。
+
+
+七、给后续维护者 / agent 的提醒（重要，改之前先读）
+----------------------------------------------------
+
+### 架构速查
+- WebDavClient：只做协议。所有请求异步，回调式；`list()` 与传输都受并发上限控制。
+- WebDavSyncEngine：一次运行的流水线：
+  start → scanLocalNotebooks → stat/list notes → list pdfs → syncFolderStructure
+        → buildAndRunPlan → 逐本执行 → downloadMissingPdfs → pruneTrash → complete
+- SyncPlanner：纯函数式三方比较（本地 / 远端 / 基线），不要在这里做 I/O。
+- 状态与日志：AppDataLocation/webdav_sync_state.json 与 webdav_sync.log；
+  笔记本体在 AppData/notebooks，PDF 在 AppData/pdfs（按内容寻址）。
+
+### 不可破坏的不变量
+1) **删除服务器笔记本只能 MOVE 到 trash/**，不要回退成 DELETE。
+   MOVE 失败时必须保留原数据并 `next(false)`，让下次重试。
+2) **trash 自动收敛**：`kTrashRetentionDays=30`、`kTrashMaxEntries=20`，
+   在每次运行末尾 pruneTrash() 执行；条目名以毫秒时间戳开头，靠它判断年龄。
+3) **整批丢失保护**：`buildAndRunPlan()` 里若 DeleteRemote 计划 ≥2 且 ≥基线一半，
+   全部改成 DownloadNew。改这个阈值前先想想“用户真的删光”和“容器被清空”哪个代价更高。
+4) **PDF 必须指向存在的文件**：`localPdfForEntry()` 是唯一解析入口（托管副本 →
+   本机上传源文件）。`patchPdfPaths()` 只通过它取路径。不要再出现“只查 pdfs/ 目录”的写法，
+   那正是 Mac 上 PDF“消失”的根因。
+5) **上传前把 PDF 复制进 pdfs/**（`ensureManagedPdfCopy`），保证路径可跨设备。
+6) **看门狗**：任何本地/网络进度都要 `touchActivity()`；长时间本地扫描或哈希必须刷新，
+   否则会被误判成服务器无响应（180s）。
+
+### 容易踩的坑
+- `WebDavClient::list()` 是并发 BFS，回调里调用 `job->pump()` 续跑；改动时注意
+  `finished` 只置一次、错误只回调一次，且 abort 后静默（不要回调 done）。
+- 并发转移用 `runStepsConcurrent()`：**不可用于有顺序依赖的步骤**（MKCOL 必须先用
+  `runSteps()` 串行跑完）。`kMaxParallelTransfers=4` 是为了照顾小主机限流。
+- `collectionSteps()` 会跳过 `m_remoteDirs` 里已知存在的目录；不要把“没列到”当成“存在”，
+  否则上传会 409。
+- 文件夹结构：`folders.json`（服务器根目录）合并策略是**名称并集 + 归属只增不减**。
+  想支持“删除文件夹同步”要先设计冲突与回收，不要直接覆盖对方数据。
+- `folders.json` 的读写都发生在同步线程（UI 线程、异步回调），调用 NotebookLibrary
+  会触发 `libraryChanged` → Launcher/TimelineModel reload，属预期行为。
+- Android versionCode = 主*1e6 + 次*1e4 + 修订*100 + 发布序号（CI 从 tag 尾号取）。
+  每次发版必须递增，否则无法覆盖安装；签名必须保持仓库内 `android/debug.keystore`。
+- Qt on Android 不附带 OpenSSL：构建脚本拉 KDAB 预编译库，CI 有缺库即失败的守卫。
+- 平板对话框：Android/iOS/HarmonyOS 用延后 + 非模态 show，并 150ms 后再 raise 一次；
+  关闭前清焦点并隐藏软键盘（BUG-A001 类问题）。
+- QSettings 键：`launcher/group_by_folder`、`launcher/text_only`；WebDAV 在 group
+  `webdav` 下（密码仅混淆存储，不是加密）。
+- 列表模型里的折叠状态只在内存中（重启恢复展开），如要持久化请加 QSettings 键。
+
+### 构建 / 测试 / 发布
+```
+cmake --build build-webdav -j 8
+./build-webdav/speedynote --test-sync
+./build-webdav/speedynote --test-sync-integration     # 含 trash/整批恢复/文件夹/PDF 回归
+```
+发布：`git tag -a v1.6.3-webdav.N -m "..."` + `git push public v1.6.3-webdav.N`
+→ 5 个 workflow 自动构建并上传产物；随后
+```
+gh api repos/llzzeerr/SpeedyNote-Cloud/releases/tags/<tag> --jq '.assets[] | "\(.digest)  \(.name)"'
+gh release edit <tag> -R llzzeerr/SpeedyNote-Cloud --title "..." --notes-file notes.md
+```
+把每个产物的 SHA-256 写进 release 说明（单位电脑会用 gh-proxy 下载，需要校验）。
+
+### 尚未完成 / 观察点
+- iPad 竖屏“看不到进度”：已把进度搬到内容区，但用户要求暂缓，等真机结论。
+- Android 偶发“点了没反应”：已加重提，若复现请抓 logcat（`adb logcat -s Qt:D`）。
+- Intel Mac 全屏黑屏：加了 150ms 重绘，若仍出现需记录显卡/系统版本与复现步骤。
+- 如果将来支持嵌套文件夹，`folders.json` 需升级版本号并保留向后兼容读取。
