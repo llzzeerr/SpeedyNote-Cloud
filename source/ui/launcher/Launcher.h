@@ -3,6 +3,8 @@
 
 #include <QMainWindow>
 #include <QStackedWidget>
+#include <QSplitter>
+#include <QTreeWidget>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QHBoxLayout>
@@ -167,6 +169,7 @@ private:
     /// Show only the notebooks of one folder, or everything when empty.
     void setFolderFilter(const QString& folder);
     void rebuildBreadcrumb(const QString& folder);
+    void rebuildFolderTree();
     void updateSyncStatusLabel();
 
     // === Export Progress (Phase 3) ===
@@ -203,13 +206,14 @@ private:
     
     // Timeline view
     QWidget* m_timelineView = nullptr;
+    QSplitter* m_timelineSplitter = nullptr;
+    QTreeWidget* m_folderTree = nullptr;
     TimelineListView* m_timelineList = nullptr;
     TimelineModel* m_timelineModel = nullptr;
     QToolButton* m_groupByFolderBtn = nullptr;
     QToolButton* m_newFolderBtn = nullptr;
     QToolButton* m_pdfLibraryBtn = nullptr;
     QToolButton* m_groupByDateBtn = nullptr;
-    QToolButton* m_treeModeBtn = nullptr;
     QToolButton* m_textOnlyBtn = nullptr;
     NotebookCardDelegate* m_cardDelegate = nullptr;
     /// Sync status shown inside the content area: the sidebar label is hidden

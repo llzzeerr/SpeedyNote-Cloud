@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v23 —— 拖拽修复（viewport 事件路由）+ 文件夹图标 + 可选树状视图 + 未保存标记
+最新发布：v1.6.3-v24 —— 左侧文件夹树（文件管理器布局）+ 按钮按下有高亮 + 移除 Tree 开关
+        更早：v1.6.3-v23 —— 拖拽修复（viewport 事件路由）+ 文件夹图标 + 可选树状视图 + 未保存标记
         更早：v1.6.3-v22 —— 拖拽移动（笔记→文件夹、文件夹→文件夹）
         更早：v1.6.3-v21 —— 文件夹行卡片化 + 鼠标悬停高亮 + 面包屑逐级可点
         更早：v1.6.3-v20 —— 缩略图缓存有上限 + 缩略图按显示尺寸解码 + 时间线间距统一
@@ -525,6 +526,20 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
    所以 "*" 看不到。现在 NavigationBar 的笔记名后面会显示 " *"
    （NavigationBar::setModified()，由 MainWindow::updateWindowTitle 驱动），
    tooltip 里写 "(unsaved)"。
+```
+
+### v1.6.3-v24 布局调整
+```
+1. 真·文件管理器形状：Launcher 时间线改成 QSplitter：左边常驻文件夹树，右边是当前文件夹的内容。
+   左树（QTreeWidget）："All notebooks" 家图标 + 每个文件夹用系统文件夹图标、按 '/' 层级嵌套，
+   expandAll；点击节点 = setFolderFilter(path)；库里变化时 rebuildFolderTree() 重建并恢复选中。
+   隐藏逻辑：不再用宽度判断（首次布局宽度为 0 会导致永不显示）；需要时可拖动 splitter 收起。
+2. 工具栏按钮的"按下亮起"：统一 QToolButton 样式 —— hover=itemHover、pressed=pressed、
+   checked=selection 底色 + selectionBorder 边框，和头部按钮同一套语言。
+   覆盖 Folders / Date / Text only / PDF library / + Folder。
+3. 移除 [Tree] 开关与其模型分支（buildFolderTree 保留但不再有入口；
+   若要恢复，把开关接回 setTreeMode() 即可）。
+4. rebuildBreadcrumb 之后同步树选中项，保证面包屑、列表、左树三者一致。
 ```
 
 ### 尚未完成 / 观察点

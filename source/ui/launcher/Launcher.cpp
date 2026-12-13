@@ -476,9 +476,42 @@ void Launcher::setupTimeline()
     constexpr int kRowSpacing = 8;
     constexpr int kRowGap = 8;
 
-    auto* layout = new QVBoxLayout(m_timelineView);
+    // File-manager shape: a folder pane on the left that stays put, and the
+    // contents of the selected folder on the right. Entering a folder used to
+    // replace the whole view, which read like a page jump rather than a
+    // hierarchy.
+    auto* rootLayout = new QVBoxLayout(m_timelineView);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+
+    m_timelineSplitter = new QSplitter(Qt::Horizontal, m_timelineView);
+    m_folderTree = new QTreeWidget(m_timelineSplitter);
+    m_folderTree->setHeaderHidden(true);
+    m_folderTree->setRootIsDecorated(true);
+    m_folderTree->setIndentation(14);
+    m_folderTree->setUniformRowHeights(true);
+    m_folderTree->setMinimumWidth(150);
+    m_folderTree->setMaximumWidth(280);
+    m_folderTree->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+
+    connect(m_folderTree, &QTreeWidget::itemClicked, this,
+            [this](QTreeWidgetItem* item, int) {
+        if (!item) {
+            return;
+        }
+        setFolderFilter(item->data(0, Qt::UserRole).toString());
+    });
+    connect(NotebookLibrary::instance(), &NotebookLibrary::libraryChanged, this,
+            [this]() { rebuildFolderTree(); });
+
+    auto* content = new QWidget(m_timelineSplitter);
+    auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(kPageMargin, kPageMargin, kPageMargin, kPageMargin);
     layout->setSpacing(kRowGap);
+    m_timelineSplitter->setStretchFactor(0, 0);
+    m_timelineSplitter->setStretchFactor(1, 1);
+    m_timelineSplitter->setCollapsible(0, true);
+    rootLayout->addWidget(m_timelineSplitter);
     
     // Setup select mode header (L-007) - initially hidden
     setupTimelineSelectModeHeader();
@@ -527,12 +560,6 @@ void Launcher::setupTimeline()
     grouping->addButton(m_groupByDateBtn);
     timelineTools->addSpacing(12);
 
-    // Optional: every level at once, indented, instead of entering one at a time.
-    m_treeModeBtn = new QToolButton(m_timelineView);
-    m_treeModeBtn->setCheckable(true);
-    m_treeModeBtn->setText(tr("Tree"));
-    m_treeModeBtn->setToolTip(tr("Show every folder level at once"));
-    timelineTools->addWidget(m_treeModeBtn);
 
     m_newFolderBtn = new QToolButton(m_timelineView);
     m_newFolderBtn->setText(tr("+ Folder"));
@@ -555,6 +582,28 @@ void Launcher::setupTimeline()
     auto* breadcrumbRow = new QHBoxLayout();
     breadcrumbRow->setContentsMargins(0, 0, 0, 0);
     breadcrumbRow->setSpacing(kRowSpacing);
+
+    // Checkable tool buttons must show that they are on: the app already does
+    // this for the header buttons, and an unpressed-looking toggle is the
+    // reason "Folders" looked like a dead label.
+    const bool darkNow = isDarkMode();
+    const QString toolButtonStyle = QStringLiteral(
+        "QToolButton { border: 1px solid transparent; border-radius: 6px;"
+        " padding: 4px 10px; }"
+        "QToolButton:hover { background: %1; }"
+        "QToolButton:pressed { background: %2; }"
+        "QToolButton:checked { background: %3; border-color: %4; color: %5; }")
+        .arg(ThemeColors::itemHover(darkNow).name(),
+             ThemeColors::pressed(darkNow).name(),
+             ThemeColors::selection(darkNow).name(),
+             ThemeColors::selectionBorder(darkNow).name(),
+             ThemeColors::textPrimary(darkNow).name());
+    for (QToolButton* button : {m_groupByFolderBtn, m_groupByDateBtn, m_textOnlyBtn,
+                                m_pdfLibraryBtn, m_newFolderBtn}) {
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setStyleSheet(toolButtonStyle);
+    }
 
     m_folderBackBtn = new QToolButton(m_timelineView);
     m_folderBackBtn->setText(tr("\u2039 All notebooks"));
@@ -596,25 +645,7 @@ void Launcher::setupTimeline()
         }
         m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
                                               : TimelineModel::Grouping::Date);
-        const bool tree =
-            settings.value(QStringLiteral("launcher/tree_folders"), false).toBool();
-        m_treeModeBtn->setChecked(tree);
-        m_timelineModel->setTreeMode(tree);
     }
-
-    connect(m_treeModeBtn, &QToolButton::toggled, this, [this](bool tree) {
-        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
-        settings.setValue(QStringLiteral("launcher/tree_folders"), tree);
-        if (tree && m_groupByFolderBtn && !m_groupByFolderBtn->isChecked()) {
-            m_groupByFolderBtn->setChecked(true);
-        }
-        if (m_timelineModel) {
-            m_timelineModel->setTreeMode(tree);
-        }
-        if (tree) {
-            setFolderFilter(QString());
-        }
-    });
 
     connect(m_groupByDateBtn, &QToolButton::toggled, this, [this](bool byDate) {
         if (byDate) {
@@ -738,8 +769,7 @@ void Launcher::setupTimeline()
             return;
         }
         const bool folderMode = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
-        const bool treeMode = m_treeModeBtn && m_treeModeBtn->isChecked();
-        if (folderMode && !treeMode && section != tr("Unfiled")) {
+        if (folderMode && section != tr("Unfiled")) {
             setFolderFilter(section);
         } else {
             m_timelineModel->setSectionCollapsed(
@@ -824,6 +854,8 @@ void Launcher::setupTimeline()
             this, &Launcher::onTimelineBatchSelectionChanged);
     
     layout->addWidget(m_timelineList);
+
+    rebuildFolderTree();
 }
 
 void Launcher::setupStarred()
@@ -2547,6 +2579,63 @@ void Launcher::setFolderFilter(const QString& folder)
                                            : tr("Leave this folder"));
     }
     rebuildBreadcrumb(folder);
+    if (m_folderTree) {
+        const QSignalBlocker blocker(m_folderTree);
+        QTreeWidgetItemIterator it(m_folderTree);
+        bool matched = false;
+        while (*it) {
+            if ((*it)->data(0, Qt::UserRole).toString() == folder) {
+                m_folderTree->setCurrentItem(*it);
+                matched = true;
+                break;
+            }
+            ++it;
+        }
+        if (!matched && m_folderTree->topLevelItemCount() > 0) {
+            m_folderTree->setCurrentItem(m_folderTree->topLevelItem(0));
+        }
+    }
+
+}
+
+void Launcher::rebuildFolderTree()
+{
+    if (!m_folderTree) {
+        return;
+    }
+    const QString selected = m_folderFilter;
+
+    QSignalBlocker blocker(m_folderTree);
+    m_folderTree->clear();
+
+    auto* all = new QTreeWidgetItem(m_folderTree);
+    all->setText(0, tr("All notebooks"));
+    all->setIcon(0, style()->standardIcon(QStyle::SP_DirHomeIcon));
+    all->setData(0, Qt::UserRole, QString());
+
+    QHash<QString, QTreeWidgetItem*> items;
+    QStringList folders = NotebookLibrary::instance()->starredFolders();
+    std::sort(folders.begin(), folders.end());
+    for (const QString& path : folders) {
+        const qsizetype slash = path.lastIndexOf(QLatin1Char('/'));
+        const QString parent = slash > 0 ? path.left(slash) : QString();
+        auto* item = parent.isEmpty() || !items.contains(parent)
+            ? new QTreeWidgetItem(m_folderTree)
+            : new QTreeWidgetItem(items.value(parent));
+        item->setText(0, path.section(QLatin1Char('/'), -1));
+        item->setIcon(0, style()->standardIcon(QStyle::SP_DirIcon));
+        item->setData(0, Qt::UserRole, path);
+        items.insert(path, item);
+    }
+    m_folderTree->expandAll();
+
+    // Keep the tree pointing at whatever the content pane shows.
+    if (selected.isEmpty()) {
+        m_folderTree->setCurrentItem(all);
+    } else if (QTreeWidgetItem* item = items.value(selected)) {
+        m_folderTree->setCurrentItem(item);
+        m_folderTree->scrollToItem(item);
+    }
 }
 
 void Launcher::rebuildBreadcrumb(const QString& folder)
