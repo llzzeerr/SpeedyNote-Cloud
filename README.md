@@ -167,6 +167,11 @@ Notes and limitations:
 
 - Failed transfers are retried on the next run; they are never recorded as
   successfully synced.
+- A notebook deleted by a sync is moved to `trash/` on the server instead of
+  being erased, and old entries are pruned automatically. If most notebooks
+  vanish locally at once (a reinstall that cleared the app container, for
+  example), sync restores them from the server instead of deleting the server
+  copies.
 - Redirects are only followed within the configured server (same host), so
   credentials are never sent elsewhere. Remote paths that would escape the
   notebook folder or the `pdfs/` folder are ignored with a warning.
@@ -197,11 +202,16 @@ All of these require a debug build (`-DENABLE_DEBUG_OUTPUT=ON`).
 
 The Launcher can group notebooks by folder instead of by date: press **Folders**
 above the timeline, then use a notebook's **Move to Folder** menu (or
-**+ Folder** to create one). Click a section header to collapse or expand it —
-the chevron shows the state. **Text only** hides the page previews and leaves
-name, date and type, which fits far more notebooks on a tablet screen. Folders
-are stored in the notebook library, so they are per device and are not part of
-WebDAV sync.
+**+ Folder** to create one). Tap a folder to open it — the timeline then shows
+only its notebooks, with a **‹ All notebooks** button to go back. Tap the
+chevron on a header to collapse or expand it instead. **Text only** hides the
+page previews and leaves name, date and type, which fits far more notebooks on
+a tablet screen.
+
+With WebDAV configured, the folder layout travels between devices: the folder
+list and which notebook belongs to which folder are stored in `folders.json` at
+the server root and merged on every sync (names are unioned, so a folder only
+disappears when no device uses it any more).
 
 ## PDFs and WebDAV
 

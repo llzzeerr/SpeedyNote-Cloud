@@ -91,6 +91,10 @@ signals:
      * @brief Emitted when user long-presses on an item (enters select mode).
      */
     void longPressed(const QModelIndex& index, const QPoint& globalPos);
+
+    /// Emitted when a section header is tapped, with the tap position inside
+    /// the viewport (the chevron collapses, the rest enters the folder).
+    void headerTapped(const QModelIndex& index, const QPoint& pos);
     
     /**
      * @brief Emitted when select mode is entered or exited.

@@ -34,6 +34,11 @@ constexpr int kInactivityTimeoutMs = 180 * 1000;
 /// so this is what makes a sync feel fast on a remote server.
 constexpr int kMaxParallelTransfers = 4;
 
+/// Deleted notebooks are parked under trash/ on the server; this keeps that
+/// folder from growing without the user ever having to clean it up.
+constexpr int kTrashRetentionDays = 30;
+constexpr int kTrashMaxEntries = 20;
+
 struct ManifestInfo {
     QString id;
     QString name;
@@ -533,7 +538,128 @@ void WebDavSyncEngine::listNotesAndPdfs()
                     m_remotePdfs.insert(parts.at(1), entry);
                 }
             }
-            buildAndRunPlan();
+            emitProgress(QStringLiteral("list"), tr("Reading folder layout..."));
+            syncFolderStructure([this]() { buildAndRunPlan(); });
+        });
+    });
+}
+
+void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
+{
+    // Folders are library metadata, so they cannot travel inside a notebook.
+    // One small JSON file at the root keeps the same structure on every device.
+    const QString tempDir =
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+            .absoluteFilePath(QStringLiteral(".sync-folders"));
+    QDir().mkpath(tempDir);
+    const QString tempPath = tempDir + QStringLiteral("/folders.json");
+
+    auto localAndLocalAssignments = []() {
+        QJsonArray folders;
+        for (const QString& folder : NotebookLibrary::instance()->starredFolders()) {
+            folders.append(folder);
+        }
+        QJsonObject assignments;
+        for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
+            if (!info.starredFolder.isEmpty() && !info.documentId.isEmpty()) {
+                assignments[info.documentId] = info.starredFolder;
+            }
+        }
+        return qMakePair(folders, assignments);
+    };
+
+    m_client->downloadFile(QStringLiteral("folders.json"), tempPath, nullptr,
+                           [this, tempPath, done, localAndLocalAssignments](
+                               bool ok, const QString&, int status) {
+        QJsonArray folders;
+        QJsonObject assignments;
+        std::tie(folders, assignments) = localAndLocalAssignments();
+
+        QJsonObject remote;
+        if (ok) {
+            const QJsonDocument doc = QJsonDocument::fromJson(
+                [&tempPath]() {
+                    QFile file(tempPath);
+                    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+                }());
+            if (doc.isObject()) {
+                remote = doc.object();
+            }
+        } else if (status != 404 && !m_cancelled) {
+            appendLog(QStringLiteral("folders.json not read (status %1)").arg(status));
+        }
+
+        // Union of folder names: a folder only disappears when the user removes
+        // it locally *and* no device has filed anything into it.
+        QJsonArray mergedFolders = remote.value(QStringLiteral("folders")).toArray();
+        QSet<QString> seen;
+        for (const QJsonValue& value : mergedFolders) {
+            seen.insert(value.toString());
+        }
+        for (const QJsonValue& value : folders) {
+            if (!seen.contains(value.toString())) {
+                mergedFolders.append(value);
+                seen.insert(value.toString());
+            }
+        }
+
+        QJsonObject mergedAssignments = remote.value(QStringLiteral("assignments")).toObject();
+        for (auto it = assignments.constBegin(); it != assignments.constEnd(); ++it) {
+            if (!mergedAssignments.contains(it.key())) {
+                mergedAssignments.insert(it.key(), it.value());
+            }
+        }
+
+        m_folderAssignments.clear();
+        for (auto it = mergedAssignments.constBegin(); it != mergedAssignments.constEnd(); ++it) {
+            m_folderAssignments.insert(it.key(), it.value().toString());
+        }
+
+        // Reflect the merged layout in the local library.
+        NotebookLibrary* library = NotebookLibrary::instance();
+        for (const QJsonValue& value : mergedFolders) {
+            const QString name = value.toString();
+            if (!name.isEmpty() && !library->starredFolders().contains(name)) {
+                library->createStarredFolder(name);
+            }
+        }
+        for (auto it = m_folderAssignments.constBegin();
+             it != m_folderAssignments.constEnd(); ++it) {
+            const QString path = m_state.notebooks.value(it.key()).localPath;
+            for (const NotebookInfo& info : library->recentNotebooks()) {
+                if (info.bundlePath != path) {
+                    continue;
+                }
+                if (info.starredFolder != it.value()) {
+                    library->setStarredFolder(info.bundlePath, it.value());
+                }
+                break;
+            }
+        }
+
+        QJsonObject merged;
+        merged[QStringLiteral("version")] = 1;
+        merged[QStringLiteral("folders")] = mergedFolders;
+        merged[QStringLiteral("assignments")] = mergedAssignments;
+
+        if (merged == remote) {
+            done();
+            return;
+        }
+
+        QFile out(tempPath);
+        if (!out.open(QIODevice::WriteOnly)) {
+            done();
+            return;
+        }
+        out.write(QJsonDocument(merged).toJson(QJsonDocument::Indented));
+        out.close();
+        m_client->uploadFile(QStringLiteral("folders.json"), tempPath, nullptr,
+                             [this, done](bool, const QString& error, int) {
+            if (!error.isEmpty()) {
+                appendLog(QStringLiteral("folders.json upload failed: ") + error);
+            }
+            done();
         });
     });
 }
@@ -553,6 +679,32 @@ void WebDavSyncEngine::buildAndRunPlan()
     appendLog(QStringLiteral("found %1 remote notebook(s)").arg(m_remote.size()));
 
     m_plan = SyncPlanner::buildPlan(m_local, m_remote, m_state);
+
+    // Losing the whole library at once (a wiped app container, a reinstall with
+    // a different signing identity) looks exactly like "the user deleted every
+    // notebook". Deleting the server copies then destroys the only remaining
+    // data, and the run would still report success.
+    int deleteRemotePlans = 0;
+    for (const NotebookPlan& plan : m_plan) {
+        if (plan.action == NotebookAction::DeleteRemote) {
+            ++deleteRemotePlans;
+        }
+    }
+    if (deleteRemotePlans >= 2 && deleteRemotePlans * 2 >= m_state.notebooks.size()) {
+        for (NotebookPlan& plan : m_plan) {
+            if (plan.action == NotebookAction::DeleteRemote) {
+                plan.action = NotebookAction::DownloadNew;
+                plan.localPath.clear();
+            }
+        }
+        addWarning(tr("%1 notebooks are missing locally and were restored from the "
+                      "server instead of being deleted there. If you really deleted "
+                      "them, delete them on the server once the restore is done.")
+                       .arg(deleteRemotePlans));
+        appendLog(QStringLiteral("bulk local loss: %1 deletion(s) turned into downloads")
+                      .arg(deleteRemotePlans));
+    }
+
     m_planTotal = m_plan.size();
     m_planIndex = 0;
 
@@ -659,7 +811,7 @@ void WebDavSyncEngine::runNextPlan()
         return;
     }
 
-    downloadMissingPdfs([this]() { complete(); });
+    downloadMissingPdfs([this]() { pruneTrash([this]() { complete(); }); });
 }
 
 void WebDavSyncEngine::downloadMissingPdfs(std::function<void()> done)
@@ -1097,6 +1249,12 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
                 } else {
                     m_localPaths.insert(plan.documentId, target);
                     NotebookLibrary::instance()->addToRecent(target);
+                    // The folder layout came from another device; file it here
+                    // too so the library looks the same everywhere.
+                    const QString folder = m_folderAssignments.value(plan.documentId);
+                    if (!folder.isEmpty()) {
+                        NotebookLibrary::instance()->setStarredFolder(target, folder);
+                    }
                 }
                 finishAndContinue(moved);
             });
@@ -1105,14 +1263,30 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
     }
     case NotebookAction::DeleteRemote:
         runSteps({[this, plan](std::function<void(bool)> next) {
-                      m_client->remove(plan.remoteDir,
-                                       [this, next](bool ok, const QString& error, int) {
-                          if (ok) {
-                              ++m_summary.deletedRemote;
-                          } else {
-                              addWarning(error);
-                          }
-                          next(ok);
+                      // Keep the server copy recoverable: move it aside instead
+                      // of deleting it. pruneTrash() clears old entries later.
+                      const QString parked = QStringLiteral("trash/")
+                          + QString::number(QDateTime::currentMSecsSinceEpoch())
+                          + QLatin1Char('_') + plan.documentId;
+                      m_client->makeCollection(QStringLiteral("trash"),
+                                               [this, plan, parked, next](bool, const QString&, int) {
+                          m_client->moveCollection(plan.remoteDir, parked,
+                                                   [this, next, parked](
+                                                       bool moved, const QString& error, int) {
+                              if (moved) {
+                                  ++m_summary.deletedRemote;
+                                  appendLog(QStringLiteral("parked deleted notebook in ") + parked);
+                                  next(true);
+                                  return;
+                              }
+                              // Never fall back to DELETE: a failed move must
+                              // leave the data where it is, and the next run
+                              // retries once the server cooperates.
+                              addWarning(tr("Could not move a deleted notebook to the "
+                                            "server trash (%1); it was left in place.")
+                                             .arg(error));
+                              next(false);
+                          });
                       });
                   }},
                  [this, plan, finishAndContinue](bool ok) {
@@ -1365,6 +1539,73 @@ void WebDavSyncEngine::executeKeepBoth(const NotebookPlan& plan,
 
             executeKeepLocal(plan, done);
         });
+    });
+}
+
+void WebDavSyncEngine::pruneTrash(std::function<void()> done)
+{
+    m_client->list(QStringLiteral("trash"), false,
+                   [this, done](bool ok, const QVector<WebDavEntry>& entries,
+                                const QString&, int) {
+        if (!ok) {
+            // No trash folder yet (or the server refuses the listing): nothing
+            // to prune, and this must never fail the sync.
+            done();
+            return;
+        }
+
+        struct Item {
+            QString path;
+            qint64 stamp;
+        };
+        QVector<Item> items;
+        for (const WebDavEntry& entry : entries) {
+            if (!entry.isDir) {
+                continue;
+            }
+            const QString name = QFileInfo(entry.relPath).fileName();
+            const int separator = name.indexOf(QLatin1Char('_'));
+            bool parsed = false;
+            const qint64 stamp =
+                separator > 0 ? name.left(separator).toLongLong(&parsed) : 0;
+            items.append({entry.relPath, parsed ? stamp : entry.mtimeMs});
+        }
+        std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+            return a.stamp > b.stamp;
+        });
+
+        const qint64 cutoff = QDateTime::currentMSecsSinceEpoch()
+            - qint64(kTrashRetentionDays) * 24 * 60 * 60 * 1000;
+        QStringList doomed;
+        for (int i = 0; i < items.size(); ++i) {
+            if (i >= kTrashMaxEntries || (items.at(i).stamp > 0 && items.at(i).stamp < cutoff)) {
+                doomed.append(items.at(i).path);
+            }
+        }
+        if (doomed.isEmpty()) {
+            done();
+            return;
+        }
+
+        auto index = std::make_shared<int>(0);
+        auto next = std::make_shared<std::function<void()>>();
+        *next = [this, doomed, index, next, done]() {
+            if (m_cancelled || *index >= doomed.size()) {
+                done();
+                return;
+            }
+            const QString path = doomed.at((*index)++);
+            m_client->remove(path, [this, path, next](bool removed, const QString& error, int) {
+                if (removed) {
+                    appendLog(QStringLiteral("trash pruned ") + path);
+                } else {
+                    addWarning(tr("Could not prune the server trash entry %1: %2")
+                                   .arg(path, error));
+                }
+                (*next)();
+            });
+        };
+        (*next)();
     });
 }
 

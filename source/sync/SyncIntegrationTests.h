@@ -701,6 +701,142 @@ inline bool testPdfStaysAvailableAfterRoundtrip()
     return ok;
 }
 
+
+inline bool testDeletedNotebookGoesToServerTrash()
+{
+    qDebug() << "=== Integration: deleted notebook is parked in the server trash ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("12121212-1212-1212-1212-121212121212");
+    const QString bundlePath = makeBundle(QStringLiteral("Parked"), documentId);
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("initial upload succeeded"));
+    const QString remoteDir = QStringLiteral("notes/") + documentId;
+    ok &= check(server.hasDir(remoteDir), QStringLiteral("remote notebook exists"));
+
+    QDir(bundlePath).removeRecursively();
+    const RunResult removed = runSync(configFor(server));
+    ok &= check(removed.summary.success,
+                QStringLiteral("delete sync succeeded: ") + removed.summary.error);
+    ok &= check(!server.hasDir(remoteDir),
+                QStringLiteral("notebook removed from notes/"));
+    ok &= check(server.hasDir(QStringLiteral("trash")),
+                QStringLiteral("trash folder created"));
+
+    // Some entry under trash/ must hold the notebook, so a mistaken deletion can
+    // be recovered by moving it back.
+    const QStringList parked = server.filesUnder(QStringLiteral("trash"));
+    bool found = false;
+    for (const QString& path : parked) {
+        if (path.contains(documentId)) {
+            found = true;
+            break;
+        }
+    }
+    ok &= check(found, QStringLiteral("notebook parked under trash/"));
+
+    // Stale entries are pruned automatically; recent ones are kept.
+    server.putFixture(QStringLiteral("trash/1_forgotten/pages/page-1.json"), QByteArray("old"));
+    const QString recent = QStringLiteral("trash/")
+        + QString::number(QDateTime::currentMSecsSinceEpoch()) + QStringLiteral("_recent");
+    server.putFixture(recent + QStringLiteral("/pages/page-1.json"), QByteArray("new"));
+
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("pruning run succeeded"));
+    ok &= check(!server.hasDir(QStringLiteral("trash/1_forgotten")),
+                QStringLiteral("expired trash entry pruned"));
+    ok &= check(server.hasDir(recent), QStringLiteral("recent trash entry kept"));
+    return ok;
+}
+
+inline bool testWipedLibraryRestores()
+{
+    qDebug() << "=== Integration: a wiped library restores instead of deleting ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString idA = QStringLiteral("31313131-3131-3131-3131-313131313131");
+    const QString idB = QStringLiteral("41414141-4141-4141-4141-414141414141");
+    const QString bundleA = makeBundle(QStringLiteral("WipeA"), idA);
+    const QString bundleB = makeBundle(QStringLiteral("WipeB"), idB);
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("initial upload succeeded"));
+
+    // A reinstall can drop the data container: the bundles and PDFs vanish while
+    // the sync baseline survives. That must not be read as "delete everything".
+    QDir(bundleA).removeRecursively();
+    QDir(bundleB).removeRecursively();
+
+    const RunResult restored = runSync(configFor(server));
+    ok &= check(restored.summary.success,
+                QStringLiteral("restore run succeeded: ") + restored.summary.error);
+    ok &= check(server.hasDir(QStringLiteral("notes/") + idA)
+                    && server.hasDir(QStringLiteral("notes/") + idB),
+                QStringLiteral("server copies were not deleted"));
+    ok &= check(restored.summary.downloaded > 0,
+                QStringLiteral("notebooks downloaded back"));
+    ok &= check(!bundleWithId(idA).isEmpty() && !bundleWithId(idB).isEmpty(),
+                QStringLiteral("both notebooks are back on disk"));
+    ok &= check(!restored.summary.warnings.isEmpty(),
+                QStringLiteral("the user is told what happened"));
+    return ok;
+}
+
+
+inline bool testFolderLayoutSyncs()
+{
+    qDebug() << "=== Integration: folder layout travels between devices ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("51515151-5151-5151-5151-515151515151");
+    const QString bundlePath = makeBundle(QStringLiteral("Filed"), documentId);
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    NotebookLibrary::instance()->createStarredFolder(QStringLiteral("Math"));
+    NotebookLibrary::instance()->setStarredFolder(bundlePath, QStringLiteral("Math"));
+
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("first sync succeeded"));
+    ok &= check(server.has(QStringLiteral("folders.json")),
+                QStringLiteral("folder layout uploaded"));
+    const QJsonObject layout =
+        QJsonDocument::fromJson(server.data(QStringLiteral("folders.json"))).object();
+    ok &= check(layout.value(QStringLiteral("assignments")).toObject()
+                    .value(documentId).toString() == QStringLiteral("Math"),
+                QStringLiteral("assignment uploaded"));
+
+    // A second device starts empty and must end up with the same folder.
+    resetLocalData();
+    NotebookLibrary::instance()->deleteStarredFolder(QStringLiteral("Math"));
+
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success,
+                QStringLiteral("second sync succeeded: ") + second.summary.error);
+    ok &= check(NotebookLibrary::instance()->starredFolders().contains(QStringLiteral("Math")),
+                QStringLiteral("folder created from the server layout"));
+    const QString downloaded = bundleWithId(documentId);
+    ok &= check(!downloaded.isEmpty(), QStringLiteral("notebook downloaded"));
+    QString folder;
+    for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
+        if (info.bundlePath == downloaded) {
+            folder = info.starredFolder;
+        }
+    }
+    ok &= check(folder == QStringLiteral("Math"),
+                QStringLiteral("downloaded notebook filed into its folder: ") + folder);
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1115,6 +1251,9 @@ inline bool runAllTests()
     success &= testRelocatedNotebook();
     success &= testSharedPdf();
     success &= testPdfStaysAvailableAfterRoundtrip();
+    success &= testDeletedNotebookGoesToServerTrash();
+    success &= testWipedLibraryRestores();
+    success &= testFolderLayoutSyncs();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();

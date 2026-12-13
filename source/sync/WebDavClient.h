@@ -79,6 +79,9 @@ public:
     /// Delete a file or collection (recursively, per WebDAV). Missing = success.
     void remove(const QString& relPath, Done done);
 
+    /// Move a collection (used to park deleted notebooks in trash/).
+    void moveCollection(const QString& fromRelDir, const QString& toRelDir, Done done);
+
     /// Abort every in-flight request. Pending callbacks are not invoked.
     void abort();
 

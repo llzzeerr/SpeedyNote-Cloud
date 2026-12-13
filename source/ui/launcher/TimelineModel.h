@@ -71,6 +71,10 @@ public:
     void setGrouping(Grouping grouping);
     Grouping grouping() const { return m_grouping; }
 
+    /// Show only the notebooks of one folder (empty = everything).
+    void setFolderFilter(const QString& folder);
+    QString folderFilter() const { return m_folderFilter; }
+
     /// Collapse or expand a section; collapsed sections keep only their header.
     void setSectionCollapsed(const QString& section, bool collapsed);
     bool isSectionCollapsed(const QString& section) const
@@ -150,6 +154,8 @@ private:
     void buildDisplayList();
     /// Build sections from library folders, with Unfiled last.
     void buildFolderList();
+    /// List the notebooks of m_folderFilter without section headers.
+    void buildFilteredList();
     
     /**
      * @brief Schedule timer to fire at next midnight for date rollover refresh.
@@ -166,6 +172,7 @@ private:
     QList<DisplayItem> m_items;
     Grouping m_grouping = Grouping::Date;
     QSet<QString> m_collapsedSections;
+    QString m_folderFilter;
     
     // Date tracking for automatic refresh
     QTimer* m_midnightTimer = nullptr;  ///< Timer that fires at midnight

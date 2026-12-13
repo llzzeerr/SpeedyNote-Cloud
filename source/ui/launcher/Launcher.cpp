@@ -517,6 +517,23 @@ void Launcher::setupTimeline()
     m_textOnlyBtn->setToolTip(tr("Hide page previews and show name, date and type"));
     timelineTools->addWidget(m_textOnlyBtn);
 
+    auto* breadcrumbRow = new QHBoxLayout();
+    breadcrumbRow->setContentsMargins(0, 0, 0, 6);
+    breadcrumbRow->setSpacing(6);
+
+    m_folderBackBtn = new QToolButton(m_timelineView);
+    m_folderBackBtn->setText(tr("\u2039 All notebooks"));
+    m_folderBackBtn->setToolTip(tr("Leave this folder"));
+    m_folderBackBtn->setVisible(false);
+    breadcrumbRow->addWidget(m_folderBackBtn);
+
+    m_folderCrumbLabel = new QLabel(m_timelineView);
+    m_folderCrumbLabel->setVisible(false);
+    m_folderCrumbLabel->setStyleSheet(QStringLiteral("font-weight: bold;"));
+    breadcrumbRow->addWidget(m_folderCrumbLabel);
+    breadcrumbRow->addStretch();
+    layout->addLayout(breadcrumbRow);
+
     m_contentSyncLabel = new QLabel(m_timelineView);
     m_contentSyncLabel->setWordWrap(true);
     m_contentSyncLabel->setStyleSheet(QStringLiteral("color: gray;"));
@@ -539,6 +556,9 @@ void Launcher::setupTimeline()
         if (m_timelineModel) {
             m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
                                                   : TimelineModel::Grouping::Date);
+        }
+        if (!byFolder) {
+            setFolderFilter(QString());
         }
     });
 
@@ -597,6 +617,30 @@ void Launcher::setupTimeline()
     // Connect click
     connect(m_timelineList, &QListView::clicked,
             this, &Launcher::onTimelineItemClicked);
+
+    connect(m_timelineList, &TimelineListView::headerTapped, this,
+            [this](const QModelIndex& index, const QPoint& pos) {
+        const QString section = index.data(TimelineModel::SectionNameRole).toString();
+        if (section.isEmpty()) {
+            return;
+        }
+        if (pos.x() <= 30) {
+            // Chevron area: collapse or expand.
+            m_timelineModel->setSectionCollapsed(
+                section, !m_timelineModel->isSectionCollapsed(section));
+            return;
+        }
+        const bool folderMode = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
+        if (folderMode && section != tr("Unfiled")) {
+            setFolderFilter(section);
+        } else {
+            m_timelineModel->setSectionCollapsed(
+                section, !m_timelineModel->isSectionCollapsed(section));
+        }
+    });
+
+    connect(m_folderBackBtn, &QToolButton::clicked, this,
+            [this]() { setFolderFilter(QString()); });
     
     // 3-dot menu button or right-click shows context menu (only when NOT in select mode)
     // TimelineListView handles all input and emits menuRequested
@@ -1041,14 +1085,8 @@ void Launcher::dropEvent(QDropEvent* event)
 
 void Launcher::onTimelineItemClicked(const QModelIndex& index)
 {
-    // A header collapses or expands its section.
-    bool isHeader = index.data(TimelineModel::IsSectionHeaderRole).toBool();
-    if (isHeader) {
-        const QString section = index.data(TimelineModel::SectionNameRole).toString();
-        if (m_timelineModel && !section.isEmpty()) {
-            m_timelineModel->setSectionCollapsed(
-                section, !m_timelineModel->isSectionCollapsed(section));
-        }
+    // Headers are handled by TimelineListView::headerTapped.
+    if (index.data(TimelineModel::IsSectionHeaderRole).toBool()) {
         return;
     }
     
@@ -2328,6 +2366,22 @@ void Launcher::openWebDavSettings()
 #else
     dialog->exec();
 #endif
+}
+
+void Launcher::setFolderFilter(const QString& folder)
+{
+    m_folderFilter = folder;
+    if (m_timelineModel) {
+        m_timelineModel->setFolderFilter(folder);
+    }
+    const bool filtering = !folder.isEmpty();
+    if (m_folderBackBtn) {
+        m_folderBackBtn->setVisible(filtering);
+    }
+    if (m_folderCrumbLabel) {
+        m_folderCrumbLabel->setVisible(filtering);
+        m_folderCrumbLabel->setText(filtering ? folder : QString());
+    }
 }
 
 void Launcher::updateSyncStatusLabel()

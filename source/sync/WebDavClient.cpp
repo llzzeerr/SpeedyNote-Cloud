@@ -637,6 +637,35 @@ void WebDavClient::makeCollection(const QString& relDir, Done done)
          });
 }
 
+void WebDavClient::moveCollection(const QString& fromRelDir, const QString& toRelDir, Done done)
+{
+    if (m_aborted) {
+        return;
+    }
+    // Renaming a collection keeps its contents, so a sync-propagation delete
+    // stays recoverable on the server.
+    const QUrl from = urlFor(fromRelDir, true);
+    const QUrl to = urlFor(toRelDir, true);
+    QNetworkRequest request = makeRequest(from);
+    request.setRawHeader("Destination", to.toString(QUrl::FullyEncoded).toUtf8());
+    request.setRawHeader("Overwrite", "F");
+    QNetworkReply* reply = m_nam->sendCustomRequest(request, "MOVE");
+    if (!reply) {
+        done(false, tr("Could not create the WebDAV request."), 0);
+        return;
+    }
+    connect(reply, &QNetworkReply::finished, this, [this, reply, done]() {
+        if (m_aborted) {
+            reply->deleteLater();
+            return;
+        }
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool ok = status >= 200 && status < 300 && reply->error() == QNetworkReply::NoError;
+        done(ok, ok ? QString() : httpErrorText(reply, status), status);
+        reply->deleteLater();
+    });
+}
+
 void WebDavClient::remove(const QString& relPath, Done done)
 {
     const QUrl url = urlFor(relPath, false);

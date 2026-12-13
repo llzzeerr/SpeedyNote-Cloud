@@ -91,6 +91,10 @@ private:
     void runNextPlan();
     void executePlan(const NotebookPlan& plan);
     void downloadMissingPdfs(std::function<void()> done);
+    /// Merge the folder layout with the one on the server (folders.json).
+    void syncFolderStructure(std::function<void()> done);
+    /// Delete notebooks into trash/ and drop entries that aged out.
+    void pruneTrash(std::function<void()> done);
     void executeKeepLocal(const NotebookPlan& plan, std::function<void(bool)> done);
     void executeKeepRemote(const NotebookPlan& plan, std::function<void(bool)> done);
     void executeKeepBoth(const NotebookPlan& plan, std::function<void(bool)> done);
@@ -149,6 +153,7 @@ private:
     QMap<QString, RemoteNotebookSnapshot> m_remote;
     QMap<QString, WebDavEntry> m_remotePdfs;  ///< remote name (without "pdfs/") -> entry
     QSet<QString> m_remoteDirs;  ///< Directories the listing proved exist
+    QMap<QString, QString> m_folderAssignments;  ///< documentId -> folder name
     QSet<QString> m_uploadedPdfNames;
     QMap<QString, FailedOp> m_failedOps;  ///< "notes/<id>/<rel>" -> failed operation
     QMap<QString, QString> m_localPaths;  ///< documentId -> bundle path chosen this run

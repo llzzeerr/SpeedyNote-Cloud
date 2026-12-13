@@ -537,6 +537,51 @@ private:
             return;
         }
 
+        if (method == QLatin1String("MOVE")) {
+            // Used by the engine to park a deleted notebook in trash/.
+            const QByteArray destination = headers.value("destination");
+            if (destination.isEmpty()) {
+                respond(socket, 400);
+                return;
+            }
+            QUrl destinationUrl(QString::fromLatin1(destination));
+            bool decoded = false;
+            const QString destinationPath =
+                decodeRelativePath(destinationUrl.path(), &decoded);
+            if (!decoded) {
+                respond(socket, 400);
+                return;
+            }
+            if (m_failDelete.remove(relPath)) {
+                respond(socket, 500);
+                return;
+            }
+            if (!m_nodes.contains(relPath)) {
+                respond(socket, 404);
+                return;
+            }
+            if (m_nodes.contains(destinationPath)
+                && headers.value("overwrite").toUpper() == "F") {
+                respond(socket, 412);
+                return;
+            }
+            const QString prefix = relPath + QLatin1Char('/');
+            const QString destinationPrefix = destinationPath + QLatin1Char('/');
+            const QStringList keys = m_nodes.keys();
+            QHash<QString, Node> moved;
+            for (const QString& key : keys) {
+                if (key == relPath || key.startsWith(prefix)) {
+                    moved.insert(destinationPath + key.mid(relPath.size()),
+                                 m_nodes.take(key));
+                }
+            }
+            for (auto it = moved.constBegin(); it != moved.constEnd(); ++it) {
+                m_nodes.insert(it.key(), it.value());
+            }
+            respond(socket, 201);
+            return;
+        }
+
         if (method == QLatin1String("DELETE")) {
             if (m_failDelete.remove(relPath)) {
                 respond(socket, 500);

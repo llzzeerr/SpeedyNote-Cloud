@@ -176,6 +176,15 @@ void TimelineModel::setGrouping(Grouping grouping)
     reload();
 }
 
+void TimelineModel::setFolderFilter(const QString& folder)
+{
+    if (m_folderFilter == folder) {
+        return;
+    }
+    m_folderFilter = folder;
+    reload();
+}
+
 void TimelineModel::setSectionCollapsed(const QString& section, bool collapsed)
 {
     if (section.isEmpty()) {
@@ -261,6 +270,11 @@ void TimelineModel::buildDisplayList()
     // Track the date when sections were computed
     m_lastKnownDate = QDate::currentDate();
 
+    if (!m_folderFilter.isEmpty()) {
+        buildFilteredList();
+        return;
+    }
+
     if (m_grouping == Grouping::Folder) {
         buildFolderList();
         return;
@@ -295,6 +309,21 @@ void TimelineModel::buildDisplayList()
         DisplayItem item;
         item.isHeader = false;
         item.sectionName = section;
+        item.notebook = notebook;
+        m_items.append(item);
+    }
+}
+
+void TimelineModel::buildFilteredList()
+{
+    for (const NotebookInfo& notebook
+         : NotebookLibrary::instance()->recentNotebooks()) {
+        if (notebook.starredFolder != m_folderFilter) {
+            continue;
+        }
+        DisplayItem item;
+        item.isHeader = false;
+        item.sectionName = m_folderFilter;
         item.notebook = notebook;
         m_items.append(item);
     }

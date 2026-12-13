@@ -163,6 +163,8 @@ private:
     // === WebDAV Sync ===
     void setupSyncUi();
     void openWebDavSettings();
+    /// Show only the notebooks of one folder, or everything when empty.
+    void setFolderFilter(const QString& folder);
     void updateSyncStatusLabel();
 
     // === Export Progress (Phase 3) ===
@@ -208,6 +210,9 @@ private:
     /// Sync status shown inside the content area: the sidebar label is hidden
     /// when the window is narrow (tablet portrait), which hid all progress.
     QLabel* m_contentSyncLabel = nullptr;
+    QToolButton* m_folderBackBtn = nullptr;
+    QLabel* m_folderCrumbLabel = nullptr;
+    QString m_folderFilter;
     TimelineDelegate* m_timelineDelegate = nullptr;  // For section headers only
     
     // Timeline select mode header (L-007)

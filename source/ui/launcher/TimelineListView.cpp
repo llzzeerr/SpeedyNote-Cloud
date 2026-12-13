@@ -198,9 +198,10 @@ void TimelineListView::handleItemTap(const QModelIndex& index, const QPoint& pos
 {
     if (!index.isValid()) return;
     
-    // Section headers: just emit clicked (same in normal and select mode)
+    // Section headers: the caller decides between collapsing and entering a
+    // folder, which needs the tap position (chevron vs. rest of the row).
     if (isSectionHeader(index)) {
-        emit clicked(index);
+        emit headerTapped(index, pos);
         return;
     }
     
