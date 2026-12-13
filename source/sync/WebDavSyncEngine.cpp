@@ -11,11 +11,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSslSocket>
-#include <QTimer>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUuid>
 
 #include <algorithm>
@@ -27,6 +28,11 @@ namespace {
 /// No progress event for this long means the server is gone, not slow: fail
 /// the run instead of leaving the UI waiting forever.
 constexpr int kInactivityTimeoutMs = 180 * 1000;
+
+/// Steps that touch different files are independent, so several transfers run
+/// at once. Each request is RTT-bound, and a bundle is many small page files,
+/// so this is what makes a sync feel fast on a remote server.
+constexpr int kMaxParallelTransfers = 4;
 
 struct ManifestInfo {
     QString id;
@@ -154,6 +160,7 @@ void WebDavSyncEngine::start(const WebDavClient::Config& config, Trigger trigger
     m_failedOps.clear();
     m_localPaths.clear();
     m_choices.clear();
+    m_remoteDirs.clear();
 
     QDir().mkpath(notebooksDir());
     QDir().mkpath(pdfsDir());
@@ -459,8 +466,15 @@ void WebDavSyncEngine::listNotesAndPdfs()
             }
         } else {
             m_remote.clear();
+            m_remoteDirs.insert(QStringLiteral("notes"));
             for (const WebDavEntry& entry : entries) {
-                if (entry.isDir || isIgnoredNoiseFile(QFileInfo(entry.relPath).fileName())) {
+                if (entry.isDir) {
+                    // Remembering the directories lets collectionSteps skip a
+                    // MKCOL for folders that are already there.
+                    m_remoteDirs.insert(entry.relPath);
+                    continue;
+                }
+                if (isIgnoredNoiseFile(QFileInfo(entry.relPath).fileName())) {
                     continue;
                 }
                 const QStringList parts = splitPath(entry.relPath);
@@ -503,6 +517,7 @@ void WebDavSyncEngine::listNotesAndPdfs()
                 m_remotePdfs.clear();
             } else {
                 m_remotePdfs.clear();
+                m_remoteDirs.insert(QStringLiteral("pdfs"));
                 for (const WebDavEntry& entry : pdfEntries) {
                     if (entry.isDir) {
                         continue;
@@ -682,7 +697,7 @@ void WebDavSyncEngine::downloadMissingPdfs(std::function<void()> done)
         return;
     }
 
-    runSteps(pdfDownloadSteps(transfers), [this, bundles, done](bool ok) {
+    runStepsConcurrent(pdfDownloadSteps(transfers), [this, bundles, done](bool ok) {
         Q_UNUSED(ok);
         for (const QString& bundlePath : bundles) {
             if (QDir(bundlePath).exists()) {
@@ -722,20 +737,29 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::collectionSteps(
     QVector<Step> steps;
     auto mkcol = [this](const QString& dir) {
         return [this, dir](std::function<void(bool)> next) {
-            m_client->makeCollection(dir, [this, next](bool ok, const QString& error, int) {
+            m_client->makeCollection(dir, [this, dir, next](bool ok, const QString& error, int) {
                 if (!ok) {
                     addWarning(error);
+                } else {
+                    m_remoteDirs.insert(dir);
                 }
                 next(ok);
             });
         };
     };
+    auto addCollection = [this, &steps, &mkcol](const QString& dir) {
+        // The listing already proved this folder exists; MKCOL would only cost
+        // a round trip (and a 405) on every sync.
+        if (!m_remoteDirs.contains(dir)) {
+            steps.append(mkcol(dir));
+        }
+    };
     for (const QString& dir : baseSorted) {
-        steps.append(mkcol(dir));
+        addCollection(dir);
     }
-    steps.append(mkcol(remoteDir));
+    addCollection(remoteDir);
     for (const QString& dir : sorted) {
-        steps.append(mkcol(remoteDir + '/' + dir));
+        addCollection(remoteDir + '/' + dir);
     }
     return steps;
 }
@@ -893,14 +917,21 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
             relPathSet.insert(relPath);
         }
 
-        QVector<Step> steps = collectionSteps(plan.remoteDir, relPathSet);
-        steps += uploadSteps(plan.remoteDir, bundlePath, relPathVector);
-        steps += pdfSteps;
-        runSteps(steps, [this, plan, finishAndContinue](bool ok) {
+        QVector<Step> collections = collectionSteps(plan.remoteDir, relPathSet);
+        QVector<Step> transfers = uploadSteps(plan.remoteDir, bundlePath, relPathVector);
+        transfers += pdfSteps;
+        runSteps(collections, [this, plan, transfers, finishAndContinue](bool ok) {
             if (!ok) {
                 addWarning(tr("Notebook upload incomplete: %1").arg(plan.notebookName));
+                finishAndContinue(false);
+                return;
             }
-            finishAndContinue(ok);
+            runStepsConcurrent(transfers, [this, plan, finishAndContinue](bool transferOk) {
+                if (!transferOk) {
+                    addWarning(tr("Notebook upload incomplete: %1").arg(plan.notebookName));
+                }
+                finishAndContinue(transferOk);
+            });
         });
         return;
     }
@@ -945,20 +976,21 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
             uploadSet.insert(relPath);
         }
 
-        QVector<Step> steps = collectionSteps(plan.remoteDir, uploadSet);
+        QVector<Step> collections = collectionSteps(plan.remoteDir, uploadSet);
+        QVector<Step> transfers;
         QVector<QString> uploadVector;
         for (const QString& relPath : uploads) {
             uploadVector.append(relPath);
         }
-        steps += uploadSteps(plan.remoteDir, bundlePath, uploadVector);
+        transfers += uploadSteps(plan.remoteDir, bundlePath, uploadVector);
         QVector<QString> downloadVector;
         for (const QString& relPath : downloads) {
             downloadVector.append(relPath);
         }
-        steps += downloadSteps(plan.remoteDir, downloadVector, bundlePath);
+        transfers += downloadSteps(plan.remoteDir, downloadVector, bundlePath);
 
         for (const QString& relPath : deletesRemote) {
-            steps.append([this, plan, relPath](std::function<void(bool)> next) {
+            transfers.append([this, plan, relPath](std::function<void(bool)> next) {
                 const QString key = plan.remoteDir + '/' + relPath;
                 m_client->remove(key, [this, next, relPath, key](bool ok, const QString& error, int) {
                     if (ok) {
@@ -974,7 +1006,7 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
             });
         }
         for (const QString& relPath : deletesLocal) {
-            steps.append([this, bundlePath, relPath, plan](std::function<void(bool)> next) {
+            transfers.append([this, bundlePath, relPath, plan](std::function<void(bool)> next) {
                 const QString target = QDir(bundlePath).absoluteFilePath(relPath);
                 const QString key = plan.remoteDir + '/' + relPath;
                 if (!QFileInfo::exists(target)) {
@@ -993,22 +1025,29 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
                 }
             });
         }
-        steps += pdfUploads;
+        transfers += pdfUploads;
 
-        runSteps(steps, [this, plan, bundlePath, finishAndContinue](bool ok) {
+        runSteps(collections, [this, plan, bundlePath, transfers, finishAndContinue](bool ok) {
             if (!ok) {
                 addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
                 finishAndContinue(false);
                 return;
             }
-            QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(bundlePath);
-            QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-            runSteps(pdfSteps, [this, bundlePath, finishAndContinue](bool pdfOk) {
-                if (!pdfOk) {
-                    addWarning(tr("Some PDFs could not be downloaded."));
+            runStepsConcurrent(transfers, [this, plan, bundlePath, finishAndContinue](bool transferOk) {
+                if (!transferOk) {
+                    addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
+                    finishAndContinue(false);
+                    return;
                 }
-                patchPdfPaths(bundlePath);
-                finishAndContinue(pdfOk);
+                QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(bundlePath);
+                QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
+                runStepsConcurrent(pdfSteps, [this, bundlePath, finishAndContinue](bool pdfOk) {
+                    if (!pdfOk) {
+                        addWarning(tr("Some PDFs could not be downloaded."));
+                    }
+                    patchPdfPaths(bundlePath);
+                    finishAndContinue(pdfOk);
+                });
             });
         });
         return;
@@ -1034,7 +1073,7 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
         }
 
         QVector<Step> steps = downloadSteps(plan.remoteDir, relVector, tempDir);
-        runSteps(steps, [this, plan, tempDir, finishAndContinue](bool ok) {
+        runStepsConcurrent(steps, [this, plan, tempDir, finishAndContinue](bool ok) {
             if (!ok) {
                 addWarning(tr("Download incomplete: %1").arg(plan.notebookName));
                 QDir(tempDir).removeRecursively();
@@ -1043,7 +1082,7 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
             }
             QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(tempDir);
             QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-            runSteps(pdfSteps, [this, plan, tempDir, finishAndContinue](bool pdfOk) {
+            runStepsConcurrent(pdfSteps, [this, plan, tempDir, finishAndContinue](bool pdfOk) {
                 Q_UNUSED(pdfOk);
                 patchPdfPaths(tempDir);
                 const ManifestInfo info = readNotebookManifest(tempDir);
@@ -1156,10 +1195,10 @@ void WebDavSyncEngine::executeKeepLocal(const NotebookPlan& plan,
     for (const QString& relPath : relVector) {
         localSet.insert(relPath);
     }
-    QVector<Step> steps = collectionSteps(plan.remoteDir, localSet);
-    steps += uploadSteps(plan.remoteDir, bundlePath, relVector);
+    QVector<Step> collections = collectionSteps(plan.remoteDir, localSet);
+    QVector<Step> transfers = uploadSteps(plan.remoteDir, bundlePath, relVector);
     for (const QString& relPath : remoteOnly) {
-        steps.append([this, plan, relPath](std::function<void(bool)> next) {
+        transfers.append([this, plan, relPath](std::function<void(bool)> next) {
             const QString key = plan.remoteDir + '/' + relPath;
             m_client->remove(key, [this, next, key](bool ok, const QString& error, int) {
                 if (ok) {
@@ -1173,13 +1212,19 @@ void WebDavSyncEngine::executeKeepLocal(const NotebookPlan& plan,
             });
         });
     }
-    steps += pdfSteps;
+    transfers += pdfSteps;
 
-    runSteps(steps, [this, plan, done](bool ok) {
-        if (ok) {
-            ++m_summary.conflictsResolved;
+    runSteps(collections, [this, plan, transfers, done](bool ok) {
+        if (!ok) {
+            done(false);
+            return;
         }
-        done(ok);
+        runStepsConcurrent(transfers, [this, plan, done](bool transferOk) {
+            if (transferOk) {
+                ++m_summary.conflictsResolved;
+            }
+            done(transferOk);
+        });
     });
 }
 
@@ -1236,14 +1281,14 @@ void WebDavSyncEngine::executeKeepRemote(const NotebookPlan& plan,
         });
     }
 
-    runSteps(steps, [this, plan, bundlePath, done](bool ok) {
+    runStepsConcurrent(steps, [this, plan, bundlePath, done](bool ok) {
         if (!ok) {
             done(false);
             return;
         }
         QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(bundlePath);
         QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-        runSteps(pdfSteps, [this, bundlePath, done](bool pdfOk) {
+        runStepsConcurrent(pdfSteps, [this, bundlePath, done](bool pdfOk) {
             Q_UNUSED(pdfOk);
             patchPdfPaths(bundlePath);
             ++m_summary.conflictsResolved;
@@ -1279,7 +1324,7 @@ void WebDavSyncEngine::executeKeepBoth(const NotebookPlan& plan,
     }
 
     QVector<Step> steps = downloadSteps(plan.remoteDir, relVector, tempDir);
-    runSteps(steps, [this, plan, tempDir, done](bool ok) {
+    runStepsConcurrent(steps, [this, plan, tempDir, done](bool ok) {
         if (!ok) {
             QDir(tempDir).removeRecursively();
             executeKeepLocal(plan, done);
@@ -1287,7 +1332,7 @@ void WebDavSyncEngine::executeKeepBoth(const NotebookPlan& plan,
         }
         QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(tempDir);
         QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-        runSteps(pdfSteps, [this, plan, tempDir, done](bool pdfOk) {
+        runStepsConcurrent(pdfSteps, [this, plan, tempDir, done](bool pdfOk) {
             Q_UNUSED(pdfOk);
             patchPdfPaths(tempDir);
 
@@ -1346,6 +1391,76 @@ void WebDavSyncEngine::runSteps(const QVector<Step>& steps,
         step([runner](bool stepOk) { (*runner)(stepOk); });
     };
     (*runner)(true);
+}
+
+void WebDavSyncEngine::runStepsConcurrent(const QVector<Step>& steps,
+                                          std::function<void(bool)> done)
+{
+    if (steps.isEmpty()) {
+        done(true);
+        return;
+    }
+
+    struct Shared {
+        QVector<Step> steps;
+        std::function<void(bool)> done;
+        int next = 0;
+        int active = 0;
+        int failures = 0;
+        bool finished = false;
+        std::function<void()> pump;
+    };
+    auto shared = std::make_shared<Shared>();
+    shared->steps = steps;
+    shared->done = std::move(done);
+
+    shared->pump = [this, shared]() {
+        if (shared->finished) {
+            return;
+        }
+        if (m_cancelled) {
+            shared->finished = true;
+            shared->done(false);
+            return;
+        }
+
+        while (shared->failures == 0 && shared->active < kMaxParallelTransfers
+               && shared->next < shared->steps.size()) {
+            const Step step = shared->steps.at(shared->next++);
+            ++shared->active;
+            step([shared](bool ok) {
+                --shared->active;
+                if (!ok) {
+                    ++shared->failures;
+                }
+                if (shared->finished) {
+                    return;
+                }
+                if (shared->failures > 0) {
+                    // In-flight transfers still finish; nothing new starts.
+                    if (shared->active == 0) {
+                        shared->finished = true;
+                        shared->done(false);
+                    }
+                    return;
+                }
+                if (shared->next >= shared->steps.size() && shared->active == 0) {
+                    shared->finished = true;
+                    shared->done(true);
+                    return;
+                }
+                shared->pump();
+            });
+        }
+
+        if (shared->failures == 0 && shared->next >= shared->steps.size()
+            && shared->active == 0 && !shared->finished) {
+            shared->finished = true;
+            shared->done(true);
+        }
+    };
+
+    shared->pump();
 }
 
 QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
@@ -1492,15 +1607,19 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
 
     if (!transfers.isEmpty()) {
         QVector<Step> pdfSteps = pdfUploadSteps(transfers);
-        pdfSteps.prepend([this](std::function<void(bool)> next) {
-            m_client->makeCollection(QStringLiteral("pdfs"),
-                                     [this, next](bool ok, const QString& error, int) {
-                if (!ok) {
-                    addWarning(error);
-                }
-                next(ok);
+        if (!m_remoteDirs.contains(QStringLiteral("pdfs"))) {
+            pdfSteps.prepend([this](std::function<void(bool)> next) {
+                m_client->makeCollection(QStringLiteral("pdfs"),
+                                         [this, next](bool ok, const QString& error, int) {
+                    if (!ok) {
+                        addWarning(error);
+                    } else {
+                        m_remoteDirs.insert(QStringLiteral("pdfs"));
+                    }
+                    next(ok);
+                });
             });
-        });
+        }
         *uploadSteps += pdfSteps;
     }
     return transfers;

@@ -20,6 +20,7 @@
 #include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QUrl>
 #include <QXmlStreamWriter>
 
@@ -149,6 +150,12 @@ public:
     void addHostileListing(const QString& rawRelPath) { m_hostileHrefs.append(rawRelPath); }
 
     int requestCount() const { return m_requestCount; }
+    /// Highest number of requests the server was working on at the same time.
+    int peakConcurrentRequests() const { return m_peakConcurrent; }
+    /// Artificial think time, so overlapping requests are observable.
+    void setResponseDelayMs(int delayMs) { m_delayMs = delayMs; }
+    /// MKCOL requests that actually tried to create a collection.
+    int mkcolCount() const { return m_mkcolCount; }
 
 private:
     struct Node {
@@ -421,8 +428,21 @@ private:
     }
 
     void handleRequest(QTcpSocket* socket, const QString& method, const QString& target,
-                       const QHash<QByteArray, QByteArray>& headers, const QByteArray& body)
+                       const QHash<QByteArray, QByteArray>& headers, const QByteArray& body,
+                       bool delayed = false)
     {
+        ++m_inFlight;
+        m_peakConcurrent = qMax(m_peakConcurrent, m_inFlight);
+
+        if (m_delayMs > 0 && !delayed) {
+            QTimer::singleShot(m_delayMs, this,
+                               [this, socket, method, target, headers, body]() {
+                                   handleRequest(socket, method, target, headers, body, true);
+                               });
+            return;
+        }
+        --m_inFlight;
+
         ++m_requestCount;
 
         if (m_redirect.isValid()) {
@@ -463,6 +483,7 @@ private:
         }
 
         if (method == QLatin1String("MKCOL")) {
+            ++m_mkcolCount;
             if (m_nodes.contains(relPath)) {
                 respond(socket, 405);
                 return;
@@ -551,6 +572,10 @@ private:
     bool m_requireAuth = false;
     int m_etagCounter = 0;
     int m_requestCount = 0;
+    int m_mkcolCount = 0;
+    int m_delayMs = 0;
+    int m_inFlight = 0;
+    int m_peakConcurrent = 0;
 };
 
 }  // namespace SyncTest

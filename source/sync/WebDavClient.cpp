@@ -31,6 +31,11 @@ const char* kPropFindBody =
 
 constexpr int kMaxRedirects = 5;
 constexpr int kTransferTimeoutMs = 60000;
+/// A recursive listing issues one PROPFIND per directory. Walking the tree
+/// one RTT at a time dominates the start of every sync on a remote server, so
+/// several directories are listed at once. Kept small: more parallel requests
+/// buy little and invite 429s from smaller hosts.
+constexpr int kMaxParallelListings = 4;
 const QString kUnmappedHref = QStringLiteral("\x01");
 
 bool isRedirectStatus(int status)
@@ -498,49 +503,68 @@ void WebDavClient::list(const QString& relDir, bool recursive, ListDone done)
         QStringList queue;
         QSet<QString> visited;
         QVector<WebDavEntry> entries;
+        int inFlight = 0;
+        bool failed = false;
+        bool finished = false;
+        std::function<void()> pump;
     };
     auto job = std::make_shared<Job>();
     job->queue.append(relDir);
 
-    struct Step {
-        std::function<void()> run;
-    };
-    auto step = std::make_shared<Step>();
-
-    step->run = [this, job, step, recursive, done]() {
+    job->pump = [this, job, recursive, done]() {
+        if (job->finished) {
+            return;
+        }
         if (m_aborted) {
-            return;
-        }
-        if (job->queue.isEmpty()) {
-            done(true, job->entries, QString(), 207);
+            // abort() silences pending callbacks; the engine has already
+            // finished or cancelled the run by this point.
+            job->finished = true;
             return;
         }
 
-        const QString dir = job->queue.takeFirst();
-        if (job->visited.contains(dir)) {
-            step->run();
-            return;
-        }
-        job->visited.insert(dir);
-
-        propfind(dir, 1, [this, job, step, recursive, done](
-                          bool ok, const QVector<WebDavEntry>& entries, const QString& error,
-                          int status) {
-            if (!ok) {
-                done(false, {}, error, status);
-                return;
+        while (!job->failed && job->inFlight < kMaxParallelListings
+               && !job->queue.isEmpty()) {
+            const QString dir = job->queue.takeFirst();
+            if (job->visited.contains(dir)) {
+                continue;
             }
-            for (const WebDavEntry& entry : entries) {
-                job->entries.append(entry);
-                if (recursive && entry.isDir) {
-                    job->queue.append(entry.relPath);
+            job->visited.insert(dir);
+            ++job->inFlight;
+
+            propfind(dir, 1, [job, recursive, done](
+                              bool ok, const QVector<WebDavEntry>& entries,
+                              const QString& error, int status) {
+                --job->inFlight;
+                if (!ok) {
+                    if (!job->failed) {
+                        job->failed = true;
+                        job->finished = true;
+                        done(false, {}, error, status);
+                    }
+                    return;
                 }
-            }
-            step->run();
-        });
+                for (const WebDavEntry& entry : entries) {
+                    job->entries.append(entry);
+                    if (recursive && entry.isDir) {
+                        job->queue.append(entry.relPath);
+                    }
+                }
+                if (job->queue.isEmpty() && job->inFlight == 0) {
+                    job->finished = true;
+                    done(true, job->entries, QString(), 207);
+                    return;
+                }
+                job->pump();
+            });
+        }
+
+        if (!job->failed && job->queue.isEmpty() && job->inFlight == 0) {
+            job->finished = true;
+            done(true, job->entries, QString(), 207);
+        }
     };
 
-    step->run();
+    job->pump();
 }
 
 void WebDavClient::downloadFile(const QString& relPath, const QString& localPath,

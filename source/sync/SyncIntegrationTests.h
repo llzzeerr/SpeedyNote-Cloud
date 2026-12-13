@@ -564,6 +564,78 @@ inline bool testUploadDownloadRoundtrip()
     return ok;
 }
 
+
+inline bool testManyFilesTransfer()
+{
+    qDebug() << "=== Integration: many files in one bundle ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    // A small think time makes overlapping requests observable: without
+    // parallelism only one can ever be in flight.
+    server.setResponseDelayMs(20);
+
+    const QString documentId = QStringLiteral("99999999-9999-9999-9999-999999999999");
+    const QString bundlePath = makeBundle(QStringLiteral("ManyPages"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+    QStringList expected = {QStringLiteral("document.json"),
+                            QStringLiteral("pages/page-1.json"),
+                            QStringLiteral("pages/\u7b14\u8bb0 2.json")};
+    for (int page = 3; page <= 14; ++page) {
+        const QString name = QStringLiteral("pages/page-%1.json").arg(page);
+        writeFile(bundlePath + QLatin1Char('/') + name,
+                  QByteArray("{\"page\":") + QByteArray::number(page)
+                      + QByteArray(",\"strokes\":[]}"));
+        expected.append(name);
+    }
+
+    // Transfers run several at a time; every file must still arrive, and each
+    // one must be counted exactly once.
+    const RunResult first = runSync(configFor(server));
+    ok &= check(first.summary.success,
+                QStringLiteral("upload succeeded: ") + first.summary.error);
+    ok &= check(first.summary.uploaded == expected.size(),
+                QStringLiteral("every file uploaded once: %1 of %2")
+                    .arg(first.summary.uploaded)
+                    .arg(expected.size()));
+    for (const QString& name : expected) {
+        ok &= check(server.has(QStringLiteral("notes/") + documentId + QLatin1Char('/') + name),
+                    QStringLiteral("uploaded ") + name);
+    }
+
+    ok &= check(server.peakConcurrentRequests() >= 2,
+                QStringLiteral("transfers run in parallel (peak %1)")
+                    .arg(server.peakConcurrentRequests()));
+
+    // The listing already proves the folders exist, so a rerun must not send
+    // another MKCOL for each of them.
+    const int mkcolBefore = server.mkcolCount();
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success && second.summary.uploaded == 0,
+                QStringLiteral("rerun is a no-op"));
+    ok &= check(server.mkcolCount() == mkcolBefore,
+                QStringLiteral("rerun issues no MKCOL for existing folders"));
+
+    resetLocalData();
+    const RunResult third = runSync(configFor(server));
+    ok &= check(third.summary.success,
+                QStringLiteral("download succeeded: ") + third.summary.error);
+    ok &= check(third.summary.downloaded == expected.size(),
+                QStringLiteral("every file downloaded once: %1 of %2")
+                    .arg(third.summary.downloaded)
+                    .arg(expected.size()));
+    const QString downloaded = bundleWithId(documentId);
+    ok &= check(!downloaded.isEmpty(), QStringLiteral("notebook downloaded"));
+    for (const QString& name : expected) {
+        ok &= check(QFileInfo::exists(downloaded + QLatin1Char('/') + name),
+                    QStringLiteral("downloaded ") + name);
+    }
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -971,6 +1043,7 @@ inline bool runAllTests()
 
     bool success = true;
     success &= testUploadDownloadRoundtrip();
+    success &= testManyFilesTransfer();
     success &= testNotebookOutsideManagedFolder();
     success &= testTemporaryBundlesIgnored();
     success &= testLegacyBundleGetsId();

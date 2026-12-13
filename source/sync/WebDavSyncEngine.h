@@ -94,6 +94,9 @@ private:
     void executeKeepRemote(const NotebookPlan& plan, std::function<void(bool)> done);
     void executeKeepBoth(const NotebookPlan& plan, std::function<void(bool)> done);
     void runSteps(const QVector<Step>& steps, std::function<void(bool)> done);
+    /// Run steps that touch different files at the same time, up to
+    /// kMaxParallelTransfers in flight. Order is not preserved.
+    void runStepsConcurrent(const QVector<Step>& steps, std::function<void(bool)> done);
 
     QVector<Step> collectionSteps(const QString& remoteDir,
                                   const QSet<QString>& fileRelPaths);
@@ -136,6 +139,7 @@ private:
     QMap<QString, LocalNotebookSnapshot> m_local;
     QMap<QString, RemoteNotebookSnapshot> m_remote;
     QMap<QString, WebDavEntry> m_remotePdfs;  ///< remote name (without "pdfs/") -> entry
+    QSet<QString> m_remoteDirs;  ///< Directories the listing proved exist
     QSet<QString> m_uploadedPdfNames;
     QMap<QString, FailedOp> m_failedOps;  ///< "notes/<id>/<rel>" -> failed operation
     QMap<QString, QString> m_localPaths;  ///< documentId -> bundle path chosen this run
