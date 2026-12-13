@@ -1797,6 +1797,72 @@ void WebDavSyncEngine::pruneTrash(std::function<void()> done)
             }
         }
         if (doomed.isEmpty()) {
+            pruneTrashPdfs(done);
+            return;
+        }
+
+        auto index = std::make_shared<int>(0);
+        auto next = std::make_shared<std::function<void()>>();
+        *next = [this, doomed, index, next, done]() {
+            if (m_cancelled || *index >= doomed.size()) {
+                pruneTrashPdfs(done);
+                return;
+            }
+            const QString path = doomed.at((*index)++);
+            m_client->remove(path, [this, path, next](bool removed, const QString& error, int) {
+                if (removed) {
+                    appendLog(QStringLiteral("trash pruned ") + path);
+                } else {
+                    addWarning(tr("Could not prune the server trash entry %1: %2")
+                                   .arg(path, error));
+                }
+                (*next)();
+            });
+        };
+        (*next)();
+    });
+}
+
+void WebDavSyncEngine::pruneTrashPdfs(std::function<void()> done)
+{
+    // PDFs deleted through the PDF library are parked as flat files under
+    // trash/pdfs/, so they need their own pass with the same limits.
+    m_client->list(QStringLiteral("trash/pdfs"), false,
+                   [this, done](bool ok, const QVector<WebDavEntry>& entries,
+                                const QString&, int) {
+        if (!ok) {
+            done();
+            return;
+        }
+        struct Item {
+            QString path;
+            qint64 stamp;
+        };
+        QVector<Item> items;
+        for (const WebDavEntry& entry : entries) {
+            if (entry.isDir) {
+                continue;
+            }
+            const QString name = QFileInfo(entry.relPath).fileName();
+            const int separator = name.indexOf(QLatin1Char('_'));
+            bool parsed = false;
+            const qint64 stamp =
+                separator > 0 ? name.left(separator).toLongLong(&parsed) : 0;
+            items.append({entry.relPath, parsed ? stamp : entry.mtimeMs});
+        }
+        std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+            return a.stamp > b.stamp;
+        });
+
+        const qint64 cutoff = QDateTime::currentMSecsSinceEpoch()
+            - qint64(kTrashRetentionDays) * 24 * 60 * 60 * 1000;
+        QStringList doomed;
+        for (int i = 0; i < items.size(); ++i) {
+            if (i >= kTrashMaxEntries || (items.at(i).stamp > 0 && items.at(i).stamp < cutoff)) {
+                doomed.append(items.at(i).path);
+            }
+        }
+        if (doomed.isEmpty()) {
             done();
             return;
         }
@@ -1811,10 +1877,9 @@ void WebDavSyncEngine::pruneTrash(std::function<void()> done)
             const QString path = doomed.at((*index)++);
             m_client->remove(path, [this, path, next](bool removed, const QString& error, int) {
                 if (removed) {
-                    appendLog(QStringLiteral("trash pruned ") + path);
+                    appendLog(QStringLiteral("trash pdf pruned ") + path);
                 } else {
-                    addWarning(tr("Could not prune the server trash entry %1: %2")
-                                   .arg(path, error));
+                    addWarning(tr("Could not prune the trashed PDF %1: %2").arg(path, error));
                 }
                 (*next)();
             });

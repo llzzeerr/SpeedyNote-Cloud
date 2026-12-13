@@ -95,6 +95,7 @@ private:
     void syncFolderStructure(std::function<void()> done);
     /// Delete notebooks into trash/ and drop entries that aged out.
     void pruneTrash(std::function<void()> done);
+    void pruneTrashPdfs(std::function<void()> done);
     void executeKeepLocal(const NotebookPlan& plan, std::function<void(bool)> done);
     void executeKeepRemote(const NotebookPlan& plan, std::function<void(bool)> done);
     void executeKeepBoth(const NotebookPlan& plan, std::function<void(bool)> done);

@@ -59,7 +59,11 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const
                 // Folder paths read as a single level in the list itself; the
                 // breadcrumb above shows where we are.
                 const qsizetype slash = item.sectionName.lastIndexOf(QLatin1Char('/'));
-                return slash >= 0 ? item.sectionName.mid(slash + 1) : item.sectionName;
+                const QString leaf =
+                    slash >= 0 ? item.sectionName.mid(slash + 1) : item.sectionName;
+                return item.itemCount > 0
+                    ? QStringLiteral("%1  \u00B7  %2").arg(leaf).arg(item.itemCount)
+                    : leaf;
             } else {
                 return item.notebook.displayName();
             }
@@ -381,6 +385,7 @@ void TimelineModel::buildFolderList()
         DisplayItem header;
         header.isHeader = true;
         header.sectionName = title;
+        header.itemCount = static_cast<int>(items.size());
         m_items.append(header);
         if (m_collapsedSections.contains(title)) {
             return;

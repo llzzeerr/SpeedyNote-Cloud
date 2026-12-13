@@ -8,6 +8,7 @@
 // repeatable in CI. App data is redirected with QStandardPaths test mode.
 // ============================================================================
 
+#include "PdfLibrary.h"
 #include "SyncPlanner.h"
 #include "SyncTypes.h"
 #include "WebDavClient.h"
@@ -1179,6 +1180,81 @@ inline bool testLibraryAdoptsOrphanedBundle()
     return ok;
 }
 
+inline bool testPdfLibraryFindsOrphans()
+{
+    qDebug() << "=== Integration: unused PDFs can be moved to trash/pdfs ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    QTemporaryDir sourceDir;
+    const QString pdfPath = sourceDir.filePath(QStringLiteral("keep.pdf"));
+    writeFile(pdfPath, QByteArray("%PDF-1.4\npdf library test\n%%EOF\n"));
+
+    const QString documentId = QStringLiteral("96969696-9696-9696-9696-969696969696");
+    const QString bundlePath = makeBundle(QStringLiteral("WithPdf"), documentId, pdfPath);
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("upload succeeded"));
+    const QStringList remotePdfs = server.filesUnder(QStringLiteral("pdfs"));
+    ok &= check(remotePdfs.size() == 1,
+                QStringLiteral("one PDF on the server, got %1").arg(remotePdfs.size()));
+    if (remotePdfs.isEmpty()) {
+        return false;
+    }
+    const QString remoteName =
+        QFileInfo(remotePdfs.first()).fileName();
+
+    // While the notebook exists the PDF counts as used.
+    QHash<QString, Sync::PdfReference> refs =
+        Sync::countPdfReferences(NotebookLibrary::instance()->recentNotebooks());
+    ok &= check(refs.value(remoteName).count == 1,
+                QStringLiteral("referenced once while the notebook exists"));
+
+    // Delete the notebook in the app: the PDF is now unused but stays on the
+    // server, which is what the PDF library surfaces.
+    NotebookLibrary::instance()->recordNotebookDeletion(documentId);
+    NotebookLibrary::instance()->removeFromRecent(bundlePath);
+    QDir(bundlePath).removeRecursively();
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("delete sync succeeded"));
+    ok &= check(server.has(QStringLiteral("pdfs/") + remoteName),
+                QStringLiteral("PDF is kept after the notebook is deleted"));
+
+    refs = Sync::countPdfReferences(NotebookLibrary::instance()->recentNotebooks());
+    ok &= check(refs.value(remoteName).count == 0,
+                QStringLiteral("no notebook references it any more"));
+
+    // Moving it parks the file under trash/pdfs/ (no trailing slash: servers
+    // reject MOVE with one for a file).
+    Sync::WebDavClient client;
+    client.setConfig(configFor(server));
+    const QString parked = QStringLiteral("trash/pdfs/1_") + remoteName;
+    QEventLoop loop;
+    bool moved = false;
+    client.makeCollection(QStringLiteral("trash/pdfs"), [&](bool, const QString&, int) {
+        client.moveFile(QStringLiteral("pdfs/") + remoteName, parked,
+                        [&](bool okMove, const QString& error, int) {
+            moved = okMove;
+            if (!okMove) {
+                qDebug() << "move failed:" << error;
+            }
+            loop.quit();
+        });
+    });
+    QTimer::singleShot(10000, &loop, [&loop]() { loop.quit(); });
+    loop.exec();
+
+    ok &= check(moved, QStringLiteral("PDF moved to trash/pdfs"));
+    ok &= check(!server.has(QStringLiteral("pdfs/") + remoteName),
+                QStringLiteral("PDF gone from pdfs/"));
+    ok &= check(server.has(parked), QStringLiteral("PDF parked in trash/pdfs/"));
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1603,6 +1679,7 @@ inline bool runAllTests()
     success &= testAppDeletionBeatsWipeProtection();
     success &= testWipeProtectionStillRestores();
     success &= testLibraryAdoptsOrphanedBundle();
+    success &= testPdfLibraryFindsOrphans();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();

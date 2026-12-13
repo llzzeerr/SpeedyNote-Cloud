@@ -165,6 +165,7 @@ private:
     // Internal item representation
     struct DisplayItem {
         bool isHeader = false;
+        int itemCount = 0;      ///< notebooks directly in a folder section
         QString sectionName;
         NotebookInfo notebook;  // Only valid if !isHeader
     };

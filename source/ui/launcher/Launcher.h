@@ -205,6 +205,8 @@ private:
     TimelineModel* m_timelineModel = nullptr;
     QToolButton* m_groupByFolderBtn = nullptr;
     QToolButton* m_newFolderBtn = nullptr;
+    QToolButton* m_pdfLibraryBtn = nullptr;
+    QToolButton* m_groupByDateBtn = nullptr;
     QToolButton* m_textOnlyBtn = nullptr;
     NotebookCardDelegate* m_cardDelegate = nullptr;
     /// Sync status shown inside the content area: the sidebar label is hidden

@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v18 —— 磁盘上有笔记但库里没有时自动收养（修 iPad 重装后"库里空、同步却说一切正常"）
+最新发布：v1.6.3-v19 —— PDF 库（孤立 PDF 清理）+ 文件夹工具栏分组/笔记数
+        更早：v1.6.3-v18 —— 磁盘上有笔记但库里没有时自动收养（修 iPad 重装后"库里空、同步却说一切正常"）
         更早：v1.6.3-v17 —— 应用里删掉的笔记会真的删掉（删整批不再被"恢复"回来）
         更早：v1.6.3-v16（461c683）—— 多级文件夹；CI 5/5 成功，release 说明含 11 个产物 SHA-256
         更早：v1.6.3-v15（e64a421）—— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
@@ -398,6 +399,35 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
 - 引用数 0 的标「孤立」，同步结束轻提示；确认后 MOVE 到 trash/pdfs/<epoch>_<name>，
   与笔记同样的 30 天 / 20 条自动收敛（误删可捞回）
 - 不做静默自动删除：PDF 可能是用户留着以后再用的大文件
+```
+
+### PDF 库（v1.6.3-v19，已完成）
+```
+入口：Launcher 工具栏右侧 "PDF library"。
+代码：
+  source/sync/PdfLibrary.h             countPdfReferences()：读每本笔记的
+                                       NotebookSyncManifest.pdfs[].remoteName 统计引用数
+  source/ui/dialogs/PdfLibraryDialog   列表（文件 / 大小 / 被几本笔记引用 / 修改时间），
+                                       只有"未被引用"的行可勾选，勾选后
+                                       makeCollection("trash/pdfs") + moveFile(pdfs/x, trash/pdfs/<epoch>_x)
+  source/sync/WebDavClient::moveFile   新增：与 moveCollection 相同 BUT 不带结尾斜杠
+                                       （服务器对文件 MOVE 带 '/' 会 400/409）
+  WebDavSyncEngine::pruneTrashPdfs()   trash/pdfs 下平面文件也按 30 天 / 20 条收敛
+不变量：
+- 引用数 > 0 的 PDF 一律不可选、不可删（可能被多本笔记共用）。
+- 失败不回退 DELETE；文件留在原地，下轮可重试。
+- 只统计本机已知笔记；别的设备独有的笔记不计入引用数（保守：宁可漏标"孤立"）。
+测试：testPdfLibraryFindsOrphans —— 上传带 PDF 的笔记 → 删笔记 → PDF 留在 pdfs/ 且引用数=0
+      → moveFile 到 trash/pdfs/ → pdfs/ 清空、trash/pdfs 有文件。
+
+### 文件夹 UI：已完成的部分（v1.6.3-v19）
+```
+- 工具栏按性质分组：左侧 [Folders][Date] 分段模式切换（QButtonGroup 互斥），
+  右侧视图选项 [PDF library][Text only]；"+ Folder" 移到面包屑行（它作用于当前层），
+  同步状态文字也移到面包屑行右侧，不再和控件挤在同一行。
+- 文件夹行标题显示笔记数："数学 · 3"（TimelineModel::DisplayItem::itemCount）。
+- 仍未做（下一轮）：文件夹行的卡片化背景 + 悬停高亮 + 整行点击进入、
+  面包屑逐级可点、拖拽移动。
 ```
 
 ### 下一步计划（用户已批准 / 待拍板）—— 2026-12-13 收工时的状态

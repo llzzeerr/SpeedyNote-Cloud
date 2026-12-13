@@ -82,6 +82,10 @@ public:
     /// Move a collection (used to park deleted notebooks in trash/).
     void moveCollection(const QString& fromRelDir, const QString& toRelDir, Done done);
 
+    /// MOVE a single file. Same as moveCollection() but without the trailing
+    /// slash, which servers reject for non-collections.
+    void moveFile(const QString& fromRelPath, const QString& toRelPath, Done done);
+
     /// Abort every in-flight request. Pending callbacks are not invoked.
     void abort();
 

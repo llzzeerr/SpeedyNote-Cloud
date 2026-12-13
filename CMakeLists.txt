@@ -1195,6 +1195,7 @@ set(APP_SOURCES
     source/ui/dialogs/KeyCaptureDialog.cpp
     source/ui/dialogs/PageRangeSelectDialog.cpp
     source/ui/dialogs/PdfSourcesDialog.cpp
+    source/ui/dialogs/PdfLibraryDialog.cpp
     source/ui/dialogs/CopyPagesToDocDialog.cpp
     source/ui/dialogs/BatchExportDialog.cpp
     source/ui/dialogs/ExportResultsDialog.cpp

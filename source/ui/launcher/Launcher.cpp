@@ -10,6 +10,7 @@
 #include "SearchView.h"
 #include "FloatingActionButton.h"
 #include "FolderPickerDialog.h"
+#include "../dialogs/PdfLibraryDialog.h"
 #include "../ThemeColors.h"
 #include "../dialogs/BatchExportDialog.h"
 #include "../dialogs/ExportResultsDialog.h"
@@ -499,6 +500,8 @@ void Launcher::setupTimeline()
     timelineTools->setContentsMargins(0, 0, 0, 8);
     timelineTools->setSpacing(8);
 
+    // How the list is grouped is a mode, so it gets its own segmented pair
+    // instead of sitting next to actions and view options.
     m_groupByFolderBtn = new QToolButton(m_timelineView);
     m_groupByFolderBtn->setCheckable(true);
     m_groupByFolderBtn->setText(tr("Folders"));
@@ -506,10 +509,29 @@ void Launcher::setupTimeline()
         tr("Group notebooks by folder instead of by date"));
     timelineTools->addWidget(m_groupByFolderBtn);
 
+    m_groupByDateBtn = new QToolButton(m_timelineView);
+    m_groupByDateBtn->setCheckable(true);
+    m_groupByDateBtn->setText(tr("Date"));
+    m_groupByDateBtn->setToolTip(tr("Group notebooks by date"));
+    timelineTools->addWidget(m_groupByDateBtn);
+
+    auto* grouping = new QButtonGroup(this);
+    grouping->setExclusive(true);
+    grouping->addButton(m_groupByFolderBtn);
+    grouping->addButton(m_groupByDateBtn);
+    timelineTools->addSpacing(12);
+
     m_newFolderBtn = new QToolButton(m_timelineView);
     m_newFolderBtn->setText(tr("+ Folder"));
     m_newFolderBtn->setToolTip(tr("Create a folder to organise your notebooks"));
-    timelineTools->addWidget(m_newFolderBtn);
+
+    timelineTools->addStretch();
+
+    m_pdfLibraryBtn = new QToolButton(m_timelineView);
+    m_pdfLibraryBtn->setText(tr("PDF library"));
+    m_pdfLibraryBtn->setToolTip(
+        tr("See which PDFs live on the server and clear the unused ones"));
+    timelineTools->addWidget(m_pdfLibraryBtn);
 
     m_textOnlyBtn = new QToolButton(m_timelineView);
     m_textOnlyBtn->setCheckable(true);
@@ -532,13 +554,16 @@ void Launcher::setupTimeline()
     m_folderCrumbLabel->setStyleSheet(QStringLiteral("font-weight: bold;"));
     breadcrumbRow->addWidget(m_folderCrumbLabel);
     breadcrumbRow->addStretch();
-    layout->addLayout(breadcrumbRow);
+    // Creating a folder acts on the level you are looking at, so it lives here
+    // rather than with the view options.
+    breadcrumbRow->addWidget(m_newFolderBtn);
 
     m_contentSyncLabel = new QLabel(m_timelineView);
     m_contentSyncLabel->setWordWrap(true);
     m_contentSyncLabel->setStyleSheet(QStringLiteral("color: gray;"));
     m_contentSyncLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    timelineTools->addWidget(m_contentSyncLabel, 1);
+    breadcrumbRow->addWidget(m_contentSyncLabel);
+    layout->addLayout(breadcrumbRow);
     layout->addLayout(timelineTools);
 
     {
@@ -546,12 +571,21 @@ void Launcher::setupTimeline()
         const bool byFolder =
             settings.value(QStringLiteral("launcher/group_by_folder"), false).toBool();
         m_groupByFolderBtn->setChecked(byFolder);
+        if (m_groupByDateBtn) {
+            m_groupByDateBtn->setChecked(!byFolder);
+        }
         if (m_timelineDelegate) {
             m_timelineDelegate->setFolderMode(byFolder);
         }
         m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
                                               : TimelineModel::Grouping::Date);
     }
+
+    connect(m_groupByDateBtn, &QToolButton::toggled, this, [this](bool byDate) {
+        if (byDate) {
+            m_groupByFolderBtn->setChecked(false);
+        }
+    });
 
     connect(m_groupByFolderBtn, &QToolButton::toggled, this, [this](bool byFolder) {
         QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
@@ -562,6 +596,9 @@ void Launcher::setupTimeline()
         if (m_timelineModel) {
             m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
                                                   : TimelineModel::Grouping::Date);
+        }
+        if (m_groupByDateBtn && m_groupByDateBtn->isChecked() == byFolder) {
+            m_groupByDateBtn->setChecked(!byFolder);
         }
         if (!byFolder) {
             setFolderFilter(QString());
@@ -589,6 +626,23 @@ void Launcher::setupTimeline()
             m_timelineList->doItemsLayout();
             m_timelineList->viewport()->update();
         }
+    });
+
+    connect(m_pdfLibraryBtn, &QToolButton::clicked, this, [this]() {
+        auto* dialog = new PdfLibraryDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS) || defined(Q_OS_HARMONY)
+        // exec() on a touch build leaves the dialog invisible behind the main
+        // window, the same problem the WebDAV settings dialog had.
+        dialog->setWindowModality(Qt::NonModal);
+        dialog->show();
+        QTimer::singleShot(150, dialog, [dialog]() {
+            dialog->raise();
+            dialog->activateWindow();
+        });
+#else
+        dialog->exec();
+#endif
     });
 
     connect(m_newFolderBtn, &QToolButton::clicked, this, [this]() {
