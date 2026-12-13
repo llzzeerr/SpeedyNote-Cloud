@@ -599,7 +599,12 @@ void Launcher::setupTimeline()
         if (!ok || name.trimmed().isEmpty()) {
             return;
         }
-        NotebookLibrary::instance()->createStarredFolder(name.trimmed());
+        // Inside a folder, "+ Folder" creates a sub-folder of it.
+        const QString clean = name.trimmed();
+        const QString path = m_folderFilter.isEmpty()
+            ? clean
+            : m_folderFilter + QLatin1Char('/') + clean;
+        NotebookLibrary::instance()->createStarredFolder(path);
         // Show the folder that was just created; otherwise nothing appears to
         // happen because the date grouping has no folder sections.
         if (m_groupByFolderBtn && !m_groupByFolderBtn->isChecked()) {
@@ -652,8 +657,10 @@ void Launcher::setupTimeline()
         }
     });
 
-    connect(m_folderBackBtn, &QToolButton::clicked, this,
-            [this]() { setFolderFilter(QString()); });
+    connect(m_folderBackBtn, &QToolButton::clicked, this, [this]() {
+        const qsizetype slash = m_folderFilter.lastIndexOf(QLatin1Char('/'));
+        setFolderFilter(slash > 0 ? m_folderFilter.left(slash) : QString());
+    });
 
     // Leaving the timeline filtered on a folder that no longer exists (deleted
     // here or on another device) would show an empty list and a stale crumb.
@@ -1314,15 +1321,13 @@ void Launcher::showFolderContextMenu(const QString& folderName, const QPoint& gl
                                                  QLineEdit::Normal, folderName, &ok);
         if (ok && !newName.isEmpty() && newName != folderName) {
             NotebookLibrary* lib = NotebookLibrary::instance();
-            
-            // Move all notebooks from old folder to new folder
-            lib->createStarredFolder(newName);
-            for (const NotebookInfo& info : lib->starredNotebooks()) {
-                if (info.starredFolder == folderName) {
-                    lib->setStarredFolder(info.bundlePath, newName);
-                }
+            if (!lib->renameStarredFolder(folderName, newName.trimmed())) {
+                QMessageBox::warning(this, tr("Rename Folder"),
+                                     tr("Could not rename \"%1\" to \"%2\".\n\n"
+                                        "A folder with that name may already exist, or its "
+                                        "parent folder is missing.")
+                                         .arg(folderName, newName.trimmed()));
             }
-            lib->deleteStarredFolder(folderName);
         }
     });
     
@@ -2409,10 +2414,18 @@ void Launcher::setFolderFilter(const QString& folder)
     const bool filtering = !folder.isEmpty();
     if (m_folderBackBtn) {
         m_folderBackBtn->setVisible(filtering);
+        const bool nested = folder.contains(QLatin1Char('/'));
+        m_folderBackBtn->setText(nested ? tr("\u2039 Up") : tr("\u2039 All notebooks"));
+        m_folderBackBtn->setToolTip(nested ? tr("Go to the parent folder")
+                                           : tr("Leave this folder"));
     }
     if (m_folderCrumbLabel) {
         m_folderCrumbLabel->setVisible(filtering);
-        m_folderCrumbLabel->setText(filtering ? folder : QString());
+        // "Math/Algebra/Chapter 1" reads better with spaced separators.
+        m_folderCrumbLabel->setText(filtering
+                                        ? folder.split(QLatin1Char('/')).join(QStringLiteral(" / "))
+                                        : QString());
+        m_folderCrumbLabel->setToolTip(folder);
     }
 }
 

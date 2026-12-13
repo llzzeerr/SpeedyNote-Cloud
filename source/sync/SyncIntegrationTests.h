@@ -1001,6 +1001,67 @@ inline bool testFolderDeletedBeforeFirstLayoutSync()
     return ok;
 }
 
+inline bool testNestedFoldersTravel()
+{
+    qDebug() << "=== Integration: nested folders travel and delete as a subtree ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("72727272-7272-7272-7272-727272727272");
+    const QString bundlePath = makeBundle(QStringLiteral("Nested"), documentId);
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    NotebookLibrary::instance()->createStarredFolder(QStringLiteral("Study"));
+    NotebookLibrary::instance()->createStarredFolder(QStringLiteral("Study/Algebra"));
+    NotebookLibrary::instance()->setStarredFolder(bundlePath,
+                                                  QStringLiteral("Study/Algebra"));
+
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("first sync succeeded"));
+
+    // A second device must see the same tree, not a flattened name.
+    resetLocalData();
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("second sync succeeded"));
+    ok &= check(NotebookLibrary::instance()->starredFolders()
+                    .contains(QStringLiteral("Study")),
+                QStringLiteral("parent folder downloaded"));
+    ok &= check(NotebookLibrary::instance()->starredFolders()
+                    .contains(QStringLiteral("Study/Algebra")),
+                QStringLiteral("child folder downloaded"));
+    QString folder;
+    const QString downloaded = bundleWithId(documentId);
+    for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
+        if (info.bundlePath == downloaded) {
+            folder = info.starredFolder;
+        }
+    }
+    ok &= check(folder == QStringLiteral("Study/Algebra"),
+                QStringLiteral("note filed into the nested folder: ") + folder);
+
+    // Deleting the parent takes the whole subtree away everywhere.
+    NotebookLibrary::instance()->deleteStarredFolder(QStringLiteral("Study"));
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("delete sync succeeded"));
+    const QJsonObject layout =
+        QJsonDocument::fromJson(server.data(QStringLiteral("folders.json"))).object();
+    const QJsonArray names = layout.value(QStringLiteral("folders")).toArray();
+    for (const QJsonValue& value : names) {
+        ok &= check(!value.toString().startsWith(QStringLiteral("Study")),
+                    QStringLiteral("server layout dropped the subtree: ") + value.toString());
+    }
+
+    resetLocalData();
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("third sync succeeded"));
+    ok &= check(!NotebookLibrary::instance()->starredFolders()
+                     .contains(QStringLiteral("Study/Algebra")),
+                QStringLiteral("child folder does not come back on a new device"));
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1421,6 +1482,7 @@ inline bool runAllTests()
     success &= testFolderAssignmentWithoutLibraryId();
     success &= testFolderDeletionPropagates();
     success &= testFolderDeletedBeforeFirstLayoutSync();
+    success &= testNestedFoldersTravel();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();

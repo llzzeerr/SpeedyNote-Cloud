@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：见 git log -1（本次：文件夹删除持久化 + 构建名标签）
-最新发布：v1.6.3-v15 —— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
+最新发布：v1.6.3-v16 —— 多级文件夹（路径式，老数据零迁移）
+        更早：v1.6.3-v15 —— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
         tag 命名从 `v1.6.3-webdav.N` 改为 `v1.6.3-vN`，编号 **继续递增**（v15 接在 webdav.14 后），
         否则 Android versionCode 会回退、无法覆盖安装。
         更早：.13（a963a9f）产物名带构建名；.11（1726974）文件夹重命名/删除 + tombstone；
@@ -308,6 +309,28 @@ release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不�
 - Android versionCode 的尾号解析已支持 `-` 与 `.` 两种分隔符（`[.\-]([0-9]+)$`）。
 - 校验“构建名真的编进去了”要用 UTF-16 搜索：About 用的是 QStringLiteral，
   `strings` 默认只看 ASCII 会漏，`python3` 里数 b"-v15".encode('utf-16-le') 才可靠。
+
+### 多级文件夹（v1.6.3-v16）
+```
+做法：文件夹名就是路径，例如 "数学/代数/第一章"。folders.json 仍是 version 1，
+      旧的扁平名字天然是顶层路径 → 老数据零迁移，不需要 schema 升级。
+不变量：
+- createStarredFolder() 要求父文件夹已存在，拒绝首尾 '/' 与 "//"；
+  同步回来时按层级由浅到深创建（WebDavSyncEngine 里 sort by '/' count）。
+- deleteStarredFolder() 删整棵子树（"A" 连带 "A/*"），子树里的笔记变未归档；
+  每个被删掉的路径都写进 deletedFolders，因此 tombstone 精确、可跨设备传播。
+- renameStarredFolder(old,new) 连带子树与笔记归属；老路径记 tombstone、
+  新路径记 revived，所以重命名也能同步（旧的"新建+搬+删"实现会丢子树）。
+- 合并时 tombstoned(name) 会检查所有祖先前缀：老客户端只删父级也能带走子树。
+- TimelineModel：folder 分组优先于筛选，按当前层展开
+  （顶层=第一段；进入 A 后= A 的直接子文件夹 + 直接放在 A 的笔记），
+  头部显示叶子名，sectionName 仍是完整路径（点击/折叠都用完整路径）。
+- Launcher：面包屑 "A / B / C"；返回按钮分层语义（子层 "‹ Up"、顶层 "‹ All notebooks"）；
+  "+ Folder" 建在当前层；重命名改走 renameStarredFolder()。
+- FolderPickerDialog：按层级缩进显示，创建失败会提示"父文件夹不存在"。
+尚未做：StarredView（星标页）仍是扁平显示完整路径；"移动到文件夹"菜单同样显示完整路径。
+若要做文件管理器式的拖拽移动，需要给 TimelineListView 加 drag&drop + 目标路径解析。
+```
 
 ### 尚未完成 / 观察点
 - iPad 竖屏“看不到进度”：已把进度搬到内容区，但用户要求暂缓，等真机结论。

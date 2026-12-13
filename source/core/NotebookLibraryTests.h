@@ -247,6 +247,70 @@ inline bool testBundlePathMigration()
     return success;
 }
 
+inline bool testNestedFolders()
+{
+    qDebug() << "\n=== Test: nested folder paths ===";
+    bool ok = true;
+
+    const QString root =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    NotebookLibrary* library = NotebookLibrary::instance();
+
+    const QString bundle =
+        createBundle(root, QStringLiteral("Nested.snb"), QStringLiteral("Nested"),
+                     QStringLiteral("0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a"));
+    ok &= check(!bundle.isEmpty(), QStringLiteral("bundle created"));
+    library->addToRecent(bundle);
+
+    // A child needs its parent: "/" is the level separator, not part of a name.
+    library->createStarredFolder(QStringLiteral("Study/Algebra"));
+    ok &= check(!library->starredFolders().contains(QStringLiteral("Study/Algebra")),
+                QStringLiteral("child folder refused without a parent"));
+    library->createStarredFolder(QStringLiteral("Study"));
+    library->createStarredFolder(QStringLiteral("Study/Algebra"));
+    library->createStarredFolder(QStringLiteral("Study/Algebra/Chapter 1"));
+    ok &= check(library->starredFolders().contains(QStringLiteral("Study/Algebra/Chapter 1")),
+                QStringLiteral("nested folder created"));
+
+    library->setStarredFolder(bundle, QStringLiteral("Study/Algebra/Chapter 1"));
+    ok &= check(library->starredFolders().contains(QStringLiteral("Study/Algebra")),
+                QStringLiteral("parent still present"));
+
+    // Renaming a folder takes its subtree and its notes with it.
+    ok &= check(library->renameStarredFolder(QStringLiteral("Study/Algebra"),
+                                             QStringLiteral("Study/Linear Algebra")),
+                QStringLiteral("rename succeeded"));
+    ok &= check(library->starredFolders().contains(QStringLiteral("Study/Linear Algebra/Chapter 1")),
+                QStringLiteral("child followed the rename"));
+    ok &= check(!library->starredFolders().contains(QStringLiteral("Study/Algebra/Chapter 1")),
+                QStringLiteral("old child path is gone"));
+    QString folderOfNote;
+    for (const NotebookInfo& info : library->recentNotebooks()) {
+        if (info.bundlePath == bundle) {
+            folderOfNote = info.starredFolder;
+        }
+    }
+    ok &= check(folderOfNote == QStringLiteral("Study/Linear Algebra/Chapter 1"),
+                QStringLiteral("note followed the rename: ") + folderOfNote);
+
+    // Deleting a parent removes the whole subtree and unfiles its notes.
+    library->deleteStarredFolder(QStringLiteral("Study"));
+    ok &= check(library->starredFolders().isEmpty(),
+                QStringLiteral("subtree deleted"));
+    folderOfNote.clear();
+    for (const NotebookInfo& info : library->recentNotebooks()) {
+        if (info.bundlePath == bundle) {
+            folderOfNote = info.starredFolder;
+        }
+    }
+    ok &= check(folderOfNote.isEmpty(), QStringLiteral("note unfiled after delete"));
+    ok &= check(library->deletedFolders().contains(QStringLiteral("Study/Linear Algebra/Chapter 1")),
+                QStringLiteral("every removed path is recorded for sync"));
+
+    library->removeFromRecent(bundle);
+    return ok;
+}
+
 inline bool runAllTests()
 {
     qDebug() << "\n========================================";
@@ -263,7 +327,8 @@ inline bool runAllTests()
     QDir(dataPath).removeRecursively();
     QDir(cachePath).removeRecursively();
 
-    const bool success = testBundlePathMigration();
+    bool success = testBundlePathMigration();
+    success &= testNestedFolders();
 
     QDir(dataPath).removeRecursively();
     QDir(cachePath).removeRecursively();

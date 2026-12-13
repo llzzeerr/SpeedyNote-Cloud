@@ -233,15 +233,24 @@ public:
     
     /**
      * @brief Create a new starred folder.
-     * @param name Folder name (must be unique).
+     * @param name Folder path (must be unique). "/" separates levels, so
+     *             "Math/Algebra" lives inside "Math"; the parent must exist.
      */
     void createStarredFolder(const QString& name);
+
+    /**
+     * @brief Rename a folder path, moving its whole subtree with it.
+     * @param oldPath Existing folder path.
+     * @param newPath New path; its parent must already exist.
+     * @return True when the rename happened.
+     */
+    bool renameStarredFolder(const QString& oldPath, const QString& newPath);
     
     /**
      * @brief Delete a starred folder.
-     * @param name Folder name.
-     * 
-     * Notebooks in this folder become unfiled.
+     * @param name Folder path.
+     *
+     * Notebooks in this folder and in every folder below it become unfiled.
      */
     void deleteStarredFolder(const QString& name);
     

@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QHash>
 #include <QFileInfo>
 #include <algorithm>
 
@@ -419,15 +420,48 @@ void NotebookLibrary::removeNotebooksFromFolder(const QStringList& bundlePaths)
     }
 }
 
+namespace {
+
+/// Folder names double as paths: "Math/Algebra" is the folder "Algebra" inside
+/// "Math". Reject anything that would make a path ambiguous.
+bool isUsableFolderPath(const QString& name)
+{
+    return !name.isEmpty() && !name.startsWith(QLatin1Char('/'))
+        && !name.endsWith(QLatin1Char('/'))
+        && !name.contains(QStringLiteral("//"));
+}
+
+QString parentFolderOf(const QString& path)
+{
+    const qsizetype slash = path.lastIndexOf(QLatin1Char('/'));
+    return slash > 0 ? path.left(slash) : QString();
+}
+
+QString leafFolderName(const QString& path)
+{
+    const qsizetype slash = path.lastIndexOf(QLatin1Char('/'));
+    return slash >= 0 ? path.mid(slash + 1) : path;
+}
+
+}  // namespace
+
 void NotebookLibrary::createStarredFolder(const QString& name)
 {
-    if (name.isEmpty()) {
-        qWarning() << "NotebookLibrary: Cannot create folder with empty name";
+    if (!isUsableFolderPath(name)) {
+        qWarning() << "NotebookLibrary: Invalid folder path:" << name;
         return;
     }
     
     if (m_starredFolderOrder.contains(name)) {
         qWarning() << "NotebookLibrary: Folder" << name << "already exists";
+        return;
+    }
+
+    const QString parent = parentFolderOf(name);
+    if (!parent.isEmpty() && !m_starredFolderOrder.contains(parent)) {
+        // Sync creates folders shallowest first, and the UI only offers "new
+        // folder" inside an existing one, so this means stale data.
+        qWarning() << "NotebookLibrary: Parent folder" << parent << "does not exist";
         return;
     }
     
@@ -442,23 +476,94 @@ void NotebookLibrary::createStarredFolder(const QString& name)
 
 void NotebookLibrary::deleteStarredFolder(const QString& name)
 {
-    qsizetype index = m_starredFolderOrder.indexOf(name);
-    if (index < 0) {
+    if (!m_starredFolderOrder.contains(name)) {
         return; // Folder doesn't exist
     }
-    
-    // Move all notebooks in this folder to unfiled
+
+    // A folder takes its children with it, the way a file manager would.
+    const QString prefix = name + QLatin1Char('/');
+    QStringList doomed;
+    for (const QString& folder : m_starredFolderOrder) {
+        if (folder == name || folder.startsWith(prefix)) {
+            doomed.append(folder);
+        }
+    }
+
+    // Move all notebooks in this subtree to unfiled
     for (int i = 0; i < m_notebooks.size(); ++i) {
-        if (m_notebooks[i].starredFolder == name) {
+        if (doomed.contains(m_notebooks[i].starredFolder)) {
             m_notebooks[i].starredFolder.clear();
         }
     }
-    
-    m_starredFolderOrder.removeAt(index);
-    // Remember the deletion so sync can propagate it even on a device that has
-    // never seen the shared layout (no cache to compare against).
-    m_deletedFolders.insert(name, QDateTime::currentMSecsSinceEpoch());
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const QString& folder : doomed) {
+        m_starredFolderOrder.removeAll(folder);
+        // Remember every removed path so sync can propagate it even on a device
+        // that has never seen the shared layout (no cache to compare against).
+        m_deletedFolders.insert(folder, now);
+        m_revivedFolders.remove(folder);
+    }
     markDirty();
+}
+
+bool NotebookLibrary::renameStarredFolder(const QString& oldPath, const QString& newPath)
+{
+    if (oldPath == newPath) {
+        return true;
+    }
+    if (!m_starredFolderOrder.contains(oldPath) || !isUsableFolderPath(newPath)
+        || m_starredFolderOrder.contains(newPath)) {
+        return false;
+    }
+    const QString newParent = parentFolderOf(newPath);
+    if (!newParent.isEmpty() && !m_starredFolderOrder.contains(newParent)) {
+        return false;
+    }
+
+    const QString prefix = oldPath + QLatin1Char('/');
+    QStringList affected;
+    for (const QString& folder : m_starredFolderOrder) {
+        if (folder == oldPath || folder.startsWith(prefix)) {
+            affected.append(folder);
+        }
+    }
+
+    QHash<QString, QString> moved;
+    for (const QString& folder : affected) {
+        moved.insert(folder, newPath + folder.mid(oldPath.size()));
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (QString& folder : m_starredFolderOrder) {
+        if (moved.contains(folder)) {
+            // Renaming is a create + delete for sync purposes: the old paths
+            // must not come back from a device that still has them.
+            m_deletedFolders.insert(folder, now);
+            m_revivedFolders.remove(folder);
+            folder = moved.value(folder);
+        }
+    }
+    for (NotebookInfo& info : m_notebooks) {
+        if (moved.contains(info.starredFolder)) {
+            info.starredFolder = moved.value(info.starredFolder);
+        }
+    }
+    if (!m_recentFolders.isEmpty()) {
+        for (QString& folder : m_recentFolders) {
+            if (moved.contains(folder)) {
+                folder = moved.value(folder);
+            }
+        }
+    }
+
+    // The new paths exist as of now; an older tombstone for them must lose.
+    for (auto it = moved.constBegin(); it != moved.constEnd(); ++it) {
+        m_deletedFolders.remove(it.value());
+        m_revivedFolders.insert(it.value(), now);
+    }
+    markDirty();
+    return true;
 }
 
 void NotebookLibrary::clearDeletedFolders(const QStringList& names)

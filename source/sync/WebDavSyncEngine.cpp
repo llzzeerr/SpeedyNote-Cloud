@@ -675,18 +675,34 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
             }
         }
 
+        // Folder names are paths ("Math/Algebra"). A tombstone for a parent hides
+        // everything below it, which is what a device that predates nested
+        // folders (and therefore only deletes the parent) expects.
+        auto tombstoned = [&tombstones](const QString& name) {
+            if (tombstones.contains(name)) {
+                return true;
+            }
+            for (qsizetype i = name.indexOf(QLatin1Char('/')); i > 0;
+                 i = name.indexOf(QLatin1Char('/'), i + 1)) {
+                if (tombstones.contains(name.left(i))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         QJsonArray mergedFolders;
         QSet<QString> seen;
         for (const QJsonValue& value : remote.value(QStringLiteral("folders")).toArray()) {
             const QString name = value.toString();
-            if (!name.isEmpty() && !tombstones.contains(name) && !seen.contains(name)) {
+            if (!name.isEmpty() && !tombstoned(name) && !seen.contains(name)) {
                 mergedFolders.append(name);
                 seen.insert(name);
             }
         }
         for (const QJsonValue& value : folders) {
             const QString name = value.toString();
-            if (!name.isEmpty() && !tombstones.contains(name) && !seen.contains(name)) {
+            if (!name.isEmpty() && !tombstoned(name) && !seen.contains(name)) {
                 mergedFolders.append(name);
                 seen.insert(name);
             }
@@ -694,14 +710,14 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
 
         QJsonObject mergedAssignments = remote.value(QStringLiteral("assignments")).toObject();
         for (auto it = mergedAssignments.begin(); it != mergedAssignments.end();) {
-            if (tombstones.contains(it.value().toString())) {
+            if (tombstoned(it.value().toString())) {
                 it = mergedAssignments.erase(it);
             } else {
                 ++it;
             }
         }
         for (auto it = assignments.constBegin(); it != assignments.constEnd(); ++it) {
-            if (tombstones.contains(it.value().toString())) {
+            if (tombstoned(it.value().toString())) {
                 continue;
             }
             if (!mergedAssignments.contains(it.key())) {
@@ -717,11 +733,20 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         // Reflect the merged layout in the local library: add the folders it is
         // missing, and drop the ones deleted elsewhere.
         NotebookLibrary* library = NotebookLibrary::instance();
+        QStringList toCreate;
         for (const QJsonValue& value : mergedFolders) {
             const QString name = value.toString();
             if (!name.isEmpty() && !library->starredFolders().contains(name)) {
-                library->createStarredFolder(name);
+                toCreate.append(name);
             }
+        }
+        // Shallowest first: a child is only created inside an existing parent.
+        std::sort(toCreate.begin(), toCreate.end(),
+                  [](const QString& a, const QString& b) {
+                      return a.count(QLatin1Char('/')) < b.count(QLatin1Char('/'));
+                  });
+        for (const QString& name : toCreate) {
+            library->createStarredFolder(name);
         }
         for (const QString& name : library->starredFolders()) {
             if (tombstones.contains(name)) {

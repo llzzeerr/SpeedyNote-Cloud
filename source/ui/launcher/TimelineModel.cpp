@@ -56,7 +56,10 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const
     switch (role) {
         case Qt::DisplayRole:
             if (item.isHeader) {
-                return item.sectionName;
+                // Folder paths read as a single level in the list itself; the
+                // breadcrumb above shows where we are.
+                const qsizetype slash = item.sectionName.lastIndexOf(QLatin1Char('/'));
+                return slash >= 0 ? item.sectionName.mid(slash + 1) : item.sectionName;
             } else {
                 return item.notebook.displayName();
             }
@@ -270,13 +273,15 @@ void TimelineModel::buildDisplayList()
     // Track the date when sections were computed
     m_lastKnownDate = QDate::currentDate();
 
-    if (!m_folderFilter.isEmpty()) {
-        buildFilteredList();
+    // Folder grouping works at every level, so it goes first: inside a folder
+    // the list shows that folder's notes plus its sub-folders.
+    if (m_grouping == Grouping::Folder) {
+        buildFolderList();
         return;
     }
 
-    if (m_grouping == Grouping::Folder) {
-        buildFolderList();
+    if (!m_folderFilter.isEmpty()) {
+        buildFilteredList();
         return;
     }
     
@@ -337,18 +342,42 @@ void TimelineModel::buildFolderList()
     // empty, so a folder shows up as soon as it is created.
     const QStringList folders = library->starredFolders();
 
-    QHash<QString, QList<NotebookInfo>> byFolder;
-    QList<NotebookInfo> unfiled;
-    for (const NotebookInfo& notebook : notebooks) {
-        if (!notebook.starredFolder.isEmpty()
-            && folders.contains(notebook.starredFolder)) {
-            byFolder[notebook.starredFolder].append(notebook);
-        } else {
-            unfiled.append(notebook);
+    // Folders are paths ("Math/Algebra"), so show one level at a time: at the
+    // top the first segment, inside "Math" its direct children.
+    const QString base = m_folderFilter;
+    const QString prefix = base.isEmpty() ? QString() : base + QLatin1Char('/');
+
+    QStringList children;
+    for (const QString& folder : folders) {
+        if (!prefix.isEmpty() && !folder.startsWith(prefix)) {
+            continue;
+        }
+        const QString relative = folder.mid(prefix.size());
+        if (relative.isEmpty()) {
+            continue; // the folder we are standing in
+        }
+        const QString child = prefix + relative.section(QLatin1Char('/'), 0, 0);
+        if (!children.contains(child)) {
+            children.append(child);
         }
     }
 
-    auto appendSection = [this](const QString& title, const QList<NotebookInfo>& members) {
+    QHash<QString, QList<NotebookInfo>> members;
+    QList<NotebookInfo> here;
+    QList<NotebookInfo> unfiled;
+    for (const NotebookInfo& notebook : notebooks) {
+        const QString& folder = notebook.starredFolder;
+        if (folder.isEmpty() || !folders.contains(folder)) {
+            unfiled.append(notebook);
+        } else if (folder == base) {
+            here.append(notebook);
+        } else if (children.contains(folder)) {
+            members[folder].append(notebook);
+        }
+        // Notebooks in deeper folders belong to a level we are not showing.
+    }
+
+    auto appendSection = [this](const QString& title, const QList<NotebookInfo>& items) {
         DisplayItem header;
         header.isHeader = true;
         header.sectionName = title;
@@ -356,7 +385,7 @@ void TimelineModel::buildFolderList()
         if (m_collapsedSections.contains(title)) {
             return;
         }
-        for (const NotebookInfo& notebook : members) {
+        for (const NotebookInfo& notebook : items) {
             DisplayItem item;
             item.isHeader = false;
             item.sectionName = title;
@@ -365,10 +394,13 @@ void TimelineModel::buildFolderList()
         }
     };
 
-    for (const QString& folder : folders) {
-        appendSection(folder, byFolder.value(folder));
+    if (!base.isEmpty() && !here.isEmpty()) {
+        appendSection(base, here);
     }
-    if (!unfiled.isEmpty()) {
+    for (const QString& child : children) {
+        appendSection(child, members.value(child));
+    }
+    if (base.isEmpty() && !unfiled.isEmpty()) {
         appendSection(tr("Unfiled"), unfiled);
     }
 }

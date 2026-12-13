@@ -268,7 +268,12 @@ QListWidgetItem* FolderPickerDialog::createSectionHeader(const QString& text)
 
 QListWidgetItem* FolderPickerDialog::createFolderItem(const QString& folderName)
 {
-    auto* item = new QListWidgetItem(QString("📁  %1").arg(folderName));
+    // Folders are paths, so indent children instead of showing "A/B" flat.
+    const int depth = folderName.count(QLatin1Char('/'));
+    const QString label = folderName.section(QLatin1Char('/'), -1);
+    auto* item = new QListWidgetItem(
+        QStringLiteral("📁  %1%2").arg(QString(depth * 3, QLatin1Char(' ')), label));
+    item->setToolTip(folderName);
     item->setData(Qt::UserRole, folderName);
     item->setData(Qt::UserRole + 1, FolderItem);
     item->setSizeHint(QSize(0, ITEM_HEIGHT));
@@ -397,6 +402,16 @@ void FolderPickerDialog::onNewFolderClicked()
     
     // Create the folder
     lib->createStarredFolder(folderName);
+    if (!lib->starredFolders().contains(folderName)) {
+        // createStarredFolder refuses a child whose parent is missing, and a
+        // silent failure here would look like the button did nothing.
+        QMessageBox::warning(
+            this,
+            tr("Cannot Create Folder"),
+            tr("\"%1\" could not be created. A folder path like \"Math/Algebra\" needs "
+               "\"Math\" to exist first.").arg(folderName));
+        return;
+    }
     
     // Select the new folder and return
     m_selectedFolder = folderName;
