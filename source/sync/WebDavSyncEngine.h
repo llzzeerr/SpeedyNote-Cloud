@@ -27,6 +27,7 @@
 #include <functional>
 #include <memory>
 
+class QFileInfo;
 class QTimer;
 
 namespace Sync {
@@ -112,6 +113,14 @@ private:
                                            QVector<Step>* uploadSteps);
     QVector<PdfTransfer> preparePdfDownloads(const QString& bundlePath);
     void patchPdfPaths(const QString& bundlePath);
+    /// Path of a local file that can satisfy this PDF mapping, or empty.
+    ///
+    /// Prefers the managed copy under pdfs/ and falls back to the file this
+    /// device uploaded from, so a notebook that came back from another device
+    /// keeps working instead of pointing at that device's absolute path.
+    QString localPdfForEntry(const PdfMappingEntry& entry) const;
+    /// Copy a source PDF into the managed pdfs/ folder; returns the copy.
+    QString ensureManagedPdfCopy(const QFileInfo& source, const QString& remoteName);
     void saveState();
 
     LocalNotebookSnapshot scanNotebook(const QString& bundlePath) const;

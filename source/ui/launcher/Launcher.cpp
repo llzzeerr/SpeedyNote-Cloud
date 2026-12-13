@@ -483,6 +483,7 @@ void Launcher::setupTimeline()
     
     // Create delegates
     auto* cardDelegate = new NotebookCardDelegate(this);
+    m_cardDelegate = cardDelegate;
     m_timelineDelegate = new TimelineDelegate(this);  // Used for section headers only
     
     // CR-P.1: Connect thumbnailUpdated to invalidate card delegate's cache
@@ -509,7 +510,18 @@ void Launcher::setupTimeline()
     m_newFolderBtn->setText(tr("+ Folder"));
     m_newFolderBtn->setToolTip(tr("Create a folder to organise your notebooks"));
     timelineTools->addWidget(m_newFolderBtn);
-    timelineTools->addStretch();
+
+    m_textOnlyBtn = new QToolButton(m_timelineView);
+    m_textOnlyBtn->setCheckable(true);
+    m_textOnlyBtn->setText(tr("Text only"));
+    m_textOnlyBtn->setToolTip(tr("Hide page previews and show name, date and type"));
+    timelineTools->addWidget(m_textOnlyBtn);
+
+    m_contentSyncLabel = new QLabel(m_timelineView);
+    m_contentSyncLabel->setWordWrap(true);
+    m_contentSyncLabel->setStyleSheet(QStringLiteral("color: gray;"));
+    m_contentSyncLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    timelineTools->addWidget(m_contentSyncLabel, 1);
     layout->addLayout(timelineTools);
 
     {
@@ -527,6 +539,29 @@ void Launcher::setupTimeline()
         if (m_timelineModel) {
             m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
                                                   : TimelineModel::Grouping::Date);
+        }
+    });
+
+    {
+        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        const bool textOnly =
+            settings.value(QStringLiteral("launcher/text_only"), false).toBool();
+        m_textOnlyBtn->setChecked(textOnly);
+        if (m_cardDelegate) {
+            m_cardDelegate->setTextOnly(textOnly);
+        }
+    }
+
+    connect(m_textOnlyBtn, &QToolButton::toggled, this, [this](bool textOnly) {
+        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        settings.setValue(QStringLiteral("launcher/text_only"), textOnly);
+        if (m_cardDelegate) {
+            m_cardDelegate->setTextOnly(textOnly);
+        }
+        if (m_timelineList) {
+            // Item sizes changed, so the grid has to be laid out again.
+            m_timelineList->doItemsLayout();
+            m_timelineList->viewport()->update();
         }
     });
 
@@ -1006,9 +1041,14 @@ void Launcher::dropEvent(QDropEvent* event)
 
 void Launcher::onTimelineItemClicked(const QModelIndex& index)
 {
-    // Ignore clicks on section headers
+    // A header collapses or expands its section.
     bool isHeader = index.data(TimelineModel::IsSectionHeaderRole).toBool();
     if (isHeader) {
+        const QString section = index.data(TimelineModel::SectionNameRole).toString();
+        if (m_timelineModel && !section.isEmpty()) {
+            m_timelineModel->setSectionCollapsed(
+                section, !m_timelineModel->isSectionCollapsed(section));
+        }
         return;
     }
     
@@ -2191,12 +2231,23 @@ void Launcher::setupSyncUi()
                 if (m_syncStatusLabel) {
                     m_syncStatusLabel->setText(tr("Syncing..."));
                 }
+                if (m_contentSyncLabel) {
+                    m_contentSyncLabel->setText(tr("Syncing..."));
+                }
             });
 
     connect(manager, &Sync::WebDavSyncManager::syncProgress, this,
             [this](const Sync::SyncProgress& progress) {
-                if (m_syncStatusLabel && !progress.detail.isEmpty()) {
+                if (progress.detail.isEmpty()) {
+                    return;
+                }
+                if (m_syncStatusLabel) {
                     m_syncStatusLabel->setText(progress.detail);
+                }
+                // Long PDF names wrap here instead of being cut off, and this
+                // label stays visible when the sidebar is collapsed.
+                if (m_contentSyncLabel) {
+                    m_contentSyncLabel->setText(progress.detail);
                 }
             });
 
@@ -2229,6 +2280,9 @@ void Launcher::setupSyncUi()
                         tr("Synced at %1").arg(QTime::currentTime().toString(
                             QStringLiteral("HH:mm"))));
                 }
+                if (m_contentSyncLabel) {
+                    m_contentSyncLabel->setText(m_syncStatusLabel->text());
+                }
             });
 
     connect(manager, &Sync::WebDavSyncManager::settingsChanged, this,
@@ -2259,6 +2313,17 @@ void Launcher::openWebDavSettings()
         dialog->show();
         dialog->raise();
         dialog->activateWindow();
+        // Android sometimes keeps the new window behind the activity's window
+        // until something else touches the window stack; raise it once more
+        // after the show has been processed.
+        QPointer<WebDavSettingsDialog> guard(dialog);
+        QTimer::singleShot(150, dialog, [guard]() {
+            if (!guard) {
+                return;
+            }
+            guard->raise();
+            guard->activateWindow();
+        });
     });
 #else
     dialog->exec();
@@ -2273,10 +2338,16 @@ void Launcher::updateSyncStatusLabel()
     auto* manager = Sync::WebDavSyncManager::instance();
     if (!manager->isEnabled()) {
         m_syncStatusLabel->setText(tr("Sync is off"));
+        if (m_contentSyncLabel) {
+            m_contentSyncLabel->setText(m_syncStatusLabel->text());
+        }
         return;
     }
     if (!manager->isConfigured()) {
         m_syncStatusLabel->setText(tr("WebDAV not configured"));
+        if (m_contentSyncLabel) {
+            m_contentSyncLabel->setText(m_syncStatusLabel->text());
+        }
         return;
     }
 
@@ -2286,4 +2357,7 @@ void Launcher::updateSyncStatusLabel()
         text += tr("\nEvery %1 min").arg(settings.intervalMinutes);
     }
     m_syncStatusLabel->setText(text);
+    if (m_contentSyncLabel) {
+        m_contentSyncLabel->setText(text);
+    }
 }

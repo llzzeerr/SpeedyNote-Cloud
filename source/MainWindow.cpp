@@ -5069,6 +5069,23 @@ void MainWindow::changeEvent(QEvent *event) {
     // internally, so this won't recurse into toggleFullscreen().
     if (event->type() == QEvent::WindowStateChange && m_navigationBar) {
         m_navigationBar->setFullscreenChecked(isFullScreen());
+#if defined(Q_OS_MACOS)
+        // Native fullscreen recreates the window's backing surface. On some
+        // Intel Macs the first frame after the transition is never drawn, so
+        // the window stays black until it is forced to repaint.
+        QTimer::singleShot(150, this, [this]() {
+            if (!isVisible()) {
+                return;
+            }
+            if (DocumentViewport* vp = currentViewport()) {
+                vp->update();
+            }
+            if (QWidget* central = centralWidget()) {
+                central->update();
+            }
+            update();
+        });
+#endif
     }
     QMainWindow::changeEvent(event);
 }
@@ -7831,6 +7848,14 @@ void MainWindow::showWebDavSettings()
         dialog->show();
         dialog->raise();
         dialog->activateWindow();
+        QPointer<WebDavSettingsDialog> guard(dialog);
+        QTimer::singleShot(150, dialog, [guard]() {
+            if (!guard) {
+                return;
+            }
+            guard->raise();
+            guard->activateWindow();
+        });
     });
 #else
     dialog->exec();

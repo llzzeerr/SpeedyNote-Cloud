@@ -30,7 +30,12 @@ QSize NotebookCardDelegate::sizeHint(const QStyleOptionViewItem& option,
     Q_UNUSED(option)
     Q_UNUSED(index)
     
-    return QSize(CARD_WIDTH, CARD_HEIGHT);
+    return QSize(CARD_WIDTH, m_textOnly ? TEXT_ONLY_HEIGHT : CARD_HEIGHT);
+}
+
+void NotebookCardDelegate::setTextOnly(bool textOnly)
+{
+    m_textOnly = textOnly;
 }
 
 void NotebookCardDelegate::setDarkMode(bool dark)
@@ -100,12 +105,15 @@ void NotebookCardDelegate::paintNotebookCard(QPainter* painter, const QRect& rec
         painter->drawPath(cardPath);
     }
     
-    // === Thumbnail area ===
+    // === Thumbnail area (omitted in text-only mode) ===
+    const int thumbnailHeight = m_textOnly ? 0 : THUMBNAIL_HEIGHT;
     QRect thumbRect(cardRect.left() + PADDING, cardRect.top() + PADDING,
-                    cardRect.width() - 2 * PADDING, THUMBNAIL_HEIGHT);
+                    cardRect.width() - 2 * PADDING, thumbnailHeight);
     
-    QString thumbnailPath = index.data(ThumbnailPathRole).toString();
-    drawThumbnail(painter, thumbRect, thumbnailPath);
+    if (!m_textOnly) {
+        QString thumbnailPath = index.data(ThumbnailPathRole).toString();
+        drawThumbnail(painter, thumbRect, thumbnailPath);
+    }
     
     // === Star indicator (top-right of thumbnail) ===
     bool isStarred = index.data(IsStarredRole).toBool();
@@ -121,7 +129,7 @@ void NotebookCardDelegate::paintNotebookCard(QPainter* painter, const QRect& rec
     }
     
     // === Name label ===
-    int textY = cardRect.top() + PADDING + THUMBNAIL_HEIGHT + 6;
+    int textY = cardRect.top() + PADDING + thumbnailHeight + (m_textOnly ? 0 : 6);
     int textWidth = cardRect.width() - 2 * PADDING;
     
     QFont nameFont = painter->font();

@@ -21,7 +21,9 @@ void TimelineDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
     
     if (isHeader) {
         QString title = index.data(Qt::DisplayRole).toString();
-        paintSectionHeader(painter, option.rect, title);
+        const bool collapsed =
+            index.data(TimelineModel::IsSectionCollapsedRole).toBool();
+        paintSectionHeader(painter, option.rect, title, collapsed);
     }
     // Non-header items should be dispatched to NotebookCardDelegate by the composite
     
@@ -47,7 +49,7 @@ void TimelineDelegate::setDarkMode(bool dark)
 }
 
 void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
-                                          const QString& title) const
+                                          const QString& title, bool collapsed) const
 {
     // Colors
     QColor textColor = ThemeColors::textSecondary(m_darkMode);
@@ -61,7 +63,19 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
     painter->setPen(textColor);
     
     QRect textRect = rect.adjusted(HEADER_PADDING, 0, -HEADER_PADDING, 0);
-    painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, title);
+
+    // Chevron makes the header look like something that opens and closes and
+    // shows whether its notebooks are currently hidden.
+    const QString chevron = collapsed ? QStringLiteral("\u25B6") : QStringLiteral("\u25BC");
+    const int chevronWidth =
+        painter->fontMetrics().horizontalAdvance(chevron) + 6;
+    painter->drawText(QRect(textRect.left(), textRect.top(), chevronWidth, textRect.height()),
+                      Qt::AlignLeft | Qt::AlignVCenter, chevron);
+    textRect.setLeft(textRect.left() + chevronWidth);
+
+    const QString elidedTitle =
+        painter->fontMetrics().elidedText(title, Qt::ElideRight, textRect.width());
+    painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elidedTitle);
     
     // Draw underline
     int textWidth = painter->fontMetrics().horizontalAdvance(title);

@@ -53,6 +53,7 @@ public:
         // Timeline-specific roles (Qt::UserRole + 300 range)
         IsSectionHeaderRole = Qt::UserRole + 300,
         SectionNameRole,
+        IsSectionCollapsedRole,
         LastAccessedRole,
     };
 
@@ -69,6 +70,13 @@ public:
 
     void setGrouping(Grouping grouping);
     Grouping grouping() const { return m_grouping; }
+
+    /// Collapse or expand a section; collapsed sections keep only their header.
+    void setSectionCollapsed(const QString& section, bool collapsed);
+    bool isSectionCollapsed(const QString& section) const
+    {
+        return m_collapsedSections.contains(section);
+    }
     
     // QAbstractListModel interface
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
@@ -157,6 +165,7 @@ private:
     
     QList<DisplayItem> m_items;
     Grouping m_grouping = Grouping::Date;
+    QSet<QString> m_collapsedSections;
     
     // Date tracking for automatic refresh
     QTimer* m_midnightTimer = nullptr;  ///< Timer that fires at midnight

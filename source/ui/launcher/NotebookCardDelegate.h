@@ -50,6 +50,9 @@ public:
      * @param dark True for dark theme colors.
      */
     void setDarkMode(bool dark);
+    /// Draw name/date/type only, without the page thumbnail.
+    void setTextOnly(bool textOnly);
+    bool isTextOnly() const { return m_textOnly; }
     
     /**
      * @brief Check if dark mode is enabled.
@@ -160,11 +163,13 @@ private:
     mutable QHash<QString, QPixmap> m_thumbnailCache;
     
     bool m_darkMode = false;
+    bool m_textOnly = false;
     
     // Card dimensions (wider to fit date/time, taller for extra line)
     static constexpr int CARD_WIDTH = 140;
     static constexpr int CARD_HEIGHT = 180;
     static constexpr int THUMBNAIL_HEIGHT = 100;
+    static constexpr int TEXT_ONLY_HEIGHT = 92;
     static constexpr int PADDING = 8;
     static constexpr int CORNER_RADIUS = 12;
     static constexpr int THUMBNAIL_CORNER_RADIUS = 8;

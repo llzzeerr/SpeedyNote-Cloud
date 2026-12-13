@@ -16,6 +16,7 @@
 class LauncherNavButton;
 class TimelineModel;
 class TimelineDelegate;
+class NotebookCardDelegate;
 class TimelineListView;
 class StarredView;
 class SearchView;
@@ -202,6 +203,11 @@ private:
     TimelineModel* m_timelineModel = nullptr;
     QToolButton* m_groupByFolderBtn = nullptr;
     QToolButton* m_newFolderBtn = nullptr;
+    QToolButton* m_textOnlyBtn = nullptr;
+    NotebookCardDelegate* m_cardDelegate = nullptr;
+    /// Sync status shown inside the content area: the sidebar label is hidden
+    /// when the window is narrow (tablet portrait), which hid all progress.
+    QLabel* m_contentSyncLabel = nullptr;
     TimelineDelegate* m_timelineDelegate = nullptr;  // For section headers only
     
     // Timeline select mode header (L-007)

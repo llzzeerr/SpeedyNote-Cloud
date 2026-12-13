@@ -197,8 +197,22 @@ All of these require a debug build (`-DENABLE_DEBUG_OUTPUT=ON`).
 
 The Launcher can group notebooks by folder instead of by date: press **Folders**
 above the timeline, then use a notebook's **Move to Folder** menu (or
-**+ Folder** to create one). Folders are stored in the notebook library, so they
-are per device and are not part of WebDAV sync.
+**+ Folder** to create one). Click a section header to collapse or expand it —
+the chevron shows the state. **Text only** hides the page previews and leaves
+name, date and type, which fits far more notebooks on a tablet screen. Folders
+are stored in the notebook library, so they are per device and are not part of
+WebDAV sync.
+
+## PDFs and WebDAV
+
+A notebook that references a PDF gets a managed copy in the app's `pdfs`
+folder on the first sync, and `document.json` is pointed at that copy. This is
+what keeps a PDF available when the notebook travels to another device and
+back: the other device's absolute path never overwrites a path that does not
+exist here. If the copy is later deleted, the next sync downloads it again from
+`pdfs/<sha256-prefix>_<name>.pdf`. Sync progress also appears inside the
+Launcher content area, not only in the sidebar, so it stays visible when the
+sidebar is collapsed on a narrow screen.
 
 ---
 

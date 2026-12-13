@@ -636,6 +636,71 @@ inline bool testManyFilesTransfer()
     return ok;
 }
 
+
+inline bool testPdfStaysAvailableAfterRoundtrip()
+{
+    qDebug() << "=== Integration: PDF survives a trip to another device ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    QTemporaryDir sourceDir;
+    const QString pdfPath = sourceDir.filePath(QStringLiteral("paper.pdf"));
+    writeFile(pdfPath, QByteArray("%PDF-1.4\nsurvives the roundtrip\n%%EOF\n"));
+
+    const QString documentId = QStringLiteral("77777777-7777-7777-7777-777777777777");
+    const QString bundlePath = makeBundle(QStringLiteral("Portable"), documentId, pdfPath);
+
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("first sync succeeded"));
+
+    // The notebook must reference a managed copy, not the user's folder, so the
+    // path keeps working when another device rewrites document.json.
+    const QString managedPath =
+        readJson(bundlePath + QStringLiteral("/document.json"))
+            .value(QStringLiteral("pdf_path")).toString();
+    ok &= check(QFileInfo(managedPath).absolutePath() == QDir(pdfsDir()).absolutePath(),
+                QStringLiteral("pdf_path moved into the managed folder: ") + managedPath);
+    ok &= check(QFileInfo::exists(managedPath),
+                QStringLiteral("managed PDF copy exists"));
+
+    // Another device syncs its own copy and pushes its absolute path.
+    QJsonObject otherDoc = readJson(bundlePath + QStringLiteral("/document.json"));
+    otherDoc[QStringLiteral("pdf_path")] =
+        QStringLiteral("/storage/emulated/0/SpeedyNote/pdfs/paper.pdf");
+    server.putFixture(QStringLiteral("notes/") + documentId
+                          + QStringLiteral("/document.json"),
+                      QJsonDocument(otherDoc).toJson());
+
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success,
+                QStringLiteral("second sync succeeded: ") + second.summary.error);
+    const QString repaired =
+        readJson(bundlePath + QStringLiteral("/document.json"))
+            .value(QStringLiteral("pdf_path")).toString();
+    ok &= check(repaired != otherDoc.value(QStringLiteral("pdf_path")).toString(),
+                QStringLiteral("the other device's path was replaced"));
+    ok &= check(QFileInfo::exists(repaired),
+                QStringLiteral("repaired pdf_path points at a real file: ") + repaired);
+
+    // Losing the managed copy must re-download it rather than leave the
+    // notebook with a dangling reference.
+    QFile::remove(repaired);
+    const RunResult third = runSync(configFor(server));
+    ok &= check(third.summary.success,
+                QStringLiteral("third sync succeeded: ") + third.summary.error);
+    const QString restored =
+        readJson(bundlePath + QStringLiteral("/document.json"))
+            .value(QStringLiteral("pdf_path")).toString();
+    ok &= check(QFileInfo::exists(restored),
+                QStringLiteral("PDF restored from the server: ") + restored);
+    ok &= check(third.summary.pdfsDownloaded >= 1,
+                QStringLiteral("the missing PDF was downloaded again"));
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1049,6 +1114,7 @@ inline bool runAllTests()
     success &= testLegacyBundleGetsId();
     success &= testRelocatedNotebook();
     success &= testSharedPdf();
+    success &= testPdfStaysAvailableAfterRoundtrip();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();

@@ -45,7 +45,7 @@ private:
      * @brief Paint a section header item.
      */
     void paintSectionHeader(QPainter* painter, const QRect& rect,
-                           const QString& title) const;
+                            const QString& title, bool collapsed) const;
     
     bool m_darkMode = false;
     

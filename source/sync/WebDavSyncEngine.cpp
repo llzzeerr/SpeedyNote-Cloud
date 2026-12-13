@@ -1463,6 +1463,58 @@ void WebDavSyncEngine::runStepsConcurrent(const QVector<Step>& steps,
     shared->pump();
 }
 
+QString WebDavSyncEngine::localPdfForEntry(const PdfMappingEntry& entry) const
+{
+    if (entry.remoteName.isEmpty() || !isSafeFileName(entry.remoteName)) {
+        return QString();
+    }
+    const QFileInfo managed(QDir(pdfsDir()).absoluteFilePath(entry.remoteName));
+    if (managed.exists() && managed.size() > 0) {
+        return managed.absoluteFilePath();
+    }
+    // The file this device uploaded from still satisfies the mapping; pointing
+    // the notebook at it is better than downloading a second copy.
+    const auto known = m_state.pdfs.constFind(entry.sha256);
+    if (known != m_state.pdfs.constEnd()) {
+        const QFileInfo source(known.value().sourcePath);
+        if (source.exists() && source.isFile() && source.size() > 0) {
+            return source.absoluteFilePath();
+        }
+    }
+    return QString();
+}
+
+QString WebDavSyncEngine::ensureManagedPdfCopy(const QFileInfo& source,
+                                              const QString& remoteName)
+{
+    if (remoteName.isEmpty() || !isSafeFileName(remoteName)) {
+        return QString();
+    }
+    const QString managedRoot = QFileInfo(pdfsDir()).canonicalFilePath();
+    if (!managedRoot.isEmpty()
+        && QFileInfo(source.absolutePath()).canonicalFilePath() == managedRoot) {
+        return source.absoluteFilePath();
+    }
+
+    const QDir dir(pdfsDir());
+    if (!dir.exists() && !QDir().mkpath(pdfsDir())) {
+        return QString();
+    }
+    const QString target = dir.absoluteFilePath(remoteName);
+    if (QFileInfo::exists(target)) {
+        // Content-addressed: the name already implies these bytes.
+        return target;
+    }
+    if (!QFile::copy(source.absoluteFilePath(), target)) {
+        addWarning(tr("Could not keep a managed copy of the PDF %1")
+                       .arg(source.fileName()));
+        return QString();
+    }
+    appendLog(QStringLiteral("managed PDF copy %1 -> %2")
+                  .arg(source.absoluteFilePath(), target));
+    return target;
+}
+
 QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
     const QString& bundlePath, bool* manifestChanged, QVector<Step>* uploadSteps)
 {
@@ -1515,6 +1567,7 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
     manifest.format = 1;
     manifest.documentId = root.value("notebook_id").toString();
 
+    bool copiedToManaged = false;
     for (const SourceRef& source : sources) {
         // Hashing a large PDF can take a while; that is still progress.
         touchActivity();
@@ -1563,11 +1616,22 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
         entry.fileName = info.fileName();
         manifest.pdfs.insert(entry.sourceKey, entry);
 
+        // Keep one managed copy of every PDF. Otherwise this notebook points at
+        // wherever the user happened to open the file from, and the moment
+        // another device syncs its own copy the path in document.json becomes
+        // invalid here and the PDF looks lost.
+        const QString managedCopy = ensureManagedPdfCopy(info, entry.remoteName);
+        const QString localPath =
+            managedCopy.isEmpty() ? info.absoluteFilePath() : managedCopy;
+        if (!managedCopy.isEmpty() && managedCopy != info.absoluteFilePath()) {
+            copiedToManaged = true;
+        }
+
         PdfSyncState pdfState;
         pdfState.remoteName = entry.remoteName;
         pdfState.sha256 = sha;
         pdfState.size = info.size();
-        pdfState.sourcePath = info.absoluteFilePath();
+        pdfState.sourcePath = localPath;
         pdfState.sourceMtimeMs = info.lastModified().toMSecsSinceEpoch();
         m_state.pdfs.insert(sha, pdfState);
 
@@ -1576,7 +1640,7 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
             m_uploadedPdfNames.insert(entry.remoteName);
             PdfTransfer transfer;
             transfer.remoteName = entry.remoteName;
-            transfer.localPath = info.absoluteFilePath();
+            transfer.localPath = localPath;
             transfers.append(transfer);
         }
     }
@@ -1603,6 +1667,12 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
             addWarning(tr("Could not write sync.json for %1").arg(
                 QFileInfo(bundlePath).fileName()));
         }
+    }
+
+    if (copiedToManaged) {
+        // document.json still names the user's original file; point it at the
+        // managed copy so every device sees the same, portable reference.
+        patchPdfPaths(bundlePath);
     }
 
     if (!transfers.isEmpty()) {
@@ -1639,16 +1709,9 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfDownloads(
             addWarning(tr("Ignored an unsafe PDF reference: %1").arg(entry.remoteName));
             continue;
         }
-        const QString target = QDir(pdfsDir()).absoluteFilePath(entry.remoteName);
-        if (QFileInfo::exists(target) && QFileInfo(target).size() > 0) {
-            continue;
-        }
-        // This device uploaded the PDF from a source file it still has; no
-        // need to fetch (and duplicate) it.
-        const auto known = m_state.pdfs.constFind(entry.sha256);
-        if (known != m_state.pdfs.constEnd() && known.value().remoteName == entry.remoteName
-            && !known.value().sourcePath.isEmpty()
-            && QFileInfo::exists(known.value().sourcePath)) {
+        if (!localPdfForEntry(entry).isEmpty()) {
+            // Already here: either the managed copy or the file this device
+            // uploaded from. patchPdfPaths() points the notebook at it.
             continue;
         }
         if (!m_remotePdfs.contains(entry.remoteName)) {
@@ -1657,7 +1720,7 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfDownloads(
         }
         PdfTransfer transfer;
         transfer.remoteName = entry.remoteName;
-        transfer.localPath = target;
+        transfer.localPath = QDir(pdfsDir()).absoluteFilePath(entry.remoteName);
         transfers.append(transfer);
     }
     return transfers;
@@ -1702,8 +1765,8 @@ void WebDavSyncEngine::patchPdfPaths(const QString& bundlePath)
         if (!isSafeFileName(entry.remoteName)) {
             continue;
         }
-        const QString target = QDir(pdfsDir()).absoluteFilePath(entry.remoteName);
-        if (!QFileInfo::exists(target)) {
+        const QString target = localPdfForEntry(entry);
+        if (target.isEmpty()) {
             continue;
         }
         const QString relativePath = QDir(bundlePath).relativeFilePath(target);

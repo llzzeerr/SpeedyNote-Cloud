@@ -69,6 +69,9 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const
             
         case IsSectionHeaderRole:
             return item.isHeader;
+
+        case IsSectionCollapsedRole:
+            return item.isHeader && m_collapsedSections.contains(item.sectionName);
             
         case SectionNameRole:
             return item.sectionName;
@@ -158,6 +161,7 @@ QHash<int, QByteArray> TimelineModel::roleNames() const
     roles[IsSelectedInBatchRole] = "isSelectedInBatch";
     
     roles[IsSectionHeaderRole] = "isSectionHeader";
+    roles[IsSectionCollapsedRole] = "isSectionCollapsed";
     roles[SectionNameRole] = "sectionName";
     roles[LastAccessedRole] = "lastAccessed";
     return roles;
@@ -169,6 +173,19 @@ void TimelineModel::setGrouping(Grouping grouping)
         return;
     }
     m_grouping = grouping;
+    reload();
+}
+
+void TimelineModel::setSectionCollapsed(const QString& section, bool collapsed)
+{
+    if (section.isEmpty()) {
+        return;
+    }
+    if (collapsed) {
+        m_collapsedSections.insert(section);
+    } else {
+        m_collapsedSections.remove(section);
+    }
     reload();
 }
 
@@ -269,6 +286,10 @@ void TimelineModel::buildDisplayList()
             m_items.append(header);
             currentSection = section;
         }
+
+        if (m_collapsedSections.contains(section)) {
+            continue;
+        }
         
         // Add notebook item
         DisplayItem item;
@@ -303,6 +324,9 @@ void TimelineModel::buildFolderList()
         header.isHeader = true;
         header.sectionName = title;
         m_items.append(header);
+        if (m_collapsedSections.contains(title)) {
+            return;
+        }
         for (const NotebookInfo& notebook : members) {
             DisplayItem item;
             item.isHeader = false;
