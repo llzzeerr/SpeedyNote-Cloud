@@ -95,6 +95,10 @@ signals:
     /// Emitted when a section header is tapped, with the tap position inside
     /// the viewport (the chevron collapses, the rest enters the folder).
     void headerTapped(const QModelIndex& index, const QPoint& pos);
+
+    /// Emitted on long-press / right-click over a section header, so a folder
+    /// header can offer Rename and Delete.
+    void headerMenuRequested(const QModelIndex& index, const QPoint& globalPos);
     
     /**
      * @brief Emitted when select mode is entered or exited.

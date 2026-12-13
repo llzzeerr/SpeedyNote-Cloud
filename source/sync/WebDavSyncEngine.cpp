@@ -585,7 +585,7 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
     };
 
     m_client->downloadFile(QStringLiteral("folders.json"), tempPath, nullptr,
-                           [this, tempPath, done, localAndLocalAssignments](
+                           [this, tempDir, tempPath, done, localAndLocalAssignments](
                                bool ok, const QString&, int status) {
         QJsonArray folders;
         QJsonObject assignments;
@@ -606,22 +606,76 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
                            .arg(status));
         }
 
-        // Union of folder names: a folder only disappears when the user removes
-        // it locally *and* no device has filed anything into it.
-        QJsonArray mergedFolders = remote.value(QStringLiteral("folders")).toArray();
+        // Deletions need a record: a name that simply disappears locally is
+        // otherwise re-added by the next union. Compare against the layout this
+        // device saw last time, and keep tombstones on the server so a deletion
+        // wins everywhere.
+        const QString cachePath = tempDir + QStringLiteral("/cache.json");
+        QJsonObject cache;
+        {
+            QFile cacheFile(cachePath);
+            if (cacheFile.open(QIODevice::ReadOnly)) {
+                const QJsonDocument doc = QJsonDocument::fromJson(cacheFile.readAll());
+                if (doc.isObject()) {
+                    cache = doc.object();
+                }
+            }
+        }
+
+        QSet<QString> localNames;
+        for (const QJsonValue& value : folders) {
+            localNames.insert(value.toString());
+        }
+
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        const qint64 tombstoneCutoff = nowMs - qint64(90) * 24 * 60 * 60 * 1000;
+        QJsonObject tombstones = remote.value(QStringLiteral("deleted")).toObject();
+        for (auto it = tombstones.begin(); it != tombstones.end();) {
+            if (qint64(it.value().toDouble()) < tombstoneCutoff) {
+                it = tombstones.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        bool newTombstone = false;
+        for (const QJsonValue& value : cache.value(QStringLiteral("folders")).toArray()) {
+            const QString name = value.toString();
+            if (!name.isEmpty() && !localNames.contains(name)
+                && !tombstones.contains(name)) {
+                tombstones.insert(name, double(nowMs));
+                newTombstone = true;
+            }
+        }
+
+        QJsonArray mergedFolders;
         QSet<QString> seen;
-        for (const QJsonValue& value : mergedFolders) {
-            seen.insert(value.toString());
+        for (const QJsonValue& value : remote.value(QStringLiteral("folders")).toArray()) {
+            const QString name = value.toString();
+            if (!name.isEmpty() && !tombstones.contains(name) && !seen.contains(name)) {
+                mergedFolders.append(name);
+                seen.insert(name);
+            }
         }
         for (const QJsonValue& value : folders) {
-            if (!seen.contains(value.toString())) {
-                mergedFolders.append(value);
-                seen.insert(value.toString());
+            const QString name = value.toString();
+            if (!name.isEmpty() && !tombstones.contains(name) && !seen.contains(name)) {
+                mergedFolders.append(name);
+                seen.insert(name);
             }
         }
 
         QJsonObject mergedAssignments = remote.value(QStringLiteral("assignments")).toObject();
+        for (auto it = mergedAssignments.begin(); it != mergedAssignments.end();) {
+            if (tombstones.contains(it.value().toString())) {
+                it = mergedAssignments.erase(it);
+            } else {
+                ++it;
+            }
+        }
         for (auto it = assignments.constBegin(); it != assignments.constEnd(); ++it) {
+            if (tombstones.contains(it.value().toString())) {
+                continue;
+            }
             if (!mergedAssignments.contains(it.key())) {
                 mergedAssignments.insert(it.key(), it.value());
             }
@@ -632,12 +686,18 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
             m_folderAssignments.insert(it.key(), it.value().toString());
         }
 
-        // Reflect the merged layout in the local library.
+        // Reflect the merged layout in the local library: add the folders it is
+        // missing, and drop the ones deleted elsewhere.
         NotebookLibrary* library = NotebookLibrary::instance();
         for (const QJsonValue& value : mergedFolders) {
             const QString name = value.toString();
             if (!name.isEmpty() && !library->starredFolders().contains(name)) {
                 library->createStarredFolder(name);
+            }
+        }
+        for (const QString& name : library->starredFolders()) {
+            if (tombstones.contains(name)) {
+                library->deleteStarredFolder(name);
             }
         }
         // Apply by bundle path: the baseline may not know this notebook yet
@@ -664,6 +724,14 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         merged[QStringLiteral("version")] = 1;
         merged[QStringLiteral("folders")] = mergedFolders;
         merged[QStringLiteral("assignments")] = mergedAssignments;
+        merged[QStringLiteral("deleted")] = tombstones;
+
+        // Remember what this device has seen, so a folder disappearing locally
+        // can be recognised as a deletion next time.
+        QFile cacheOut(cachePath);
+        if (cacheOut.open(QIODevice::WriteOnly)) {
+            cacheOut.write(QJsonDocument(merged).toJson(QJsonDocument::Compact));
+        }
 
         if (merged == remote) {
             done();

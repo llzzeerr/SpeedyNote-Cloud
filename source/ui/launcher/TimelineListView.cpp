@@ -225,7 +225,13 @@ void TimelineListView::handleItemTap(const QModelIndex& index, const QPoint& pos
 
 void TimelineListView::handleRightClick(const QModelIndex& index, const QPoint& globalPos)
 {
-    if (!index.isValid() || isSectionHeader(index)) {
+    if (!index.isValid()) {
+        return;
+    }
+    if (isSectionHeader(index)) {
+        // Folder headers need Rename/Delete; the Launcher decides whether the
+        // header actually names a folder.
+        emit headerMenuRequested(index, globalPos);
         return;
     }
     
@@ -239,7 +245,11 @@ void TimelineListView::handleRightClick(const QModelIndex& index, const QPoint& 
 
 void TimelineListView::handleLongPress(const QModelIndex& index, const QPoint& globalPos)
 {
-    if (!index.isValid() || isSectionHeader(index)) {
+    if (!index.isValid()) {
+        return;
+    }
+    if (isSectionHeader(index)) {
+        emit headerMenuRequested(index, globalPos);
         return;
     }
     

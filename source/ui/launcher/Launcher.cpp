@@ -641,6 +641,15 @@ void Launcher::setupTimeline()
 
     connect(m_folderBackBtn, &QToolButton::clicked, this,
             [this]() { setFolderFilter(QString()); });
+
+    connect(m_timelineList, &TimelineListView::headerMenuRequested, this,
+            [this](const QModelIndex& index, const QPoint& globalPos) {
+        const bool folderMode = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
+        const QString section = index.data(TimelineModel::SectionNameRole).toString();
+        if (folderMode && !section.isEmpty() && section != tr("Unfiled")) {
+            showFolderContextMenu(section, globalPos);
+        }
+    });
     
     // 3-dot menu button or right-click shows context menu (only when NOT in select mode)
     // TimelineListView handles all input and emits menuRequested

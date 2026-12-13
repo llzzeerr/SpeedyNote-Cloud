@@ -72,6 +72,10 @@ inline void resetLocalData()
     QDir(notebooksDir()).removeRecursively();
     QDir(pdfsDir()).removeRecursively();
     QFile::remove(stateFilePath());
+    // The folder-layout cache would otherwise make a "new device" inherit the
+    // previous device's view of which folders were deleted.
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+         + QStringLiteral("/.sync-folders")).removeRecursively();
     QDir().mkpath(notebooksDir());
     QDir().mkpath(pdfsDir());
 }
@@ -881,6 +885,56 @@ inline bool testFolderAssignmentWithoutLibraryId()
     return ok;
 }
 
+
+inline bool testFolderDeletionPropagates()
+{
+    qDebug() << "=== Integration: deleting a folder propagates to other devices ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("71717171-7171-7171-7171-717171717171");
+    const QString bundlePath = makeBundle(QStringLiteral("Filed"), documentId);
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    NotebookLibrary::instance()->createStarredFolder(QStringLiteral("Temporary"));
+    NotebookLibrary::instance()->setStarredFolder(bundlePath, QStringLiteral("Temporary"));
+
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("first sync succeeded"));
+    ok &= check(server.has(QStringLiteral("folders.json")),
+                QStringLiteral("layout uploaded"));
+
+    NotebookLibrary::instance()->deleteStarredFolder(QStringLiteral("Temporary"));
+    const RunResult afterDelete = runSync(configFor(server));
+    ok &= check(afterDelete.summary.success,
+                QStringLiteral("delete sync succeeded: ") + afterDelete.summary.error);
+
+    const QJsonObject layout =
+        QJsonDocument::fromJson(server.data(QStringLiteral("folders.json"))).object();
+    const QJsonArray names = layout.value(QStringLiteral("folders")).toArray();
+    bool stillListed = false;
+    for (const QJsonValue& value : names) {
+        if (value.toString() == QStringLiteral("Temporary")) {
+            stillListed = true;
+        }
+    }
+    ok &= check(!stillListed, QStringLiteral("deleted folder removed from the layout"));
+    ok &= check(layout.value(QStringLiteral("deleted")).toObject()
+                    .contains(QStringLiteral("Temporary")),
+                QStringLiteral("tombstone recorded"));
+
+    // A second device must not resurrect it.
+    resetLocalData();
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("second device sync succeeded"));
+    ok &= check(!NotebookLibrary::instance()->starredFolders()
+                     .contains(QStringLiteral("Temporary")),
+                QStringLiteral("deleted folder not recreated on the other device"));
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1299,6 +1353,7 @@ inline bool runAllTests()
     success &= testWipedLibraryRestores();
     success &= testFolderLayoutSyncs();
     success &= testFolderAssignmentWithoutLibraryId();
+    success &= testFolderDeletionPropagates();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();
