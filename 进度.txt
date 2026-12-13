@@ -134,7 +134,11 @@ SpeedyNote WebDAV 同步 —— 进度记录
 - 原地更新：Android versionCode 由版本+发布序号推导（CI 从 tag 尾号取），覆盖安装不再丢数据
 
 ## 已发布 Release
-tag: v1.6.3-webdav.7（提交 8cfc720），5/5 工作流 success，11 个产物齐全；
+tag: v1.6.3-webdav.8（提交 ea3cd18）：PDF 托管副本 + 修复 pdf_path、内容区进度、
+     可折叠分组、纯文字模式、Android 对话框重提、macOS 全屏重绘；
+     5/5 工作流 success，11 产物 + SHA-256。
+      https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-webdav.8
+上一版：v1.6.3-webdav.7（提交 8cfc720），5/5 工作流 success，11 个产物齐全；
      Release 说明含每个产物的 SHA-256。
       https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-webdav.7
 上一版：v1.6.3-webdav.6（ba8839e）
