@@ -79,7 +79,14 @@ PdfSourcesDialog::PdfSourcesDialog(Document* document, QWidget* parent)
     });
     m_sources->setRootIsDecorated(false);
     m_sources->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_sources->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    // A long PDF title must not widen the column to its full text: on a tablet
+    // that pushes the location column (and the buttons) off the screen. Keep a
+    // readable fixed width, elide in the middle so the extension survives, and
+    // put the full text in a tooltip instead.
+    m_sources->setTextElideMode(Qt::ElideMiddle);
+    m_sources->setWordWrap(false);
+    m_sources->header()->setSectionResizeMode(0, QHeaderView::Interactive);
+    m_sources->header()->resizeSection(0, 240);
     m_sources->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_sources->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     m_sources->header()->setSectionResizeMode(3, QHeaderView::Stretch);
@@ -153,6 +160,9 @@ void PdfSourcesDialog::refreshRows()
         auto* item = new QTreeWidgetItem({
             source.title, statusText(source.status), pages, location
         });
+        item->setToolTip(0, source.title);
+        item->setToolTip(1, statusText(source.status));
+        item->setToolTip(3, location);
         item->setData(0, Qt::UserRole, source.sourceId);
         item->setData(0, Qt::UserRole + 1, source.requiresRepair());
         item->setData(0, Qt::UserRole + 2, source.activePath);

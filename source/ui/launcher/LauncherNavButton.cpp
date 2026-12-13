@@ -166,7 +166,9 @@ void LauncherNavButton::paintEvent(QPaintEvent* event)
         int textWidth = width() - textX - TEXT_MARGIN;
         QRect textRect(textX, 0, textWidth, height());
         
-        painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, m_text);
+        const QString elidedText =
+            painter.fontMetrics().elidedText(m_text, Qt::ElideRight, textWidth);
+        painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elidedText);
     }
 }
 

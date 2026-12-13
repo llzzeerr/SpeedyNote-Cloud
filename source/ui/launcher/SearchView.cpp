@@ -113,7 +113,9 @@ private:
         painter->setFont(font);
         
         QRect textRect = rect.adjusted(8, 0, -8, 0);
-        painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, title);
+        const QString elidedTitle =
+            painter->fontMetrics().elidedText(title, Qt::ElideRight, textRect.width());
+        painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elidedTitle);
         
         painter->restore();
     }
@@ -168,7 +170,9 @@ private:
         painter->setFont(nameFont);
         
         QRect nameRect(rect.left() + 44, rect.top(), rect.width() - 80, rect.height());
-        painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, folderName);
+        const QString elidedName =
+            painter->fontMetrics().elidedText(folderName, Qt::ElideRight, nameRect.width());
+        painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, elidedName);
         
         // === Arrow indicator ===
         QColor arrowColor = ThemeColors::textSecondary(m_darkMode);

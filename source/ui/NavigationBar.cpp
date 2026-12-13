@@ -1,7 +1,9 @@
 #include "NavigationBar.h"
 #include <QHBoxLayout>
 #include <QFontMetrics>
+#include <QLayout>
 #include <QPalette>
+#include <QResizeEvent>
 #include <QDebug>
 
 NavigationBar::NavigationBar(QWidget *parent)
@@ -112,29 +114,58 @@ void NavigationBar::connectSignals()
 void NavigationBar::setFilename(const QString &filename)
 {
     m_fullFilename = filename;
-    
-    // Elide if too long (max ~200px for filename area)
-    QString displayName = elideFilename(filename, 250);
-    m_filenameButton->setText(displayName);
-    
-    // Show full name in tooltip if elided
-    if (displayName != filename) {
-        m_filenameButton->setToolTip(filename + "\n" + tr("Click to toggle tab bar"));
-    } else {
-        m_filenameButton->setToolTip(tr("Click to toggle tab bar"));
-    }
+    updateFilenameDisplay();
 }
 
-QString NavigationBar::elideFilename(const QString &filename, int maxWidth)
+int NavigationBar::filenameSpace() const
 {
-    QFontMetrics fm(m_filenameButton->font());
-    
-    if (fm.horizontalAdvance(filename) <= maxWidth) {
-        return filename;
+    // The name shares the bar with eight icon buttons and two stretch items.
+    // Measuring the siblings (not the label itself) keeps this stable: the
+    // result never depends on the text currently displayed.
+    int siblings = 0;
+    if (const auto* layout = qobject_cast<const QBoxLayout*>(this->layout())) {
+        for (int i = 0; i < layout->count(); ++i) {
+            const QWidget* widget = layout->itemAt(i)->widget();
+            if (widget && widget != m_filenameButton) {
+                siblings += widget->width();
+            }
+        }
+        siblings += layout->spacing() * qMax(0, layout->count() - 1);
+        const QMargins margins = layout->contentsMargins();
+        siblings += margins.left() + margins.right();
     }
-    
-    // Elide in the middle to preserve extension
-    return fm.elidedText(filename, Qt::ElideMiddle, maxWidth);
+    // Button padding plus a little air so the text never touches the icon row.
+    return qMax(60, width() - siblings - 24);
+}
+
+void NavigationBar::updateFilenameDisplay()
+{
+    if (!m_filenameButton) {
+        return;
+    }
+    const int space = filenameSpace();
+    QFontMetrics fm(m_filenameButton->font());
+    m_filenameButton->setMaximumWidth(space);
+    const QString displayName =
+        fm.horizontalAdvance(m_fullFilename) <= space
+            ? m_fullFilename
+            : fm.elidedText(m_fullFilename, Qt::ElideMiddle, space);
+
+    // Updating the text inside a resize can re-trigger layout work; only touch
+    // it when the elided form actually changed.
+    if (m_filenameButton->text() != displayName) {
+        m_filenameButton->setText(displayName);
+    }
+    m_filenameButton->setToolTip(
+        displayName == m_fullFilename
+            ? tr("Click to toggle tab bar")
+            : m_fullFilename + "\n" + tr("Click to toggle tab bar"));
+}
+
+void NavigationBar::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateFilenameDisplay();
 }
 
 void NavigationBar::updateTheme(bool darkMode, const QColor &accentColor)

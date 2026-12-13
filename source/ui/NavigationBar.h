@@ -75,10 +75,16 @@ signals:
     void rightSidebarToggled(bool checked);  // Markdown notes
     void menuRequested();
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+
 private:
     void setupUi();
     void connectSignals();
-    QString elideFilename(const QString &filename, int maxWidth);
+    /// Re-elide against the width the layout actually gives the button.
+    void updateFilenameDisplay();
+    /// Space left for the name once every other control is placed.
+    int filenameSpace() const;
     
     // Left buttons
     ActionButton *m_launcherButton;

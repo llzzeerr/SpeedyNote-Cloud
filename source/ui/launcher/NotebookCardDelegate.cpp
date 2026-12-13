@@ -176,7 +176,10 @@ void NotebookCardDelegate::paintNotebookCard(QPainter* painter, const QRect& rec
     // Reduce text width to make room for menu button
     int typeTextWidth = textWidth - MENU_BUTTON_SIZE - MENU_BUTTON_MARGIN;
     QRect typeRect(cardRect.left() + PADDING, typeY, typeTextWidth, 14);
-    painter->drawText(typeRect, Qt::AlignLeft | Qt::AlignTop, typeIndicatorText(isPdf, isEdgeless));
+    const QString typeText = typeIndicatorText(isPdf, isEdgeless);
+    const QString elidedType =
+        painter->fontMetrics().elidedText(typeText, Qt::ElideRight, textWidth);
+    painter->drawText(typeRect, Qt::AlignLeft | Qt::AlignTop, elidedType);
     
     // === 3-dot menu button OR selection indicator ===
     if (inSelectMode) {

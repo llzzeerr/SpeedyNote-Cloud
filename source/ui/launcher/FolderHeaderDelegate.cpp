@@ -79,7 +79,9 @@ void FolderHeaderDelegate::paintFolderHeader(QPainter* painter, const QRect& rec
     
     QRect nameRect(rect.left() + NAME_X, rect.top(), 
                    rect.width() - NAME_X - NAME_MARGIN_RIGHT, rect.height());
-    painter->drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft, folderName);
+    const QString elidedName =
+        painter->fontMetrics().elidedText(folderName, Qt::ElideRight, nameRect.width());
+    painter->drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft, elidedName);
     
     // === Bottom separator line ===
     painter->setPen(QPen(ThemeColors::folderSeparator(m_darkMode), 1));
