@@ -24,6 +24,10 @@
   const REPO = 'llzzeerr/SpeedyNote-Cloud';
   const API = `https://api.github.com/repos/${REPO}/releases/latest`;
   const RELEASES = `https://github.com/${REPO}/releases/latest`;
+  // Same-origin manifest written by CI on every release. GitHub's API is
+  // rate limited (60/hour per IP) and is unreachable on some networks, which
+  // made the button fall back to the releases page instead of downloading.
+  const MANIFEST = './latest.json';
   const button = document.getElementById('download');
 
   function platform() {
@@ -92,13 +96,34 @@
   let target = RELEASES;
   button.addEventListener('click', () => { window.location.href = target; });
 
-  fetch(API, { headers: { Accept: 'application/vnd.github+json' } })
-    .then(r => (r.ok ? r.json() : Promise.reject(r.status)))
-    .then(async release => {
-      const asset = pick(release.assets || [], platform(), await arch());
-      if (asset?.browser_download_url) target = asset.browser_download_url;
-    })
-    .catch(() => {})
+  const assetUrl = (tag, name) =>
+    `https://github.com/${REPO}/releases/download/${tag}/${encodeURIComponent(name)}`;
+
+  async function fromManifest() {
+    const response = await fetch(MANIFEST, { cache: 'no-cache' });
+    if (!response.ok) throw new Error('no manifest');
+    const data = await response.json();
+    if (!data.tag || !Array.isArray(data.assets) || data.assets.length === 0) {
+      throw new Error('empty manifest');
+    }
+    const asset = pick(data.assets.map(name => ({ name })), platform(), await arch());
+    if (!asset) throw new Error('no match');
+    return assetUrl(data.tag, asset.name);
+  }
+
+  async function fromApi() {
+    const response = await fetch(API, { headers: { Accept: 'application/vnd.github+json' } });
+    if (!response.ok) throw new Error('api ' + response.status);
+    const release = await response.json();
+    const asset = pick(release.assets || [], platform(), await arch());
+    if (!asset?.browser_download_url) throw new Error('no match');
+    return asset.browser_download_url;
+  }
+
+  fromManifest()
+    .catch(fromApi)
+    .then(url => { target = url; })
+    .catch(() => { /* keep the releases page as the last resort */ })
     .finally(() => {
       button.textContent = 'Download';
       button.disabled = false;

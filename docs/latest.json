@@ -1,0 +1,16 @@
+{
+  "tag": "v1.6.3-v30",
+  "assets": [
+    "speedynote-1.6.3-v30-1.fc45.x86_64.rpm",
+    "SpeedyNote-1.6.3-v30-arm32.apk",
+    "SpeedyNote-1.6.3-v30-arm64.apk",
+    "SpeedyNoteInstaller_1.6.3-v30_amd64.exe",
+    "SpeedyNoteInstaller_1.6.3-v30_arm64.exe",
+    "speedynote_1.6.3-v30-1_amd64.deb",
+    "speedynote_1.6.3-v30-1_arm64.deb",
+    "SpeedyNote_1.6.3-v30.ipa",
+    "SpeedyNote_1.6.3-v30_iphoneos-arm64.deb",
+    "SpeedyNote_v1.6.3-v30_macOS_arm64.dmg",
+    "SpeedyNote_v1.6.3-v30_macOS_x86_64.dmg"
+  ]
+}
