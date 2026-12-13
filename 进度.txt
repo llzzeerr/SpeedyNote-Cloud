@@ -2,9 +2,9 @@ SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
 最近更新：2026-12-13
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
-最新提交：见 git log -1（本次：文件夹删除持久化 + 构建名标签）
-最新发布：v1.6.3-v16 —— 多级文件夹（路径式，老数据零迁移）
-        更早：v1.6.3-v15 —— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
+最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
+最新发布：v1.6.3-v16（461c683）—— 多级文件夹；CI 5/5 成功，release 说明含 11 个产物 SHA-256
+        更早：v1.6.3-v15（e64a421）—— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
         tag 命名从 `v1.6.3-webdav.N` 改为 `v1.6.3-vN`，编号 **继续递增**（v15 接在 webdav.14 后），
         否则 Android versionCode 会回退、无法覆盖安装。
         更早：.13（a963a9f）产物名带构建名；.11（1726974）文件夹重命名/删除 + tombstone；
@@ -330,6 +330,28 @@ release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不�
 - FolderPickerDialog：按层级缩进显示，创建失败会提示"父文件夹不存在"。
 尚未做：StarredView（星标页）仍是扁平显示完整路径；"移动到文件夹"菜单同样显示完整路径。
 若要做文件管理器式的拖拽移动，需要给 TimelineListView 加 drag&drop + 目标路径解析。
+```
+
+### PDF 管理现状（v1.6.3-v16）—— 回答"PDF 管理怎么用"
+```
+当前代码里**没有**全局 PDF 库界面。现有的 PDF 相关能力只有三处：
+1. 内容寻址存储：服务器 pdfs/<sha256>_<文件名>.pdf；本地 AppData/pdfs/ 有托管副本
+   （上传前 ensureManagedPdfCopy() 复制，路径由 localPdfForEntry() 统一解析）。
+2. 单个笔记本的「PDF 来源」：笔记窗口右上 ⋯ → PDF Sources…
+   （MainWindow::showPdfSourcesDialog）可看来源状态、Locate 重新定位、Retry、在文件夹中显示。
+3. 删除笔记不删 PDF（设计如此：一个 PDF 可被多本笔记共用）。
+关键缺口：**没有任何地方删除过 pdfs/**。pruneTrash() 只清 trash/ 里的笔记目录，
+所以服务器与本地 pdfs/ 只增不减。删掉笔记后 PDF 会永久留着。
+
+现在想手动清理只有一条路：去 Koofr/WebDAV 里删 pdfs/ 下的文件。注意风险：
+如果还有笔记引用它，下次同步会报"PDF 缺失"并尝试重新下载（服务器也没有则只剩警告），
+所以删之前要确认没有笔记在用。
+
+下一版计划（PDF 库）：
+- Launcher 增加「PDF 库」入口：列服务器 pdfs/ 全部文件（名字、大小、被几本笔记引用、最后使用时间）
+- 引用数 0 的标「孤立」，同步结束轻提示；确认后 MOVE 到 trash/pdfs/<epoch>_<name>，
+  与笔记同样的 30 天 / 20 条自动收敛（误删可捞回）
+- 不做静默自动删除：PDF 可能是用户留着以后再用的大文件
 ```
 
 ### 尚未完成 / 观察点
