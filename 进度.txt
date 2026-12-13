@@ -1,0 +1,148 @@
+SpeedyNote WebDAV 同步 —— 进度记录
+=====================================
+最近更新：2026-12-13
+分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
+最新提交：10039ee "sync: drop a duplicated include"（仅删重复 include，无行为变化）
+        260877e "sync: keep the inactivity watchdog quiet during local work"
+        29d2387 "ci(android): fail the APK build when OpenSSL is not packaged"
+        854929e "sync: report PDF transfer progress and harden tablet dialogs"
+        9481855 "android: bundle OpenSSL so https:// works, and unstick the settings dialog"
+分支已推送到 public/main（llzzeerr/SpeedyNote-Cloud）。
+
+这份文件给人和后续 agent 用：记录已完成的部分、两个线上问题的根因和修复、验证状态、以及还需要做的事。
+
+
+一、整体进度
+------------
+已实现 WebDAV 双向同步（notes/<notebook_id>/... + pdfs/<sha256>_<name>.pdf）：
+- 三方基线规划（本地 / 远端 / 上次同步）与文件级增删改
+- 冲突检测与三种处理：保留本地 / 保留服务器 / 两者都留
+- PDF 按内容寻址、单独存放、跨笔记本共享；映射写在 bundle 内的 sync.json
+- 笔记本可放在任意位置：扫描 NotebookLibrary，而不只是 AppData/notebooks
+- 保存后 15 秒自动同步、定时同步、启动同步
+- 配置与状态：QSettings（密码混淆存储）、webdav_sync_state.json、webdav_sync.log
+- 设置界面（Launcher 的 WebDAV / Sync、MainWindow 溢出菜单）
+- 命令行自检：--test-sync、--test-sync-integration、--webdav-selftest
+
+关键文件：
+  source/sync/WebDavClient.*        异步 WebDAV 客户端（PROPFIND/GET/PUT/MKCOL/DELETE/重定向）
+  source/sync/WebDavSyncEngine.*    一次同步的完整流程
+  source/sync/SyncPlanner.*         三方对比生成计划
+  source/sync/SyncTypes.*           sync.json / 状态文件 / 路径与哈希工具
+  source/sync/WebDavSyncManager.*   全局设置、定时器、单次运行
+  source/ui/sync/WebDavSettingsDialog.*
+  source/ui/launcher/Launcher.cpp   openWebDavSettings()
+  source/MainWindow.cpp             showWebDavSettings()
+
+
+二、问题 1：iPadOS 从 Releases 下载后，WebDAV 下载“卡在使用 sync.json”
+-------------------------------------------------------------------------
+现象：iPad 上同步时界面停在 sync.json 不动，像是卡死。
+
+根因（已定位）：
+- 下载一个笔记本时，先按路径顺序下载 bundle 内的文件（document.json、pages/...、
+  sync.json 通常排在最后），然后引擎会再静默下载该笔记本引用的大 PDF。
+- pdfDownloadSteps() 之前完全不上报进度，界面上一直显示上一条文件名——也就是
+  “sync.json”，实际后台正在下载几十上百 MB 的 PDF。看起来就是卡住。
+- 同时没有“服务器没动静”的看门狗，断线时只能干等。
+
+修复（代码已在工作区，尚未提交到 git）：
+- 笔记本文件上传/下载、PDF 上传/下载都接上字节级进度（百分比，节流到 1% / 1 秒）
+- PDF 传输开始/结束/失败写入 webdav_sync.log
+- 新增 180 秒无活动看门狗（kInactivityTimeoutMs）：任何进度都刷新计时，
+  超时中止本次同步并给出“服务器在 N 秒内没有响应”的错误，而不是无限等待
+- 修改文件：source/sync/WebDavSyncEngine.cpp、WebDavSyncEngine.h
+- 回归测试：SyncIntegrationTests 记录 progress 事件，并在“共享 PDF”用例里断言
+  上传/下载都会发出 stage=pdf 的进度（去掉本次改动该用例会失败）
+
+
+三、问题 2：Android——Test connection 报 TLS initialization failed +
+        点 WebDAV 图标 / 左下角设置卡住
+-------------------------------------------------------------------------
+子问题 2.1：TLS 初始化失败
+根因：
+- Qt for Android 不附带 OpenSSL（出口管制），APK 里只有 QOpenSSL TLS 插件，
+  没有 libssl / libcrypto。所有 https:// 请求在握手前就失败：
+  “Connection failed: TLS initialization failed”。
+
+修复：
+- android/build-speedynote.sh：构建时下载 KDAB 的预编译 OpenSSL
+  （commit b71f1470962019bd89534a2919f5925f93bc5779，落到 android/thirdparty/，
+  已加入 .gitignore），并把 -DANDROID_OPENSSL_DIR 传给 CMake
+- CMakeLists.txt（ANDROID 分支）：include android_openssl.cmake 并调用
+  add_android_openssl_libraries(speedynote)，按 ABI 打包 libssl_3.so / libcrypto_3.so
+  （Qt 6.9.3 用 OpenSSL 3，文件名带 _3）
+- 找不到 OpenSSL 目录时构建会给出 WARNING；运行时 https 且 QSslSocket::supportsSsl()
+  为 false 时，引擎和“Test connection”立即给出明确提示，不再等到超时
+
+子问题 2.2：点 WebDAV / 设置卡住（偶发看不到设置）
+根因：
+- 在触摸事件回调里用 QDialog::exec() 开模态嵌套事件循环，Android 上会让对话框
+  未能映射/被主窗口盖住，界面看起来冻结；返回后状态也不确定。
+
+修复（已提交 9481855 + 后续加固）：
+- Launcher::openWebDavSettings() 与 MainWindow::showWebDavSettings() 在
+  Android / iOS / HarmonyOS 上改为非阻塞 show() + raise() + activateWindow()，
+  并保留单实例（QPointer<QDialog>）
+- 在触摸回调里不再直接做窗口操作：show() 用 QTimer::singleShot(0, ...) 延后到
+  本次事件分发结束之后
+- WebDavSettingsDialog 增加 done() 覆写：关闭前清焦点、隐藏软键盘，再延后 150ms
+  真正关闭（与 ControlPanelDialog 的 BUG-A001 处理一致），避免输入法复位时卡住/崩溃
+- 设置表单放进 QScrollArea，平板上按钮不会被挤出屏幕
+
+验证状态：
+- GitHub Actions “Build SpeedyNote Android” run 49056200542，commit 9481855：success
+- 构建日志确认 arm64 与 arm32 两次 configure 都输出了
+  “🔐 Bundling OpenSSL for Android from /workspace/android/thirdparty/android_openssl”
+- 本地 macOS 构建通过，--test-sync / --test-sync-integration 全通过
+- 已解包 run 49056200542 的 APK 验证（commit 9481855）：
+    arm64-v8a:   libcrypto_3.so (4030424 B) + libssl_3.so (634680 B)
+    armeabi-v7a: libcrypto_3.so (3200908 B) + libssl_3.so (553636 B)
+  同 APK 内还有 libQt6Network、libc++_shared、qopensslbackend 插件
+- CI 工作流新增守卫：APK 缺任一 OpenSSL 库时构建直接失败，并打印实际打包的库
+- 待完成：真机复测 Test connection 与设置对话框
+
+
+四、下一步 TODO
+---------------
+1. ~~提交工作区改动~~ 已完成：854929e（引擎进度 + 看门狗 + 平板对话框加固 + 测试）
+2. ~~解包 CI 产物确认 OpenSSL~~ 已完成：见上，两个 ABI 都有 libssl_3/libcrypto_3
+3. Android 真机：设置 → Test connection 应显示 Connection successful（或明确的
+   “no TLS support” 提示），WebDAV 图标与左下角设置可正常打开
+4. iPad 真机：同步大 PDF 时进度文字持续变化；断网 3 分钟内报超时而不是卡死
+5. Windows / Linux / macOS 回归一次 UI，确认非移动端仍是模态 exec() 行为
+6. 如有必要更新 README 的 WebDAV 章节与 docs/*_BUG_TRACKING.md
+
+CI 已完成：run 49059087718，commit 260877e，success（2026-12-13 11:10）。
+产物名 SpeedyNote-1.6.3-APKs。CI 日志确认守卫步骤输出：
+  arm64-v8a:   libcrypto_3.so 4030424 B + libssl_3.so 634680 B
+  armeabi-v7a: libcrypto_3.so 3200908 B + libssl_3.so 553636 B
+构建脚本现在会在 APK 缺少 OpenSSL 时让 job 直接失败。
+
+注意：进度上报（引擎层）已覆盖所有阶段；但 UI 只有 Launcher 的状态文字
+订阅了 syncProgress，MainWindow（笔记本窗口内）尚无进度显示，待需要时加。
+
+
+五、常用命令
+------------
+本地构建与测试（需要 ENABLE_DEBUG_OUTPUT=ON 的构建）：
+  cmake --build build-webdav -j
+  ./build-webdav/speedynote --test-sync
+  ./build-webdav/speedynote --test-sync-integration
+  SPEEDYNOTE_SYNC_HOME=/tmp/sync-debug ./build-webdav/speedynote \
+      --webdav-selftest https://example.com/dav/ user password
+
+Android（Docker 内）：
+  ./android/build-speedynote.sh --apk --arm64
+产物：android/SpeedyNote.apk
+
+CI：
+  gh run list -R llzzeerr/SpeedyNote-Cloud --limit 5
+  gh api repos/llzzeerr/SpeedyNote-Cloud/actions/runs/<run_id>/artifacts
+
+
+六、运行期诊断
+--------------
+同步状态：QStandardPaths::AppDataLocation/webdav_sync_state.json
+同步日志：QStandardPaths::AppDataLocation/webdav_sync.log
+Android 上两者都在应用私有目录；日志超过 512KB 会轮转为 .1。
