@@ -68,6 +68,7 @@ qt6/
 qt5/
 misc/
 android/test-app/
+android/thirdparty/
 android/mupdf-build/
 android/build-app/
 SpeedyNote-Android-android-conan/

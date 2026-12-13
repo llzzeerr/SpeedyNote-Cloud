@@ -1541,6 +1541,18 @@ elseif(ANDROID)
         log z
     )
 
+    # Qt cannot ship OpenSSL for Android (export restrictions), so an APK
+    # without the libraries fails every https:// request with
+    # "TLS initialization failed". android/build-speedynote.sh fetches the
+    # prebuilt binaries and passes their directory here.
+    if(ANDROID_OPENSSL_DIR AND EXISTS "${ANDROID_OPENSSL_DIR}/android_openssl.cmake")
+        include("${ANDROID_OPENSSL_DIR}/android_openssl.cmake")
+        add_android_openssl_libraries(speedynote)
+        message(STATUS "🔐 Bundling OpenSSL for Android from ${ANDROID_OPENSSL_DIR}")
+    else()
+        message(WARNING "ANDROID_OPENSSL_DIR not set; https:// requests will fail on Android")
+    endif()
+
 elseif(OHOS)
     # Must precede the UNIX branch, which would otherwise link Qt DBus.
     # MuPDF vendors its own zlib (built hidden, see harmony/build-mupdf.sh), so

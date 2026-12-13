@@ -2178,10 +2178,27 @@ void Launcher::setupSyncUi()
 
 void Launcher::openWebDavSettings()
 {
-    WebDavSettingsDialog dialog(this);
-    if (dialog.exec() == QDialog::Accepted) {
-        updateSyncStatusLabel();
+    if (m_webDavDialog) {
+        m_webDavDialog->raise();
+        m_webDavDialog->activateWindow();
+        return;
     }
+
+    auto* dialog = new WebDavSettingsDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    m_webDavDialog = dialog;
+    connect(dialog, &QDialog::accepted, this, [this]() { updateSyncStatusLabel(); });
+
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS) || defined(Q_OS_HARMONY)
+    // A modal exec() started from a touch handler can leave the dialog
+    // unmapped on tablets: the app waits in a nested loop with nothing
+    // visible. Show it without blocking instead.
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+#else
+    dialog->exec();
+#endif
 }
 
 void Launcher::updateSyncStatusLabel()

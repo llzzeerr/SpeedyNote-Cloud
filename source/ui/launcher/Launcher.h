@@ -6,6 +6,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QLabel>
+#include <QPointer>
 #include <QPropertyAnimation>
 #include <QFrame>
 
@@ -192,6 +193,7 @@ private:
     LauncherNavButton* m_syncBtn = nullptr;
     LauncherNavButton* m_cloudSettingsBtn = nullptr;
     QLabel* m_syncStatusLabel = nullptr;
+    QPointer<QDialog> m_webDavDialog;
     
     // Timeline view
     QWidget* m_timelineView = nullptr;

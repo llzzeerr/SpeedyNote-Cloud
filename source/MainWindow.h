@@ -489,6 +489,9 @@ private slots:
     void showOcrLanguageDialog();
     void lockAllOcrText();
 
+    /// Open the WebDAV settings dialog (non-blocking on tablets).
+    void showWebDavSettings();
+
     // MAC.7: Sync the 7 object Z-order + affinity QActions' enabled state to
     // the active viewport's currentTool() == ObjectSelect && hasSelectedObjects().
     // Called from connectViewportScrollSignals (extends the existing

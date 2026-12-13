@@ -1066,22 +1066,18 @@ void MainWindow::setupUi() {
     // part of the editing flow.
     overflowMenu->addSeparator();
     QAction *syncNowAction = overflowMenu->addAction(tr("Sync Now (WebDAV)"));
-    connect(syncNowAction, &QAction::triggered, this, []() {
+    connect(syncNowAction, &QAction::triggered, this, [this]() {
         auto* manager = Sync::WebDavSyncManager::instance();
         if (!manager->isEnabled() || !manager->isConfigured()) {
-            WebDavSettingsDialog dialog;
-            if (dialog.exec() != QDialog::Accepted) {
-                return;
-            }
+            showWebDavSettings();
+            return;
         }
-        Sync::WebDavSyncManager::instance()->syncNow(Sync::Trigger::Manual);
+        manager->syncNow(Sync::Trigger::Manual);
     });
 
     QAction *webDavSettingsAction = overflowMenu->addAction(tr("WebDAV Settings..."));
-    connect(webDavSettingsAction, &QAction::triggered, this, [this]() {
-        WebDavSettingsDialog dialog(this);
-        dialog.exec();
-    });
+    connect(webDavSettingsAction, &QAction::triggered, this,
+            [this]() { showWebDavSettings(); });
     
     // MW7.8: overflowMenuButton deleted - menu now shown via NavigationBar menuRequested signal
 
@@ -7824,6 +7820,21 @@ void MainWindow::updateWindowTitle()
 // or every loaded tile (edgeless docs). Body lifted verbatim from the inline
 // lambda that previously lived in setupUi()'s overflow menu connect, so the
 // new macOS OCR menu and the legacy overflow menu share one implementation.
+void MainWindow::showWebDavSettings()
+{
+    auto* dialog = new WebDavSettingsDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS) || defined(Q_OS_HARMONY)
+    // Non-blocking on tablets: a modal loop started from a touch handler can
+    // leave the dialog unmapped.
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+#else
+    dialog->exec();
+#endif
+}
+
 void MainWindow::lockAllOcrText()
 {
     DocumentViewport* vp = currentViewport();

@@ -12,7 +12,9 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
+#include <QSslSocket>
 #include <QVBoxLayout>
 
 using Sync::WebDavClient;
@@ -26,6 +28,18 @@ WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
     resize(520, 430);
 
     auto* mainLayout = new QVBoxLayout(this);
+
+    // Tablets get this dialog maximized; a scroll area keeps every control
+    // reachable on a short screen instead of burying the buttons.
+    auto* content = new QWidget(this);
+    auto* contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidget(content);
+    mainLayout->addWidget(scroll, 1);
+
     auto* form = new QFormLayout();
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
@@ -78,7 +92,7 @@ WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
                              QStringLiteral("newer"));
     form->addRow(tr("On conflict:"), m_conflictCombo);
 
-    mainLayout->addLayout(form);
+    contentLayout->addLayout(form);
 
     auto* testRow = new QHBoxLayout();
     m_testButton = new QPushButton(tr("Test connection"), this);
@@ -86,7 +100,7 @@ WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
     m_testStatus->setWordWrap(true);
     testRow->addWidget(m_testButton);
     testRow->addWidget(m_testStatus, 1);
-    mainLayout->addLayout(testRow);
+    contentLayout->addLayout(testRow);
 
     auto* hint = new QLabel(
         tr("Notes and PDFs are stored separately: notes under notes/, PDFs under pdfs/ "
@@ -94,7 +108,7 @@ WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
         this);
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color: gray;"));
-    mainLayout->addWidget(hint);
+    contentLayout->addWidget(hint);
 
     // SpeedyNote syncs the notebooks in its library wherever they are stored,
     // so showing the count tells the user immediately whether a sync can have
@@ -102,9 +116,9 @@ WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
     m_libraryLabel = new QLabel(this);
     m_libraryLabel->setWordWrap(true);
     m_libraryLabel->setStyleSheet(QStringLiteral("color: gray;"));
-    mainLayout->addWidget(m_libraryLabel);
+    contentLayout->addWidget(m_libraryLabel);
 
-    mainLayout->addStretch();
+    contentLayout->addStretch();
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     mainLayout->addWidget(buttons);
@@ -201,6 +215,17 @@ void WebDavSettingsDialog::testConnection()
     config.username = settings.username;
     config.password = settings.password;
     config.allowInsecure = settings.allowInsecure;
+
+    if (baseUrl.scheme() == QLatin1String("https") && !QSslSocket::supportsSsl()) {
+        // Qt's TLS backend is missing (usual on Android without bundled
+        // OpenSSL). Say so instead of leaving the user with a request that
+        // never completes.
+        m_testStatus->setText(
+            tr("This build has no TLS support, so https:// servers cannot be "
+               "reached. Use a build that bundles OpenSSL, or an http:// URL "
+               "with the insecure option enabled."));
+        return;
+    }
 
     m_testButton->setEnabled(false);
     m_testStatus->setText(tr("Testing..."));

@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSslSocket>
 #include <QStandardPaths>
 #include <QUuid>
 
@@ -161,6 +162,16 @@ void WebDavSyncEngine::start(const WebDavClient::Config& config, Trigger trigger
                        : trigger == Trigger::Timer ? QStringLiteral("timer")
                                                    : QStringLiteral("startup"))
                   .arg(m_config.baseUrl.toString()));
+
+    if (m_config.baseUrl.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0
+        && !QSslSocket::supportsSsl()) {
+        // A missing TLS backend would otherwise leave the first request
+        // pending until the transfer timeout, which reads as a frozen app.
+        fail(tr("This build has no TLS support, so https:// cannot be used. "
+                "Use a build that bundles OpenSSL, or switch to http:// with "
+                "the insecure option enabled."));
+        return;
+    }
 
     m_client = std::make_unique<WebDavClient>();
     m_client->setConfig(m_config);

@@ -208,6 +208,29 @@ else
     echo "WARNING: lrelease not found at ${LRELEASE_BIN}; relying on committed .qm files"
 fi
 
+# =============================================================================
+# OpenSSL for Qt Network
+# =============================================================================
+# Qt's Android builds ship no OpenSSL, so every https:// request fails with
+# "TLS initialization failed" unless the libraries travel inside the APK.
+# KDAB's android_openssl keeps prebuilt binaries for each ABI in-tree.
+ANDROID_OPENSSL_COMMIT="b71f1470962019bd89534a2919f5925f93bc5779"
+ANDROID_OPENSSL_DIR="${WORKSPACE_DIR}/android/thirdparty/android_openssl"
+if [ ! -f "${ANDROID_OPENSSL_DIR}/android_openssl.cmake" ]; then
+    echo "=== Fetching OpenSSL for Android (${ANDROID_OPENSSL_COMMIT:0:8}) ==="
+    mkdir -p "$(dirname "${ANDROID_OPENSSL_DIR}")"
+    rm -rf "${ANDROID_OPENSSL_DIR}"
+    curl -fsSL -o /tmp/android_openssl.tar.gz \
+        "https://github.com/KDAB/android_openssl/archive/${ANDROID_OPENSSL_COMMIT}.tar.gz" || {
+        echo "ERROR: cannot download OpenSSL for Android; https:// sync would fail."
+        exit 1
+    }
+    tar -xzf /tmp/android_openssl.tar.gz -C "$(dirname "${ANDROID_OPENSSL_DIR}")" || exit 1
+    mv "$(dirname "${ANDROID_OPENSSL_DIR}")/android_openssl-${ANDROID_OPENSSL_COMMIT}" \
+       "${ANDROID_OPENSSL_DIR}" || exit 1
+    rm -f /tmp/android_openssl.tar.gz
+fi
+
 echo "=== Configuring with CMake ==="
 
 # Build CMake args
@@ -247,6 +270,7 @@ cmake \
     -DQT_ANDROID_ABIS="${ANDROID_ABIS}" \
     ${ABI_CMAKE_ARGS} \
     -DMUPDF_INCLUDE_DIR:PATH="${MUPDF_INCLUDE_DIR}" \
+    -DANDROID_OPENSSL_DIR:PATH="${ANDROID_OPENSSL_DIR}" \
     ${CMAKE_EXTRA_ARGS} \
     -G Ninja \
     "${WORKSPACE_DIR}"
