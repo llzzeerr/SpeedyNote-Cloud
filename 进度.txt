@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v24 —— 左侧文件夹树（文件管理器布局）+ 按钮按下有高亮 + 移除 Tree 开关
+最新发布：v1.6.3-v25 —— 文件夹操作搬进左树（新建/重命名/删除/拖拽）+ 左树可折叠 + 右侧文件夹行重排
+        更早：v1.6.3-v24 —— 左侧文件夹树（文件管理器布局）+ 按钮按下有高亮 + 移除 Tree 开关
         更早：v1.6.3-v23 —— 拖拽修复（viewport 事件路由）+ 文件夹图标 + 可选树状视图 + 未保存标记
         更早：v1.6.3-v22 —— 拖拽移动（笔记→文件夹、文件夹→文件夹）
         更早：v1.6.3-v21 —— 文件夹行卡片化 + 鼠标悬停高亮 + 面包屑逐级可点
@@ -540,6 +541,21 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
 3. 移除 [Tree] 开关与其模型分支（buildFolderTree 保留但不再有入口；
    若要恢复，把开关接回 setTreeMode() 即可）。
 4. rebuildBreadcrumb 之后同步树选中项，保证面包屑、列表、左树三者一致。
+```
+
+### v1.6.3-v25 文件夹管理搬家
+```
+1. 左侧导航栏 Sync 上方新增 "Folders" 开关（可记忆？目前不记忆，每次启动默认展开）：
+   控制左树显隐，解决移动端被挤压看不清的问题（比拖分隔条可发现）。
+2. 文件夹操作全部搬进左树（右键菜单 + 拖拽）：
+   - 右键空白：New folder…；右键节点：New sub-folder… / Rename… / Delete…
+   - Rename 接受完整路径（可改层级），走 renameStarredFolder()（子树 + 同步墓碑）
+   - Delete 连带子树，笔记变未归档（deleteStarredFolder 语义）
+   - 左树接受拖放：笔记卡片拖进来 = setStarredFolder；文件夹拖到文件夹 = renameStarredFolder
+     拖到自己/子树 → 忽略
+   - 树第二列显示该文件夹直属笔记数
+3. 右侧文件夹行重排：去掉左侧 4px 强调条与前置三角，改为
+   [📁 图标] 名称 [数量徽标] … [▾ 折叠三角] [⋯ 菜单]，与列表行的阅读顺序一致。
 ```
 
 ### 尚未完成 / 观察点

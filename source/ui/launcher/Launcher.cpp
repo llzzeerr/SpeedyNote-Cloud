@@ -340,6 +340,20 @@ void Launcher::setupNavigation()
     // Spacer to push the sync controls to the bottom
     navLayout->addStretch();
 
+    // Show/hide the folder pane. On a phone the pane squeezes the grid until
+    // nothing is readable, and dragging a splitter handle is not discoverable.
+    m_folderPaneBtn = new LauncherNavButton(m_navSidebar);
+    m_folderPaneBtn->setIconName("layer_uparrow");
+    m_folderPaneBtn->setText(tr("Folders"));
+    m_folderPaneBtn->setCheckable(true);
+    m_folderPaneBtn->setChecked(true);
+    navLayout->addWidget(m_folderPaneBtn);
+    connect(m_folderPaneBtn, &LauncherNavButton::toggled, this, [this](bool on) {
+        if (m_folderTree) {
+            m_folderTree->setVisible(on);
+        }
+    });
+
     // WebDAV sync controls
     m_syncBtn = new LauncherNavButton(m_navSidebar);
     m_syncBtn->setIconName("cloud");
@@ -494,12 +508,23 @@ void Launcher::setupTimeline()
     m_folderTree->setMaximumWidth(280);
     m_folderTree->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
+    m_folderTree->setColumnCount(2);
+    m_folderTree->setColumnWidth(1, 40);
+    m_folderTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_folderTree->setAcceptDrops(true);
+    m_folderTree->setDragEnabled(true);
+    m_folderTree->installEventFilter(this);
+
     connect(m_folderTree, &QTreeWidget::itemClicked, this,
             [this](QTreeWidgetItem* item, int) {
         if (!item) {
             return;
         }
         setFolderFilter(item->data(0, Qt::UserRole).toString());
+    });
+    connect(m_folderTree, &QTreeWidget::customContextMenuRequested, this,
+            [this](const QPoint& pos) {
+        showFolderTreeMenu(pos);
     });
     connect(NotebookLibrary::instance(), &NotebookLibrary::libraryChanged, this,
             [this]() { rebuildFolderTree(); });
@@ -2598,6 +2623,123 @@ void Launcher::setFolderFilter(const QString& folder)
 
 }
 
+void Launcher::showFolderTreeMenu(const QPoint& pos)
+{
+    if (!m_folderTree) {
+        return;
+    }
+    QTreeWidgetItem* item = m_folderTree->itemAt(pos);
+    const QString path = item ? item->data(0, Qt::UserRole).toString() : QString();
+
+    QMenu menu(this);
+    ThemeColors::styleMenu(&menu, isDarkMode());
+
+    QAction* newChild = menu.addAction(item ? tr("New sub-folder…") : tr("New folder…"));
+    connect(newChild, &QAction::triggered, this, [this, path]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("New Folder"), tr("Folder name:"),
+                                                   QLineEdit::Normal, QString(), &ok);
+        if (!ok || name.trimmed().isEmpty()) {
+            return;
+        }
+        const QString full = path.isEmpty() ? name.trimmed()
+                                            : path + QLatin1Char('/') + name.trimmed();
+        NotebookLibrary::instance()->createStarredFolder(full);
+    });
+
+    if (!path.isEmpty()) {
+        QAction* rename = menu.addAction(tr("Rename…"));
+        connect(rename, &QAction::triggered, this, [this, path]() {
+            bool ok = false;
+            const QString name = QInputDialog::getText(this, tr("Rename Folder"),
+                                                       tr("New path:"), QLineEdit::Normal,
+                                                       path, &ok);
+            if (!ok || name.trimmed().isEmpty() || name.trimmed() == path) {
+                return;
+            }
+            if (!NotebookLibrary::instance()->renameStarredFolder(path, name.trimmed())) {
+                QMessageBox::warning(this, tr("Rename Folder"),
+                                     tr("Could not rename to \"%1\".").arg(name.trimmed()));
+            }
+        });
+        QAction* remove = menu.addAction(tr("Delete…"));
+        connect(remove, &QAction::triggered, this, [this, path]() {
+            const auto answer = QMessageBox::question(
+                this, tr("Delete Folder"),
+                tr("Delete \"%1\" and its sub-folders?\n\nThe notebooks inside become "
+                   "unfiled.").arg(path),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (answer == QMessageBox::Yes) {
+                NotebookLibrary::instance()->deleteStarredFolder(path);
+            }
+        });
+    }
+    execMenuAt(menu, m_folderTree->viewport()->mapToGlobal(pos));
+}
+
+bool Launcher::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched != m_folderTree) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+    // Dropping on the tree moves things: a folder onto another folder becomes
+    // its child, a notebook card from the list is filed there.
+    auto targetPath = [this](const QPoint& pos) {
+        QTreeWidgetItem* item = m_folderTree->itemAt(pos);
+        return item ? item->data(0, Qt::UserRole).toString() : QString();
+    };
+    switch (event->type()) {
+    case QEvent::DragEnter:
+    case QEvent::DragMove: {
+        auto* drop = static_cast<QDropEvent*>(event);
+        const bool folder = drop->mimeData()->hasFormat(
+            QStringLiteral("application/x-speedynote-folder"));
+        const bool notebook = drop->mimeData()->hasFormat(
+            QStringLiteral("application/x-speedynote-notebook"));
+        if (!folder && !notebook) {
+            return false;
+        }
+        if (folder) {
+            const QString source = QString::fromUtf8(drop->mimeData()->data(
+                QStringLiteral("application/x-speedynote-folder")));
+            const QString target = targetPath(drop->position().toPoint());
+            if (target == source || target.startsWith(source + QLatin1Char('/'))) {
+                drop->ignore();
+                return true;
+            }
+        }
+        drop->setDropAction(Qt::MoveAction);
+        drop->accept();
+        return true;
+    }
+    case QEvent::Drop: {
+        auto* drop = static_cast<QDropEvent*>(event);
+        const QString target = targetPath(drop->position().toPoint());
+        if (drop->mimeData()->hasFormat(QStringLiteral("application/x-speedynote-notebook"))) {
+            const QString bundle = QString::fromUtf8(drop->mimeData()->data(
+                QStringLiteral("application/x-speedynote-notebook")));
+            NotebookLibrary::instance()->setStarredFolder(bundle, target);
+        } else if (drop->mimeData()->hasFormat(
+                       QStringLiteral("application/x-speedynote-folder"))) {
+            const QString source = QString::fromUtf8(drop->mimeData()->data(
+                QStringLiteral("application/x-speedynote-folder")));
+            const QString leaf = source.section(QLatin1Char('/'), -1);
+            const QString destination =
+                target.isEmpty() ? leaf : target + QLatin1Char('/') + leaf;
+            NotebookLibrary::instance()->renameStarredFolder(source, destination);
+        } else {
+            return false;
+        }
+        drop->setDropAction(Qt::MoveAction);
+        drop->accept();
+        return true;
+    }
+    default:
+        break;
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 void Launcher::rebuildFolderTree()
 {
     if (!m_folderTree) {
@@ -2625,6 +2767,14 @@ void Launcher::rebuildFolderTree()
         item->setText(0, path.section(QLatin1Char('/'), -1));
         item->setIcon(0, style()->standardIcon(QStyle::SP_DirIcon));
         item->setData(0, Qt::UserRole, path);
+        int count = 0;
+        for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
+            if (info.starredFolder == path) {
+                ++count;
+            }
+        }
+        item->setText(1, count > 0 ? QString::number(count) : QString());
+        item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
         items.insert(path, item);
     }
     m_folderTree->expandAll();

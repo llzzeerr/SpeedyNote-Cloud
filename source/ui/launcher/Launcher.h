@@ -170,6 +170,8 @@ private:
     void setFolderFilter(const QString& folder);
     void rebuildBreadcrumb(const QString& folder);
     void rebuildFolderTree();
+    void showFolderTreeMenu(const QPoint& pos);
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void updateSyncStatusLabel();
 
     // === Export Progress (Phase 3) ===
@@ -207,6 +209,7 @@ private:
     // Timeline view
     QWidget* m_timelineView = nullptr;
     QSplitter* m_timelineSplitter = nullptr;
+    LauncherNavButton* m_folderPaneBtn = nullptr;
     QTreeWidget* m_folderTree = nullptr;
     TimelineListView* m_timelineList = nullptr;
     TimelineModel* m_timelineModel = nullptr;

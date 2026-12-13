@@ -56,9 +56,9 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
                                           const QString& title, bool collapsed,
                                           bool hovered, int itemCount) const
 {
-    // Same visual language as a notebook card: rounded surface, steady padding,
-    // a container marker on the left. Without this a folder row reads like a
-    // stray line of text next to the cards.
+    // Reads like a list row, not like a decorated line: [folder] name  count …
+    // The old "bar + chevron + name" order put two glyphs before the text and
+    // pushed the label around on every nesting change.
     const QColor surface = ThemeColors::itemBackground(m_darkMode);
     QColor fill = surface;
     fill.setAlpha(hovered ? 32 : (collapsed ? 22 : 16));
@@ -69,13 +69,6 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->fillPath(shape, fill);
-
-    const QRect accent(rowRect.left() + 1, rowRect.top() + 8, 4, rowRect.height() - 16);
-    QPainterPath accentShape;
-    accentShape.addRoundedRect(accent, 2, 2);
-    QColor accentColor = ThemeColors::selectionBorder(m_darkMode);
-    accentColor.setAlpha(150);
-    painter->fillPath(accentShape, accentColor);
     painter->restore();
 
     QFont font = painter->font();
@@ -83,43 +76,42 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
     font.setBold(true);
     painter->setFont(font);
 
-    const int left = rowRect.left() + 14;
-    // A folder has to look like a folder: the chevron alone reads as "a
-    // collapsible text section", not as a container you can open.
+    int left = rowRect.left() + 12;
     const QString glyph = QStringLiteral("\U0001F4C1");
-    const int glyphWidth = painter->fontMetrics().horizontalAdvance(glyph) + 6;
+    const int glyphWidth = painter->fontMetrics().horizontalAdvance(glyph) + 8;
     painter->setPen(ThemeColors::textSecondary(m_darkMode));
     painter->drawText(QRect(left, rowRect.top(), glyphWidth, rowRect.height()),
                       Qt::AlignLeft | Qt::AlignVCenter, glyph);
+    left += glyphWidth;
 
+    // Chevron and options live on the right, where a file manager puts them.
+    const int optionsWidth = m_folderMode ? 26 : 0;
+    const int chevronWidth = painter->fontMetrics().horizontalAdvance(QStringLiteral("\u25BC")) + 8;
+    const int right = rowRect.right() - 8 - optionsWidth - chevronWidth;
     const QString chevron = collapsed ? QStringLiteral("\u25B6") : QStringLiteral("\u25BC");
-    const int chevronWidth = painter->fontMetrics().horizontalAdvance(chevron) + 8;
-    const int chevronLeft = left + glyphWidth;
-    painter->drawText(QRect(chevronLeft, rowRect.top(), chevronWidth, rowRect.height()),
-                      Qt::AlignLeft | Qt::AlignVCenter, chevron);
 
-    // The count sits in its own badge instead of inside the title text.
-    int rightReserve = 40;  // the options button
     QString countText;
+    int badgeWidth = 0;
     if (itemCount > 0) {
         countText = QString::number(itemCount);
-        rightReserve += painter->fontMetrics().horizontalAdvance(countText) + 22;
+        QFont badgeFont = font;
+        badgeFont.setBold(false);
+        badgeFont.setPointSize(9);
+        badgeWidth = QFontMetrics(badgeFont).horizontalAdvance(countText) + 12;
     }
 
-    QRect textRect(chevronLeft + chevronWidth, rowRect.top(),
-                   rowRect.width() - glyphWidth - chevronWidth - 12 - rightReserve,
+    QRect textRect(left, rowRect.top(), qMax(0, right - badgeWidth - 8 - left),
                    rowRect.height());
     painter->setPen(ThemeColors::textPrimary(m_darkMode));
-    const QString elided =
-        painter->fontMetrics().elidedText(title, Qt::ElideRight, textRect.width());
-    painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+    painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
+                      painter->fontMetrics().elidedText(title, Qt::ElideRight,
+                                                        textRect.width()));
 
     if (!countText.isEmpty()) {
         QFont badgeFont = font;
         badgeFont.setBold(false);
         badgeFont.setPointSize(9);
         painter->setFont(badgeFont);
-        const int badgeWidth = painter->fontMetrics().horizontalAdvance(countText) + 12;
         QRect badge(textRect.right() + 8, rowRect.center().y() - 8, badgeWidth, 16);
         QColor badgeFill = ThemeColors::textSecondary(m_darkMode);
         badgeFill.setAlpha(30);
@@ -134,8 +126,12 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
         painter->setFont(font);
     }
 
+    painter->setPen(ThemeColors::textSecondary(m_darkMode));
+    painter->drawText(QRect(right, rowRect.top(), chevronWidth, rowRect.height()),
+                      Qt::AlignRight | Qt::AlignVCenter, chevron);
+
     if (m_folderMode) {
-        QRect optionsRect(rowRect.right() - 36, rowRect.center().y() - 14, 28, 28);
+        QRect optionsRect(rowRect.right() - 34, rowRect.center().y() - 13, 26, 26);
         if (hovered) {
             painter->save();
             painter->setRenderHint(QPainter::Antialiasing, true);
