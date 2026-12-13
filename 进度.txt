@@ -306,6 +306,8 @@ release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不�
 - CMakeLists 读取同名环境变量并去掉 `v<版本>` 前缀 → 编译定义 `APP_BUILD`，
   About 面板显示 `Version 1.6.3-v15`。本地构建不传时为空，显示 `1.6.3`。
 - Android versionCode 的尾号解析已支持 `-` 与 `.` 两种分隔符（`[.\-]([0-9]+)$`）。
+- 校验“构建名真的编进去了”要用 UTF-16 搜索：About 用的是 QStringLiteral，
+  `strings` 默认只看 ASCII 会漏，`python3` 里数 b"-v15".encode('utf-16-le') 才可靠。
 
 ### 尚未完成 / 观察点
 - iPad 竖屏“看不到进度”：已把进度搬到内容区，但用户要求暂缓，等真机结论。
