@@ -3,8 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：见 git log -1（本次：文件夹删除持久化 + 构建名标签）
-最新发布：v1.6.3-v14 —— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
-        tag 命名从 `v1.6.3-webdav.N` 改为 `v1.6.3-vN`，编号 **继续递增**（v14 接在 webdav.13 后），
+最新发布：v1.6.3-v15 —— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
+        tag 命名从 `v1.6.3-webdav.N` 改为 `v1.6.3-vN`，编号 **继续递增**（v15 接在 webdav.14 后），
         否则 Android versionCode 会回退、无法覆盖安装。
         更早：.13（a963a9f）产物名带构建名；.11（1726974）文件夹重命名/删除 + tombstone；
         .9（fc52482）垃圾箱、整批丢失保护、文件夹结构同步与点进文件夹
@@ -277,7 +277,7 @@ gh release edit <tag> -R llzzeerr/SpeedyNote-Cloud --title "..." --notes-file no
 workflow 里通过 `SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"` 得到（Windows 用 pwsh）。
 release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不要只写 1.6.3。
 
-### 删除的文件夹为什么会被同步“拉回来”（v1.6.3-v14 修复）
+### 删除的文件夹为什么会被同步“拉回来”（v1.6.3-v15 修复）
 ```
 现象：本地删掉一个文件夹 → 同步 → 文件夹又回来了（Mac 删、iPad/Android 亦然）。
 根因：早期实现靠 `.sync-folders/cache.json` 对比“上次看到的名字 - 现在的名字”推断删除。
@@ -304,7 +304,7 @@ release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不�
 - CI 顶层 env：`SPEEDYNOTE_BUILD_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}`
   （Android 需要 `docker run -e` 才会传进构建容器）。
 - CMakeLists 读取同名环境变量并去掉 `v<版本>` 前缀 → 编译定义 `APP_BUILD`，
-  About 面板显示 `Version 1.6.3-v14`。本地构建不传时为空，显示 `1.6.3`。
+  About 面板显示 `Version 1.6.3-v15`。本地构建不传时为空，显示 `1.6.3`。
 - Android versionCode 的尾号解析已支持 `-` 与 `.` 两种分隔符（`[.\-]([0-9]+)$`）。
 
 ### 尚未完成 / 观察点
