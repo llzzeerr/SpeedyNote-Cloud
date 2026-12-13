@@ -601,6 +601,12 @@ void Launcher::setupTimeline()
 
     timelineTools->addStretch();
 
+    m_listModeBtn = new QToolButton(m_timelineView);
+    m_listModeBtn->setCheckable(true);
+    m_listModeBtn->setText(tr("List"));
+    m_listModeBtn->setToolTip(tr("Show notebooks as file-manager rows"));
+    timelineTools->addWidget(m_listModeBtn);
+
     m_pdfLibraryBtn = new QToolButton(m_timelineView);
     m_pdfLibraryBtn->setText(tr("PDF library"));
     m_pdfLibraryBtn->setToolTip(
@@ -707,6 +713,12 @@ void Launcher::setupTimeline()
 
     {
         QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        const bool listMode =
+            settings.value(QStringLiteral("launcher/list_mode"), false).toBool();
+        m_listModeBtn->setChecked(listMode);
+        if (listMode && m_cardDelegate) {
+            m_cardDelegate->setRowMode(true);
+        }
         const bool textOnly =
             settings.value(QStringLiteral("launcher/text_only"), false).toBool();
         m_textOnlyBtn->setChecked(textOnly);
@@ -725,6 +737,23 @@ void Launcher::setupTimeline()
             // Item sizes changed, so the grid has to be laid out again.
             m_timelineList->doItemsLayout();
             m_timelineList->viewport()->update();
+        }
+    });
+
+    connect(m_listModeBtn, &QToolButton::toggled, this, [this](bool listMode) {
+        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        settings.setValue(QStringLiteral("launcher/list_mode"), listMode);
+        if (!m_timelineList || !m_cardDelegate) {
+            return;
+        }
+        m_cardDelegate->setRowMode(listMode);
+        m_timelineList->setViewMode(listMode ? QListView::ListMode : QListView::IconMode);
+        m_timelineList->setFlow(listMode ? QListView::TopToBottom : QListView::LeftToRight);
+        m_timelineList->setWrapping(!listMode);
+        m_timelineList->setGridSize(QSize());
+        m_timelineList->setSpacing(listMode ? 0 : 8);
+        if (m_timelineModel) {
+            m_timelineModel->reload();
         }
     });
 

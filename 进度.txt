@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v27 —— 修 Android/iPadOS 构建（v25/v26 移动端包缺失）
+最新发布：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
+        更早：v1.6.3-v27 —— 修 Android/iPadOS 构建（v25/v26 移动端包缺失）
         更早：v1.6.3-v26 —— WebDAV 设置改存数据目录（更新不再丢账号密码）+ Mac 新建笔记不再问路径 + 按钮/拖拽提示
         更早：v1.6.3-v25 —— 文件夹操作搬进左树（新建/重命名/删除/拖拽）+ 左树可折叠 + 右侧文件夹行重排
         更早：v1.6.3-v24 —— 左侧文件夹树（文件管理器布局）+ 按钮按下有高亮 + 移除 Tree 开关
@@ -585,6 +586,16 @@ v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=co
       修复：两个头改成无条件包含（v27）。
 以后发布前检查：gh run list --json conclusion，必须 5 个都是 success；
       并核对 gh api .../releases/tags/<tag> --jq '.assets|length' == 11。
+```
+
+### v1.6.3-v28 列表模式
+```
+工具栏新增 [List] 开关（QSettings: launcher/list_mode）：
+- 打开：QListView::ListMode + TopToBottom + 不换行；NotebookCardDelegate::setRowMode(true)
+  每行 56px：类型图标（PDF/画布/分页）+ 粗体名称 + 类型文字 + 右对齐修改时间，选中/悬停有底色
+- 关闭：回到原来的卡片网格（IconMode + LeftToRight + 8px 间距）
+- 文件夹行仍是原来的 header 绘制（圆角整行 + 📁 + 数量 + ▾ + ⋯），在两种模式下都占满整行
+- 行的绘制在 NotebookCardDelegate::paintNotebookRow()，没有缩略图（列表模式优先可读与性能）
 ```
 
 ### 尚未完成 / 观察点

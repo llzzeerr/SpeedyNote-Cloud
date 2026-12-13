@@ -1,4 +1,5 @@
 #include "NotebookCardDelegate.h"
+#include "TimelineModel.h"
 #include "../../core/NotebookLibrary.h"
 #include "../ThemeColors.h"
 
@@ -19,7 +20,11 @@ void NotebookCardDelegate::paint(QPainter* painter, const QStyleOptionViewItem& 
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
     
-    paintNotebookCard(painter, option.rect, option, index);
+    if (m_rowMode) {
+        paintNotebookRow(painter, option.rect, option, index);
+    } else {
+        paintNotebookCard(painter, option.rect, option, index);
+    }
     
     painter->restore();
 }
@@ -30,12 +35,20 @@ QSize NotebookCardDelegate::sizeHint(const QStyleOptionViewItem& option,
     Q_UNUSED(option)
     Q_UNUSED(index)
     
+    if (m_rowMode) {
+        return QSize(0, ROW_HEIGHT);
+    }
     return QSize(CARD_WIDTH, m_textOnly ? TEXT_ONLY_HEIGHT : CARD_HEIGHT);
 }
 
 void NotebookCardDelegate::setTextOnly(bool textOnly)
 {
     m_textOnly = textOnly;
+}
+
+void NotebookCardDelegate::setRowMode(bool rowMode)
+{
+    m_rowMode = rowMode;
 }
 
 void NotebookCardDelegate::setDarkMode(bool dark)
@@ -58,6 +71,80 @@ void NotebookCardDelegate::invalidateThumbnail(const QString& bundlePath)
 void NotebookCardDelegate::clearThumbnailCache()
 {
     m_thumbnailCache.clear();
+}
+
+void NotebookCardDelegate::paintNotebookRow(QPainter* painter, const QRect& rect,
+                                            const QStyleOptionViewItem& option,
+                                            const QModelIndex& index) const
+{
+    const bool selected = option.state & QStyle::State_Selected;
+    const bool hovered = option.state & QStyle::State_MouseOver;
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    QColor background = ThemeColors::itemBackground(m_darkMode);
+    if (selected) {
+        background = ThemeColors::selection(m_darkMode);
+    } else if (hovered) {
+        background = ThemeColors::itemHover(m_darkMode);
+    }
+    QPainterPath shape;
+    shape.addRoundedRect(rect.adjusted(2, 2, -2, -2), 6, 6);
+    painter->fillPath(shape, background);
+
+    int left = rect.left() + 10;
+
+    // Type icon, same glyph family the cards use.
+    const bool pdf = index.data(TimelineModel::IsPdfBasedRole).toBool();
+    const bool edgeless = index.data(TimelineModel::IsEdgelessRole).toBool();
+    const QString glyph = pdf ? QStringLiteral("\U0001F4C4")
+                              : (edgeless ? QStringLiteral("\U0001F5BC")
+                                          : QStringLiteral("\U0001F4D2"));
+    QFont iconFont = painter->font();
+    iconFont.setPointSize(15);
+    painter->setFont(iconFont);
+    painter->setPen(ThemeColors::textSecondary(m_darkMode));
+    const int iconWidth = 30;
+    painter->drawText(QRect(left, rect.top(), iconWidth, rect.height()), Qt::AlignCenter, glyph);
+    left += iconWidth;
+
+    const QString name = index.data(TimelineModel::DisplayNameRole).toString();
+    const QDateTime accessed = index.data(TimelineModel::LastAccessedRole).toDateTime();
+    const QString dateText = accessed.isValid()
+        ? accessed.toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+        : QString();
+
+    QFont nameFont = painter->font();
+    nameFont.setPointSize(11);
+    nameFont.setBold(true);
+    painter->setFont(nameFont);
+    const int dateWidth = dateText.isEmpty()
+        ? 0
+        : painter->fontMetrics().horizontalAdvance(dateText) + 16;
+    QRect nameRect(left, rect.top() + 8, rect.width() - left - dateWidth - 12,
+                   rect.height() / 2 - 4);
+    painter->setPen(ThemeColors::textPrimary(m_darkMode));
+    painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
+                      painter->fontMetrics().elidedText(name, Qt::ElideRight,
+                                                        nameRect.width()));
+
+    // Second line: the kind of notebook, which is the "type" column of a file
+    // manager rather than a badge floating on a card.
+    QFont metaFont = painter->font();
+    metaFont.setBold(false);
+    metaFont.setPointSize(9);
+    painter->setFont(metaFont);
+    painter->setPen(ThemeColors::textSecondary(m_darkMode));
+    const QString meta = pdf ? tr("PDF") : (edgeless ? tr("Canvas") : tr("Paged"));
+    painter->drawText(QRect(left, rect.center().y() + 2, nameRect.width(), rect.height() / 2 - 8),
+                      Qt::AlignLeft | Qt::AlignVCenter, meta);
+
+    if (!dateText.isEmpty()) {
+        painter->drawText(QRect(rect.right() - dateWidth - 8, rect.top(), dateWidth,
+                                rect.height()),
+                          Qt::AlignRight | Qt::AlignVCenter, dateText);
+    }
+    painter->restore();
 }
 
 void NotebookCardDelegate::paintNotebookCard(QPainter* painter, const QRect& rect,

@@ -54,6 +54,12 @@ public:
     /// Draw name/date/type only, without the page thumbnail.
     void setTextOnly(bool textOnly);
     bool isTextOnly() const { return m_textOnly; }
+
+    /// One-line file-manager style row instead of a card. Used by the list view
+    /// mode, where folders and notebooks share the same left-aligned columns.
+    void setRowMode(bool rowMode);
+    bool isRowMode() const { return m_rowMode; }
+    static constexpr int ROW_HEIGHT = 56;
     
     /**
      * @brief Check if dark mode is enabled.
@@ -114,6 +120,13 @@ private:
     void paintNotebookCard(QPainter* painter, const QRect& rect,
                            const QStyleOptionViewItem& option,
                            const QModelIndex& index) const;
+
+    /**
+     * @brief Paint one file-manager style row (list view mode).
+     */
+    void paintNotebookRow(QPainter* painter, const QRect& rect,
+                          const QStyleOptionViewItem& option,
+                          const QModelIndex& index) const;
     
     /**
      * @brief Draw thumbnail with proper cropping/letterboxing.
@@ -167,6 +180,7 @@ private:
     
     bool m_darkMode = false;
     bool m_textOnly = false;
+    bool m_rowMode = false;
     
     // Card dimensions (wider to fit date/time, taller for extra line)
     static constexpr int CARD_WIDTH = 140;
