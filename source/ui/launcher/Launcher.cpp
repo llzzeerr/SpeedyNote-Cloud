@@ -470,9 +470,15 @@ private:
 void Launcher::setupTimeline()
 {
     // Create layout for timeline view
+    // One set of spacing values for every row in this view: mixed margins were
+    // what made the toolbar and the breadcrumb look like different widgets.
+    constexpr int kPageMargin = 16;
+    constexpr int kRowSpacing = 8;
+    constexpr int kRowGap = 8;
+
     auto* layout = new QVBoxLayout(m_timelineView);
-    layout->setContentsMargins(16, 16, 16, 16);
-    layout->setSpacing(0);
+    layout->setContentsMargins(kPageMargin, kPageMargin, kPageMargin, kPageMargin);
+    layout->setSpacing(kRowGap);
     
     // Setup select mode header (L-007) - initially hidden
     setupTimelineSelectModeHeader();
@@ -497,8 +503,8 @@ void Launcher::setupTimeline()
     // Grouping controls: folders are the way to keep a growing library
     // navigable, so they must be reachable without starring anything first.
     auto* timelineTools = new QHBoxLayout();
-    timelineTools->setContentsMargins(0, 0, 0, 8);
-    timelineTools->setSpacing(8);
+    timelineTools->setContentsMargins(0, 0, 0, 0);
+    timelineTools->setSpacing(kRowSpacing);
 
     // How the list is grouped is a mode, so it gets its own segmented pair
     // instead of sitting next to actions and view options.
@@ -540,8 +546,8 @@ void Launcher::setupTimeline()
     timelineTools->addWidget(m_textOnlyBtn);
 
     auto* breadcrumbRow = new QHBoxLayout();
-    breadcrumbRow->setContentsMargins(0, 0, 0, 6);
-    breadcrumbRow->setSpacing(6);
+    breadcrumbRow->setContentsMargins(0, 0, 0, 0);
+    breadcrumbRow->setSpacing(kRowSpacing);
 
     m_folderBackBtn = new QToolButton(m_timelineView);
     m_folderBackBtn->setText(tr("\u2039 All notebooks"));

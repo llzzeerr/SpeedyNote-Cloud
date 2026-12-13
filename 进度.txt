@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v19 —— PDF 库（孤立 PDF 清理）+ 文件夹工具栏分组/笔记数
+最新发布：v1.6.3-v20 —— 缩略图缓存有上限 + 缩略图按显示尺寸解码 + 时间线间距统一
+        更早：v1.6.3-v19 —— PDF 库（孤立 PDF 清理）+ 文件夹工具栏分组/笔记数
         更早：v1.6.3-v18 —— 磁盘上有笔记但库里没有时自动收养（修 iPad 重装后"库里空、同步却说一切正常"）
         更早：v1.6.3-v17 —— 应用里删掉的笔记会真的删掉（删整批不再被"恢复"回来）
         更早：v1.6.3-v16（461c683）—— 多级文件夹；CI 5/5 成功，release 说明含 11 个产物 SHA-256
@@ -428,6 +429,18 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
 - 文件夹行标题显示笔记数："数学 · 3"（TimelineModel::DisplayItem::itemCount）。
 - 仍未做（下一轮）：文件夹行的卡片化背景 + 悬停高亮 + 整行点击进入、
   面包屑逐级可点、拖拽移动。
+```
+
+### 性能 / 一致性（v1.6.3-v20）
+```
+- NotebookCardDelegate 的缩略图缓存原来是 QHash<QString,QPixmap> 无上限：
+  笔记多的时候（平板几百本）内存只增不减，这是"越用越卡"的来源之一。
+  现在改成 QCache，预算 64 MB（按 pixmap 字节计费），超出的自动淘汰。
+- 缩略图不再整张解码常驻：按"绘制尺寸 × devicePixelRatio"缩放后再缓存，
+  iPad Retina 上单张占用可降到原来的 1/2~1/4。
+- Launcher 时间线统一间距常量（kPageMargin / kRowSpacing / kRowGap），
+  面包屑行与工具栏行不再各自用 6/8/16 混搭。
+注意：缓存 key 仍是缩略图文件路径，invalidateThumbnail() 依旧按路径 remove()。
 ```
 
 ### 下一步计划（用户已批准 / 待拍板）—— 2026-12-13 收工时的状态

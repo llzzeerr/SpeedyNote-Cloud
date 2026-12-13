@@ -221,12 +221,26 @@ void NotebookCardDelegate::drawThumbnail(QPainter* painter, const QRect& rect,
     
     // Load thumbnail (with caching)
     QPixmap thumbnail;
-    if (m_thumbnailCache.contains(thumbnailPath)) {
-        thumbnail = m_thumbnailCache[thumbnailPath];
+    if (QPixmap* cached = m_thumbnailCache.object(thumbnailPath)) {
+        thumbnail = *cached;
     } else {
-        thumbnail.load(thumbnailPath);
+        // Decode at the size we draw (times the device pixel ratio) instead of
+        // keeping full-resolution pages in memory.
+        const qreal dpr = painter->device() ? painter->device()->devicePixelRatioF() : 1.0;
+        QImage image;
+        if (image.load(thumbnailPath)) {
+            const QSize target(qMax(1, int(rect.width() * dpr)),
+                               qMax(1, int(rect.height() * dpr)));
+            if (image.width() > target.width() || image.height() > target.height()) {
+                image = image.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            }
+            thumbnail = QPixmap::fromImage(image);
+            thumbnail.setDevicePixelRatio(dpr);
+        }
         if (!thumbnail.isNull()) {
-            m_thumbnailCache[thumbnailPath] = thumbnail;
+            m_thumbnailCache.insert(thumbnailPath, new QPixmap(thumbnail),
+                                    qMax(1, int(thumbnail.width() * thumbnail.height()
+                                                   * thumbnail.depth() / 8 / 1024)));
         }
     }
     

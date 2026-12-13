@@ -2,6 +2,7 @@
 #define NOTEBOOKCARDDELEGATE_H
 
 #include <QStyledItemDelegate>
+#include <QCache>
 #include <QPixmap>
 #include <QHash>
 
@@ -160,7 +161,9 @@ private:
     QString formatDateTime(const QDateTime& dateTime) const;
     
     // Cached pixmaps for performance
-    mutable QHash<QString, QPixmap> m_thumbnailCache;
+    /// Bounded: an unbounded pixmap cache grows with the library and is what
+    /// exhausts memory on a tablet with a few hundred notebooks.
+    mutable QCache<QString, QPixmap> m_thumbnailCache{64 * 1024};  // KB budget
     
     bool m_darkMode = false;
     bool m_textOnly = false;
