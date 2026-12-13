@@ -111,6 +111,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
    “no TLS support” 提示），WebDAV 图标与左下角设置可正常打开
 4. iPad 真机：同步大 PDF 时进度文字持续变化；断网 3 分钟内报超时而不是卡死
 5. Windows / Linux / macOS 回归一次 UI，确认非移动端仍是模态 exec() 行为
+   —— 另外验证：Android 覆盖安装（versionCode 1060307）是否保留设置；
+   Launcher 的 Folders 分组与 + Folder、Move to Folder 是否正常
 6. 如有必要更新 README 的 WebDAV 章节与 docs/*_BUG_TRACKING.md
 
 单位电脑无法访问 GitHub 时的更新方式：
@@ -132,7 +134,10 @@ SpeedyNote WebDAV 同步 —— 进度记录
 - 原地更新：Android versionCode 由版本+发布序号推导（CI 从 tag 尾号取），覆盖安装不再丢数据
 
 ## 已发布 Release
-tag: v1.6.3-webdav.6（提交 ba8839e），https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-webdav.6
+tag: v1.6.3-webdav.7（提交 8cfc720），5/5 工作流 success，11 个产物齐全；
+     Release 说明含每个产物的 SHA-256。
+      https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-webdav.7
+上一版：v1.6.3-webdav.6（ba8839e）
 5 个构建工作流全部 success（Linux / macOS / Windows / iPadOS / Android），11 个产物齐全：
   macOS arm64+x86_64 dmg、Windows amd64+arm64 exe、Linux amd64+arm64 deb + x86_64 rpm、
   iPadOS ipa + rootless deb、Android arm64+arm32 apk
