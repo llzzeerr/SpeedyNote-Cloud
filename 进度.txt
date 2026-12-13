@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v21 —— 文件夹行卡片化 + 鼠标悬停高亮 + 面包屑逐级可点
+最新发布：v1.6.3-v22 —— 拖拽移动（笔记→文件夹、文件夹→文件夹）
+        更早：v1.6.3-v21 —— 文件夹行卡片化 + 鼠标悬停高亮 + 面包屑逐级可点
         更早：v1.6.3-v20 —— 缩略图缓存有上限 + 缩略图按显示尺寸解码 + 时间线间距统一
         更早：v1.6.3-v19 —— PDF 库（孤立 PDF 清理）+ 文件夹工具栏分组/笔记数
         更早：v1.6.3-v18 —— 磁盘上有笔记但库里没有时自动收养（修 iPad 重装后"库里空、同步却说一切正常"）
@@ -436,8 +437,14 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
 3. 面包屑逐级可点（Launcher::rebuildBreadcrumb）
    - [All] › [数学] › [代数]，每级一个 autoRaise QToolButton，当前级加粗且禁用
    - 点任意上级 → setFolderFilter(前缀)，只在切换文件夹时重建（不是每帧）
-4. 拖拽移动：**未做**（下一轮）。难点是落点解析 + 子树校验 + 移动端手势冲突，
-   详见本文件"下一步计划"。
+4. 拖拽移动（v1.6.3-v22 完成）
+   - TimelineListView：mousePress 记起点 → mouseMove 超过 startDragDistance 且非触摸时
+     构造 QDrag（mime: application/x-speedynote-notebook / -folder，附半尺寸预览图）
+   - 落点：文件夹行（含 Unfiled → 清空归属）；空白区不接受（避免误移动）
+   - 校验：文件夹不能拖进自己/自己的子树；同名冲突 → renameStarredFolder 返回 false → 弹提示
+   - 视觉：合法落点 2px 蓝色虚线圆角框，非法红色点线；离开清空
+   - 执行：笔记 → setStarredFolder()；文件夹 → renameStarredFolder()（搬子树 + 记 tombstone 同步）
+   - 触摸端不启用（isTouchInput 判断），避免与滚动手势冲突；移动端仍用长按菜单"移动到…"
 性能：以上三项的每帧成本 <0.5ms（表头填充比卡片 blit 还小；悬停只在行号变化时重绘 2 行；
 面包屑只在切换时重建）。唯一结构性代价是每个表头多 12px 滚动高度。
 ```

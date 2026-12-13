@@ -757,6 +757,36 @@ void Launcher::setupTimeline()
         }
     });
     
+    // Drag to file: a card dropped on a folder row is filed there, a folder
+    // dropped on another folder becomes its child.
+    connect(m_timelineList, &TimelineListView::notebookDropped, this,
+            [this](const QString& bundlePath, const QString& folder) {
+        NotebookLibrary* lib = NotebookLibrary::instance();
+        const QString target = folder == tr("Unfiled") ? QString() : folder;
+        lib->setStarredFolder(bundlePath, target);
+        if (m_timelineModel) {
+            m_timelineModel->reload();
+        }
+    });
+
+    connect(m_timelineList, &TimelineListView::folderDropped, this,
+            [this](const QString& source, const QString& parent) {
+        if (source.isEmpty() || parent == tr("Unfiled")) {
+            return;
+        }
+        NotebookLibrary* lib = NotebookLibrary::instance();
+        const QString leaf = source.section(QLatin1Char('/'), -1);
+        const QString target =
+            parent.isEmpty() ? leaf : parent + QLatin1Char('/') + leaf;
+        if (!lib->renameStarredFolder(source, target)) {
+            QMessageBox::warning(this, tr("Move Folder"),
+                                 tr("Could not move \"%1\" into \"%2\". A folder with "
+                                    "that name may already exist there.")
+                                     .arg(source, parent.isEmpty() ? tr("All notebooks")
+                                                                   : parent));
+        }
+    });
+
     // Long-press enters batch select mode (L-007)
     connect(m_timelineList, &TimelineListView::longPressed,
             this, &Launcher::onTimelineLongPressed);

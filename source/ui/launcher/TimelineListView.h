@@ -81,6 +81,12 @@ public:
     bool isSelected(const QString& bundlePath) const;
     
 signals:
+    /// A notebook card was dropped on a folder row (empty = unfiled/root).
+    void notebookDropped(const QString& bundlePath, const QString& folderPath);
+    /// A folder row was dropped on another folder row (empty = top level).
+    void folderDropped(const QString& sourcePath, const QString& targetParent);
+
+signals:
     /**
      * @brief Emitted when the 3-dot menu button on a notebook card is clicked.
      * Only emitted when NOT in select mode.
@@ -117,7 +123,13 @@ protected:
     void handleRightClick(const QModelIndex& index, const QPoint& globalPos) override;
     void handleLongPress(const QModelIndex& index, const QPoint& globalPos) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     bool isSectionHeader(const QModelIndex& index) const;
@@ -130,6 +142,14 @@ private:
     bool m_selectMode = false;
     QSet<QString> m_selectedBundlePaths;
     int m_hoveredRow = -1;
+    QPoint m_dragStartPos;
+    int m_dropRow = -1;
+    QString m_dropFolder;
+    bool m_dropAllowed = false;
+
+    int folderRowAt(const QPoint& pos, QString* folderPath) const;
+    void updateDropTarget(const QPoint& pos, bool draggingFolder,
+                          const QString& draggedPath);
 };
 
 #endif // TIMELINELISTVIEW_H

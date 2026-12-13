@@ -1,5 +1,11 @@
 #include "TimelineListView.h"
+#include <QApplication>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QEvent>
+#include <QMimeData>
+#include <QPainter>
 #include <QMouseEvent>
 #include "KineticScrollHelper.h"
 #include "TimelineModel.h"
@@ -32,6 +38,10 @@ TimelineListView::TimelineListView(QWidget* parent)
     // Enable mouse tracking for hover effects
     setMouseTracking(true);
     viewport()->setMouseTracking(true);
+    // Folder moves are drag and drop; the view class decides what a drop
+    // target is, but it must announce that it accepts drops.
+    setAcceptDrops(true);
+    viewport()->setAcceptDrops(true);
 }
 
 void TimelineListView::setTimelineModel(TimelineModel* model)
@@ -226,12 +236,157 @@ void TimelineListView::handleItemTap(const QModelIndex& index, const QPoint& pos
     }
 }
 
+namespace {
+constexpr auto kNotebookMime = "application/x-speedynote-notebook";
+constexpr auto kFolderMime = "application/x-speedynote-folder";
+}
+
+void TimelineListView::mousePressEvent(QMouseEvent* event)
+{
+    m_dragStartPos = event->pos();
+    KineticListView::mousePressEvent(event);
+}
+
+int TimelineListView::folderRowAt(const QPoint& pos, QString* folderPath) const
+{
+    const QModelIndex index = indexAt(pos);
+    if (!index.isValid() || !isSectionHeader(index)) {
+        return -1;
+    }
+    if (folderPath) {
+        *folderPath = index.data(TimelineModel::SectionNameRole).toString();
+    }
+    return index.row();
+}
+
+void TimelineListView::updateDropTarget(const QPoint& pos, bool draggingFolder,
+                                        const QString& draggedPath)
+{
+    QString folder;
+    const int row = folderRowAt(pos, &folder);
+    m_dropRow = row;
+    m_dropFolder = folder;
+    m_dropAllowed = row >= 0;
+    // A folder cannot be dropped into itself or into its own subtree.
+    if (m_dropAllowed && draggingFolder && !draggedPath.isEmpty()
+        && (folder == draggedPath || folder.startsWith(draggedPath + QLatin1Char('/')))) {
+        m_dropAllowed = false;
+    }
+    viewport()->setCursor(m_dropAllowed ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    viewport()->update();
+}
+
+void TimelineListView::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (!event->mimeData()->hasFormat(kNotebookMime)
+        && !event->mimeData()->hasFormat(kFolderMime)) {
+        event->ignore();
+        return;
+    }
+    const bool draggingFolder = event->mimeData()->hasFormat(kFolderMime);
+    const QString dragged = QString::fromUtf8(
+        event->mimeData()->data(draggingFolder ? kFolderMime : kNotebookMime));
+    updateDropTarget(event->position().toPoint(), draggingFolder, dragged);
+    event->setDropAction(Qt::MoveAction);
+    m_dropAllowed ? event->accept() : event->ignore();
+}
+
+void TimelineListView::dragMoveEvent(QDragMoveEvent* event)
+{
+    const bool draggingFolder = event->mimeData()->hasFormat(kFolderMime);
+    const QString dragged = QString::fromUtf8(
+        event->mimeData()->data(draggingFolder ? kFolderMime : kNotebookMime));
+    updateDropTarget(event->position().toPoint(), draggingFolder, dragged);
+    event->setDropAction(Qt::MoveAction);
+    m_dropAllowed ? event->accept() : event->ignore();
+}
+
+void TimelineListView::dragLeaveEvent(QDragLeaveEvent* event)
+{
+    m_dropRow = -1;
+    m_dropAllowed = false;
+    viewport()->update();
+    KineticListView::dragLeaveEvent(event);
+}
+
+void TimelineListView::dropEvent(QDropEvent* event)
+{
+    const bool draggingFolder = event->mimeData()->hasFormat(kFolderMime);
+    const QString dragged = QString::fromUtf8(
+        event->mimeData()->data(draggingFolder ? kFolderMime : kNotebookMime));
+    updateDropTarget(event->position().toPoint(), draggingFolder, dragged);
+    const QString target = m_dropFolder;
+    const bool allowed = m_dropAllowed;
+    m_dropRow = -1;
+    m_dropAllowed = false;
+    viewport()->update();
+
+    if (!allowed) {
+        event->ignore();
+        return;
+    }
+    if (draggingFolder) {
+        emit folderDropped(dragged, target);
+    } else {
+        emit notebookDropped(dragged, target);
+    }
+    event->setDropAction(Qt::MoveAction);
+    event->accept();
+}
+
+void TimelineListView::paintEvent(QPaintEvent* event)
+{
+    KineticListView::paintEvent(event);
+    if (m_dropRow < 0) {
+        return;
+    }
+    const QModelIndex index = model()->index(m_dropRow, 0);
+    const QRect rect = visualRect(index).adjusted(1, 1, -1, -1);
+    QPainter painter(viewport());
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(m_dropAllowed ? QColor(0x1a, 0x73, 0xe8) : QColor(0xd0, 0x40, 0x40), 2,
+             m_dropAllowed ? Qt::DashLine : Qt::DotLine);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(rect, 8, 8);
+}
+
 void TimelineListView::mouseMoveEvent(QMouseEvent* event)
 {
     KineticListView::mouseMoveEvent(event);
     if (!m_timelineModel) {
         return;
     }
+
+    // Drag to move: folders onto folders, cards onto folders. Touch keeps
+    // scrolling, so this only arms for a real mouse.
+    if ((event->buttons() & Qt::LeftButton) && !KineticScrollHelper::isTouchInput(event)
+        && (event->pos() - m_dragStartPos).manhattanLength()
+               > QApplication::startDragDistance()) {
+        const QModelIndex pressed = indexAt(m_dragStartPos);
+        if (pressed.isValid()) {
+            const bool folder = isSectionHeader(pressed);
+            const QString payload =
+                folder ? pressed.data(TimelineModel::SectionNameRole).toString()
+                       : bundlePathForIndex(pressed);
+            if (!payload.isEmpty()) {
+                auto* drag = new QDrag(this);
+                auto* mime = new QMimeData();
+                mime->setData(folder ? kFolderMime : kNotebookMime, payload.toUtf8());
+                drag->setMimeData(mime);
+                const QRect rowRect = visualRect(pressed);
+                QPixmap preview = viewport()->grab(rowRect);
+                if (!preview.isNull()) {
+                    drag->setPixmap(preview.scaled(preview.width() / 2, preview.height() / 2,
+                                                   Qt::KeepAspectRatio,
+                                                   Qt::SmoothTransformation));
+                }
+                drag->exec(Qt::MoveAction);
+                return;
+            }
+        }
+    }
+
     // Only a real mouse gets a hover highlight: a finger tap would otherwise
     // leave a row looking selected until something else is touched.
     const QModelIndex index =
