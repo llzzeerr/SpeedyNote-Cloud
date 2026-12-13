@@ -62,11 +62,15 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QWindow>  // For windowHandle()->setWindowState() in transitions
+// QDropEvent/QMimeData are used by the folder-tree drop handler on every
+// platform (a card can be dropped on the tree on a tablet too), so they must
+// not sit inside the desktop-only block: the mobile Qt headers only forward
+// declare them and the build fails with "incomplete type".
+#include <QDropEvent>
+#include <QMimeData>
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
-#include <QDropEvent>
-#include <QMimeData>
 #endif
 
 #ifdef Q_OS_ANDROID
