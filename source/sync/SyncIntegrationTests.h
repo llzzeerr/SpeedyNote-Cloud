@@ -1141,6 +1141,44 @@ inline bool testWipeProtectionStillRestores()
     return ok;
 }
 
+inline bool testLibraryAdoptsOrphanedBundle()
+{
+    qDebug() << "=== Integration: a bundle on disk with no library entry is adopted ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("95959595-9595-9595-9595-959595959595");
+    const QString bundlePath = makeBundle(QStringLiteral("Orphan"), documentId);
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("first sync succeeded"));
+
+    // What an iPadOS reinstall looks like: the notebook folder survives, the
+    // library file does not.
+    NotebookLibrary::instance()->removeFromRecent(bundlePath);
+    ok &= check(NotebookLibrary::instance()->recentNotebooks().isEmpty(),
+                QStringLiteral("library is empty again"));
+
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success,
+                QStringLiteral("repair sync succeeded: ") + second.summary.error);
+    bool found = false;
+    for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
+        if (QFileInfo(info.bundlePath).absoluteFilePath()
+            == QFileInfo(bundlePath).absoluteFilePath()) {
+            found = true;
+        }
+    }
+    ok &= check(found, QStringLiteral("bundle was added back to the library"));
+    ok &= check(second.summary.uploaded == 0,
+                QStringLiteral("nothing was re-uploaded, got %1")
+                    .arg(second.summary.uploaded));
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1564,6 +1602,7 @@ inline bool runAllTests()
     success &= testNestedFoldersTravel();
     success &= testAppDeletionBeatsWipeProtection();
     success &= testWipeProtectionStillRestores();
+    success &= testLibraryAdoptsOrphanedBundle();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();

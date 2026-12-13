@@ -251,6 +251,14 @@ void WebDavSyncEngine::scanLocalNotebooks()
         }
     }
 
+    QSet<QString> libraryPaths;
+    for (const NotebookInfo& info : library) {
+        if (!info.bundlePath.isEmpty()) {
+            libraryPaths.insert(QDir(info.bundlePath).absolutePath());
+        }
+    }
+
+    QStringList adopted;
     QSet<QString> seenPaths;
     for (const QString& candidate : candidates) {
         // Scanning a large library is local work; it must not look like a
@@ -307,6 +315,21 @@ void WebDavSyncEngine::scanLocalNotebooks()
             continue;
         }
         m_local.insert(snapshot.documentId, snapshot);
+
+        // The bundle exists on disk but the library does not list it. That is
+        // what a reinstall looks like on iPadOS when notebooks survive but
+        // notebook_library.json does not: sync reports everything up to date
+        // while the launcher shows an empty library. Adopt the bundle back so
+        // the two views agree again.
+        if (!libraryPaths.contains(bundlePath)) {
+            NotebookLibrary::instance()->addToRecent(bundlePath);
+            adopted.append(bundlePath);
+        }
+    }
+
+    if (!adopted.isEmpty()) {
+        appendLog(QStringLiteral("adopted %1 notebook(s) found on disk but missing from "
+                                 "the library").arg(adopted.size()));
     }
 }
 

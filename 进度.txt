@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v17 —— 应用里删掉的笔记会真的删掉（删整批不再被"恢复"回来）
+最新发布：v1.6.3-v18 —— 磁盘上有笔记但库里没有时自动收养（修 iPad 重装后"库里空、同步却说一切正常"）
+        更早：v1.6.3-v17 —— 应用里删掉的笔记会真的删掉（删整批不再被"恢复"回来）
         更早：v1.6.3-v16（461c683）—— 多级文件夹；CI 5/5 成功，release 说明含 11 个产物 SHA-256
         更早：v1.6.3-v15（e64a421）—— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
         tag 命名从 `v1.6.3-webdav.N` 改为 `v1.6.3-vN`，编号 **继续递增**（v15 接在 webdav.14 后），
@@ -331,6 +332,26 @@ release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不�
 - FolderPickerDialog：按层级缩进显示，创建失败会提示"父文件夹不存在"。
 尚未做：StarredView（星标页）仍是扁平显示完整路径；"移动到文件夹"菜单同样显示完整路径。
 若要做文件管理器式的拖拽移动，需要给 TimelineListView 加 drag&drop + 目标路径解析。
+```
+
+### iPadOS 重装后"库里没有笔记，同步却说一切正常"（v1.6.3-v18）
+```
+现象（SideStore 安装的 iPad）：iPad 上笔记列表空，Koofr/WebDAV 上笔记都在，
+Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不下载。
+根因：同步和界面看的是两套数据。
+  - 同步（WebDavSyncEngine::scanLocalNotebooks）扫描的是**磁盘**：
+    notebooksDir() 下的 *.snb + NotebookLibrary 里记录的路径。
+  - 界面（TimelineModel）看的是 **NotebookLibrary（notebook_library.json）**。
+  iPadOS 重装/换签名后，bundle 目录还在、notebook_library.json 没了（或路径失效被
+  load() 的 stale 清理丢弃），于是磁盘上 5 本 = 服务器上 5 本 → 同步判定 UpToDate
+  （"一切正常"），而库里 0 条 → 界面空白。数据从来没丢，只是界面找不到。
+修复：scanLocalNotebooks() 现在会给"磁盘上有、库里没有"的 bundle 调 addToRecent()
+      收养回来，并写日志 "adopted N notebook(s) found on disk but missing from the library"。
+      下次同步（含启动同步）即可让界面重新显示，不需要重新下载。
+测试：testLibraryAdoptsOrphanedBundle —— 从库里移除但保留目录 → 同步后库里又有，
+      且 uploaded == 0（不重传、不重下）。
+若下次再遇到"界面空但同步正常"，先看 webdav_sync.log 里有没有 adopted 行；
+没有的话说明 bundle 真的不在磁盘上，那就属于另一类问题（会走 DownloadNew）。
 ```
 
 ### 整批删除 vs 防误删（v1.6.3-v17）
