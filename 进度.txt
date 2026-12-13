@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v16（461c683）—— 多级文件夹；CI 5/5 成功，release 说明含 11 个产物 SHA-256
+最新发布：v1.6.3-v17 —— 应用里删掉的笔记会真的删掉（删整批不再被"恢复"回来）
+        更早：v1.6.3-v16（461c683）—— 多级文件夹；CI 5/5 成功，release 说明含 11 个产物 SHA-256
         更早：v1.6.3-v15（e64a421）—— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
         tag 命名从 `v1.6.3-webdav.N` 改为 `v1.6.3-vN`，编号 **继续递增**（v15 接在 webdav.14 后），
         否则 Android versionCode 会回退、无法覆盖安装。
@@ -330,6 +331,30 @@ release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不�
 - FolderPickerDialog：按层级缩进显示，创建失败会提示"父文件夹不存在"。
 尚未做：StarredView（星标页）仍是扁平显示完整路径；"移动到文件夹"菜单同样显示完整路径。
 若要做文件管理器式的拖拽移动，需要给 TimelineListView 加 drag&drop + 目标路径解析。
+```
+
+### 整批删除 vs 防误删（v1.6.3-v17）
+```
+现象：一次性删掉 2 本以上笔记 → 同步时弹出
+     "2 notebooks are missing locally and were restored from the server…"，
+     笔记又被下载回来，而且再删一次还是被恢复（死循环）。
+根因：WebDavSyncEngine::buildAndRunPlan 里的"整批丢失保护"（WebDavSyncEngine.cpp:852 附近）
+     只看"本地少了 ≥2 本且 ≥ 基线一半"，无法区分"用户主动删的"和"容器被清空/重装"。
+     删 2 本笔记在数据上与"库被清空"完全一样，于是每次都走恢复分支。
+修复：
+1. NotebookLibrary 新增 deletedNotebookIds（id -> 时间戳），持久化到
+   notebook_library.json 的 deletedNotebooks。
+2. Launcher::deleteNotebooks() 在真正删除前调用 recordNotebookDeletion(docId)。
+3. 引擎在保护逻辑里先算 explicitDeletions：
+   - 有记录的 id 一律保留 DeleteRemote，永远不会被改成 DownloadNew；
+   - 只有"没记录"的删除才计入整批保护阈值；
+   - 如果某个 id 又出现在本地（恢复成功/删除失败），自动清掉记录。
+4. DeleteRemote 成功后清掉该 id 的记录，避免以后重新导入同一篇笔记时被误删。
+5. 删除确认框文案补一句："服务器副本会在下次同步时一起删除，其它设备也会消失"，
+   让"确定删除"这件事在 UI 上是显式的。
+测试：
+- testAppDeletionBeatsWipeProtection：应用内删 2 本 → 服务器上也删（deletedRemote==2），不会下载回来，记录被清空。
+- testWipeProtectionStillRestores：文件凭空消失（没有记录）→ 仍然从服务器恢复，服务器副本保留。
 ```
 
 ### PDF 管理现状（v1.6.3-v16）—— 回答"PDF 管理怎么用"

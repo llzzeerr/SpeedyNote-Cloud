@@ -1062,6 +1062,85 @@ inline bool testNestedFoldersTravel()
     return ok;
 }
 
+inline bool testAppDeletionBeatsWipeProtection()
+{
+    qDebug() << "=== Integration: deleting a whole batch in the app deletes it on the server ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString first = QStringLiteral("91919191-9191-9191-9191-919191919191");
+    const QString second = QStringLiteral("92929292-9292-9292-9292-929292929292");
+    const QString firstPath = makeBundle(QStringLiteral("First"), first);
+    const QString secondPath = makeBundle(QStringLiteral("Second"), second);
+    NotebookLibrary::instance()->addToRecent(firstPath);
+    NotebookLibrary::instance()->addToRecent(secondPath);
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("first sync succeeded"));
+    ok &= check(bundleWithId(first).isEmpty() == false,
+                QStringLiteral("first notebook uploaded"));
+
+    // Delete both in the app (the library records the ids) and remove the files,
+    // the same way Launcher::deleteNotebooks does.
+    for (const QString& bundle : {firstPath, secondPath}) {
+        const QString id =
+            readJson(bundle + QStringLiteral("/document.json"))
+                .value(QStringLiteral("notebook_id")).toString();
+        NotebookLibrary::instance()->recordNotebookDeletion(id);
+        NotebookLibrary::instance()->removeFromRecent(bundle);
+        QDir(bundle).removeRecursively();
+    }
+
+    const RunResult second2 = runSync(configFor(server));
+    ok &= check(second2.summary.success,
+                QStringLiteral("delete sync succeeded: ") + second2.summary.error);
+    ok &= check(second2.summary.deletedRemote == 2,
+                QStringLiteral("both notebooks removed from the server, got %1")
+                    .arg(second2.summary.deletedRemote));
+    ok &= check(bundleWithId(first).isEmpty() && bundleWithId(second).isEmpty(),
+                QStringLiteral("nothing was downloaded back"));
+    ok &= check(NotebookLibrary::instance()->deletedNotebookIds().isEmpty(),
+                QStringLiteral("deletion records cleared after the sync"));
+    return ok;
+}
+
+inline bool testWipeProtectionStillRestores()
+{
+    qDebug() << "=== Integration: a library that vanishes on disk is still restored ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString first = QStringLiteral("93939393-9393-9393-9393-939393939393");
+    const QString second = QStringLiteral("94949494-9494-9494-9494-949494949494");
+    const QString firstPath = makeBundle(QStringLiteral("WipeOne"), first);
+    const QString secondPath = makeBundle(QStringLiteral("WipeTwo"), second);
+    NotebookLibrary::instance()->addToRecent(firstPath);
+    NotebookLibrary::instance()->addToRecent(secondPath);
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("first sync succeeded"));
+
+    // Files disappear without the app recording a delete, so this is the case
+    // the protection exists for.
+    QDir(firstPath).removeRecursively();
+    QDir(secondPath).removeRecursively();
+    NotebookLibrary::instance()->removeFromRecent(firstPath);
+    NotebookLibrary::instance()->removeFromRecent(secondPath);
+
+    const RunResult restored = runSync(configFor(server));
+    ok &= check(restored.summary.success,
+                QStringLiteral("restore sync succeeded: ") + restored.summary.error);
+    ok &= check(restored.summary.deletedRemote == 0,
+                QStringLiteral("server copies were kept"));
+    ok &= check(!bundleWithId(first).isEmpty() && !bundleWithId(second).isEmpty(),
+                QStringLiteral("both notebooks were downloaded back"));
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1483,6 +1562,8 @@ inline bool runAllTests()
     success &= testFolderDeletionPropagates();
     success &= testFolderDeletedBeforeFirstLayoutSync();
     success &= testNestedFoldersTravel();
+    success &= testAppDeletionBeatsWipeProtection();
+    success &= testWipeProtectionStillRestores();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();

@@ -1378,7 +1378,9 @@ bool Launcher::deleteNotebooks(const QStringList& bundlePaths)
         reply = QMessageBox::warning(
             this,
             tr("Delete Notebook"),
-            tr("Permanently delete \"%1\"?\n\nThis action cannot be undone.").arg(displayNames.first()),
+            tr("Permanently delete \"%1\"?\n\nThe server copy is deleted on the next "
+               "sync as well, so this also removes it from your other devices.\n\n"
+               "This action cannot be undone.").arg(displayNames.first()),
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::No
         );
@@ -1396,7 +1398,9 @@ bool Launcher::deleteNotebooks(const QStringList& bundlePaths)
         reply = QMessageBox::warning(
             this,
             tr("Delete Notebooks"),
-            tr("Permanently delete %1 notebooks?\n\n%2\nThis action cannot be undone.")
+            tr("Permanently delete %1 notebooks?\n\n%2\nThe server copies are deleted on "
+               "the next sync as well, so this also removes them from your other devices.\n\n"
+               "This action cannot be undone.")
                 .arg(bundlePaths.size())
                 .arg(nameList),
             QMessageBox::Yes | QMessageBox::No,
@@ -1432,6 +1436,9 @@ bool Launcher::deleteNotebooks(const QStringList& bundlePaths)
         if (!docId.isEmpty() && mainWindow) {
             mainWindow->closeDocumentById(docId, true);  // discardChanges=true
         }
+        // Tell sync this was a deliberate delete. Without it, deleting a whole
+        // batch looks like data loss and the notebooks get downloaded back.
+        lib->recordNotebookDeletion(docId);
         
         // Before removeFromRecent(), which is what maps this bundle to the document
         // id the cached thumbnail is filed under. Afterwards the file is orphaned:

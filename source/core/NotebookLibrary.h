@@ -179,6 +179,13 @@ public:
     /// tombstone instead of deleting the name again.
     QMap<QString, qint64> revivedFolders() const { return m_revivedFolders; }
     void clearRevivedFolders(const QStringList& names);
+
+    /// Notebook ids the user deleted in the app. Sync must honour these even when
+    /// a whole batch disappeared at once, which is otherwise treated as data loss
+    /// and restored from the server.
+    QMap<QString, qint64> deletedNotebookIds() const { return m_deletedNotebookIds; }
+    void recordNotebookDeletion(const QString& documentId);
+    void clearDeletedNotebookIds(const QStringList& documentIds);
     
     /**
      * @brief Record that a folder was used (e.g., notebooks moved to it).
@@ -363,6 +370,7 @@ private:
     QStringList m_recentFolders;      ///< Recently used folders (L-008), max 5
     QMap<QString, qint64> m_deletedFolders;  ///< name -> deletion time (not yet on the server)
     QMap<QString, qint64> m_revivedFolders;  ///< name -> re-creation time (tombstone to drop)
+    QMap<QString, qint64> m_deletedNotebookIds;  ///< id -> deletion time (explicit user delete)
     QTimer m_saveTimer;               ///< Timer for debounced auto-save
     
     static constexpr int SAVE_DEBOUNCE_MS = 1000;  ///< Debounce delay for auto-save

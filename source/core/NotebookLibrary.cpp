@@ -592,6 +592,28 @@ void NotebookLibrary::clearRevivedFolders(const QStringList& names)
     }
 }
 
+void NotebookLibrary::recordNotebookDeletion(const QString& documentId)
+{
+    if (documentId.isEmpty()) {
+        return;
+    }
+    m_deletedNotebookIds.insert(documentId, QDateTime::currentMSecsSinceEpoch());
+    markDirty();
+}
+
+void NotebookLibrary::clearDeletedNotebookIds(const QStringList& documentIds)
+{
+    bool changed = false;
+    for (const QString& id : documentIds) {
+        if (m_deletedNotebookIds.remove(id) > 0) {
+            changed = true;
+        }
+    }
+    if (changed) {
+        markDirty();
+    }
+}
+
 void NotebookLibrary::reorderStarredFolder(const QString& name, int newIndex)
 {
     qsizetype currentIndex = m_starredFolderOrder.indexOf(name);
@@ -847,6 +869,14 @@ void NotebookLibrary::save()
         root["deletedFolders"] = deleted;
     }
 
+    if (!m_deletedNotebookIds.isEmpty()) {
+        QJsonObject deletedNotes;
+        for (auto it = m_deletedNotebookIds.constBegin(); it != m_deletedNotebookIds.constEnd(); ++it) {
+            deletedNotes[it.key()] = static_cast<double>(it.value());
+        }
+        root["deletedNotebooks"] = deletedNotes;
+    }
+
     if (!m_revivedFolders.isEmpty()) {
         QJsonObject revived;
         for (auto it = m_revivedFolders.constBegin(); it != m_revivedFolders.constEnd(); ++it) {
@@ -873,6 +903,7 @@ void NotebookLibrary::load()
     m_recentFolders.clear();
     m_deletedFolders.clear();
     m_revivedFolders.clear();
+    m_deletedNotebookIds.clear();
     
     QFile file(m_libraryFilePath);
     if (!file.exists()) {
@@ -923,6 +954,11 @@ void NotebookLibrary::load()
     for (auto it = deletedObj.constBegin(); it != deletedObj.constEnd(); ++it) {
         m_deletedFolders.insert(it.key(),
                                 static_cast<qint64>(it.value().toDouble()));
+    }
+    const QJsonObject deletedNotesObj = root["deletedNotebooks"].toObject();
+    for (auto it = deletedNotesObj.constBegin(); it != deletedNotesObj.constEnd(); ++it) {
+        m_deletedNotebookIds.insert(it.key(),
+                                    static_cast<qint64>(it.value().toDouble()));
     }
     const QJsonObject revivedObj = root["revivedFolders"].toObject();
     for (auto it = revivedObj.constBegin(); it != revivedObj.constEnd(); ++it) {

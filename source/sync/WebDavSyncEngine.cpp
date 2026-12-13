@@ -843,25 +843,53 @@ void WebDavSyncEngine::buildAndRunPlan()
     // a different signing identity) looks exactly like "the user deleted every
     // notebook". Deleting the server copies then destroys the only remaining
     // data, and the run would still report success.
-    int deleteRemotePlans = 0;
-    for (const NotebookPlan& plan : m_plan) {
-        if (plan.action == NotebookAction::DeleteRemote) {
-            ++deleteRemotePlans;
+    // Deletions the user made in the app are intentional and must never be
+    // turned into downloads, however many of them happen at once.
+    QStringList explicitDeletions;
+    {
+        const QMap<QString, qint64> recorded =
+            NotebookLibrary::instance()->deletedNotebookIds();
+        // An id that is present locally again (restored, or the delete failed)
+        // no longer needs to be remembered as deleted.
+        QStringList alive;
+        for (auto it = recorded.constBegin(); it != recorded.constEnd(); ++it) {
+            if (m_local.contains(it.key()) || m_localPaths.contains(it.key())) {
+                alive.append(it.key());
+            } else {
+                explicitDeletions.append(it.key());
+            }
+        }
+        if (!alive.isEmpty()) {
+            NotebookLibrary::instance()->clearDeletedNotebookIds(alive);
         }
     }
-    if (deleteRemotePlans >= 2 && deleteRemotePlans * 2 >= m_state.notebooks.size()) {
+
+    int deleteRemotePlans = 0;
+    int unintentionalDeletes = 0;
+    for (const NotebookPlan& plan : m_plan) {
+        if (plan.action != NotebookAction::DeleteRemote) {
+            continue;
+        }
+        ++deleteRemotePlans;
+        if (!explicitDeletions.contains(plan.documentId)) {
+            ++unintentionalDeletes;
+        }
+    }
+    if (unintentionalDeletes >= 2 && deleteRemotePlans * 2 >= m_state.notebooks.size()) {
         for (NotebookPlan& plan : m_plan) {
-            if (plan.action == NotebookAction::DeleteRemote) {
+            if (plan.action == NotebookAction::DeleteRemote
+                && !explicitDeletions.contains(plan.documentId)) {
                 plan.action = NotebookAction::DownloadNew;
                 plan.localPath.clear();
             }
         }
         addWarning(tr("%1 notebooks are missing locally and were restored from the "
-                      "server instead of being deleted there. If you really deleted "
-                      "them, delete them on the server once the restore is done.")
-                       .arg(deleteRemotePlans));
+                      "server instead of being deleted there. If you deleted them in "
+                      "the app they are deleted on the server on the next sync; if they "
+                      "really vanished by accident, keep the restore.")
+                       .arg(unintentionalDeletes));
         appendLog(QStringLiteral("bulk local loss: %1 deletion(s) turned into downloads")
-                      .arg(deleteRemotePlans));
+                      .arg(unintentionalDeletes));
     }
 
     m_planTotal = m_plan.size();
@@ -1452,6 +1480,10 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
                      if (ok) {
                          m_state.notebooks.remove(plan.documentId);
                          saveState();
+                         // The deletion is done; forget the intent so a later
+                         // restore of the same id is not deleted again.
+                         NotebookLibrary::instance()->clearDeletedNotebookIds(
+                             {plan.documentId});
                      }
                      finishAndContinue(ok);
                  });
