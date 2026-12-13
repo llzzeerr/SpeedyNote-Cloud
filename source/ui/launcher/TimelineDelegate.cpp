@@ -73,9 +73,16 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
                       Qt::AlignLeft | Qt::AlignVCenter, chevron);
     textRect.setLeft(textRect.left() + chevronWidth);
 
-    const QString elidedTitle =
-        painter->fontMetrics().elidedText(title, Qt::ElideRight, textRect.width());
+    const QString elidedTitle = painter->fontMetrics().elidedText(
+        title, Qt::ElideRight, textRect.width() - (m_folderMode ? 28 : 0));
     painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elidedTitle);
+
+    if (m_folderMode) {
+        // A visible control: relying on long-press alone made the folder menu
+        // look like it did not exist.
+        QRect optionsRect(rect.right() - 36, rect.top(), 28, rect.height());
+        painter->drawText(optionsRect, Qt::AlignCenter, QStringLiteral("\u22EF"));
+    }
     
     // Draw underline
     int textWidth = painter->fontMetrics().horizontalAdvance(title);

@@ -34,6 +34,8 @@ public:
      * @param dark True for dark theme colors.
      */
     void setDarkMode(bool dark);
+    /// Folder mode headers get a "..." affordance for rename/delete.
+    void setFolderMode(bool folderMode) { m_folderMode = folderMode; }
     
     /**
      * @brief Check if dark mode is enabled.
@@ -48,6 +50,7 @@ private:
                             const QString& title, bool collapsed) const;
     
     bool m_darkMode = false;
+    bool m_folderMode = false;
     
     // Layout constants
     static constexpr int HEADER_HEIGHT = 32;

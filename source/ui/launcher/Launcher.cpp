@@ -546,6 +546,9 @@ void Launcher::setupTimeline()
         const bool byFolder =
             settings.value(QStringLiteral("launcher/group_by_folder"), false).toBool();
         m_groupByFolderBtn->setChecked(byFolder);
+        if (m_timelineDelegate) {
+            m_timelineDelegate->setFolderMode(byFolder);
+        }
         m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
                                               : TimelineModel::Grouping::Date);
     }
@@ -553,6 +556,9 @@ void Launcher::setupTimeline()
     connect(m_groupByFolderBtn, &QToolButton::toggled, this, [this](bool byFolder) {
         QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
         settings.setValue(QStringLiteral("launcher/group_by_folder"), byFolder);
+        if (m_timelineDelegate) {
+            m_timelineDelegate->setFolderMode(byFolder);
+        }
         if (m_timelineModel) {
             m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
                                                   : TimelineModel::Grouping::Date);
@@ -622,6 +628,13 @@ void Launcher::setupTimeline()
             [this](const QModelIndex& index, const QPoint& pos) {
         const QString section = index.data(TimelineModel::SectionNameRole).toString();
         if (section.isEmpty()) {
+            return;
+        }
+        const bool folderModeNow = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
+        if (folderModeNow && section != tr("Unfiled")
+            && pos.x() >= m_timelineList->viewport()->width() - 60) {
+            showFolderContextMenu(section,
+                                  m_timelineList->viewport()->mapToGlobal(pos));
             return;
         }
         if (pos.x() <= 30) {
