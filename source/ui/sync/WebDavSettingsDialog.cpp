@@ -9,7 +9,6 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGuiApplication>
-#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputMethod>
 #include <QLabel>
