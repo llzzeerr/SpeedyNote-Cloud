@@ -1021,7 +1021,63 @@ void WebDavSyncEngine::runNextPlan()
         return;
     }
 
-    downloadMissingPdfs([this]() { pruneTrash([this]() { complete(); }); });
+    repairDamagedPdfs([this]() {
+        downloadMissingPdfs([this]() { pruneTrash([this]() { complete(); }); });
+    });
+}
+
+void WebDavSyncEngine::repairDamagedPdfs(std::function<void()> done)
+{
+    // Runs every sync, not only when a notebook is uploaded: a copy that was
+    // truncated (0 bytes on the server) otherwise stays "present" forever and
+    // every other device downloads the broken file.
+    QVector<PdfTransfer> transfers;
+    QStringList bundles;
+    for (auto it = m_local.constBegin(); it != m_local.constEnd(); ++it) {
+        bundles.append(it.value().bundlePath);
+    }
+    for (const QString& bundlePath : bundles) {
+        if (!QDir(bundlePath).exists()) {
+            continue;
+        }
+        const NotebookSyncManifest manifest = NotebookSyncManifest::load(bundlePath);
+        for (auto it = manifest.pdfs.constBegin(); it != manifest.pdfs.constEnd(); ++it) {
+            const PdfMappingEntry& entry = it.value();
+            if (entry.remoteName.isEmpty() || !isSafeFileName(entry.remoteName)) {
+                continue;
+            }
+            const QString localPath = localPdfForEntry(entry);
+            if (localPath.isEmpty()) {
+                continue; // nothing good locally to repair with
+            }
+            const auto remote = m_remotePdfs.constFind(entry.remoteName);
+            const qint64 localSize = QFileInfo(localPath).size();
+            const bool missing = remote == m_remotePdfs.constEnd();
+            const bool wrongSize = !missing && localSize > 0
+                && remote.value().size != localSize;
+            if ((missing || wrongSize) && !m_uploadedPdfNames.contains(entry.remoteName)) {
+                m_uploadedPdfNames.insert(entry.remoteName);
+                PdfTransfer transfer;
+                transfer.remoteName = entry.remoteName;
+                transfer.localPath = localPath;
+                transfers.append(transfer);
+                appendLog(QStringLiteral("pdf repair queued %1 (server %2 bytes, local %3)")
+                              .arg(entry.remoteName)
+                              .arg(missing ? -1 : remote.value().size)
+                              .arg(localSize));
+            }
+        }
+    }
+
+    if (transfers.isEmpty()) {
+        done();
+        return;
+    }
+
+    // Uploads happen outside the progress bar's plan steps, so announce them.
+    addWarning(tr("Repairing %1 PDF(s) whose server copy was missing or truncated.")
+                   .arg(transfers.size()));
+    runStepsConcurrent(pdfUploadSteps(transfers), [done](bool) { done(); });
 }
 
 void WebDavSyncEngine::downloadMissingPdfs(std::function<void()> done)
@@ -1229,8 +1285,26 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::pdfDownloadSteps(
             m_client->downloadFile(remotePath, transfer.localPath,
                                    byteProgress(QStringLiteral("pdf"),
                                                 tr("Downloading PDF %1").arg(transfer.remoteName)),
-                                   [this, next, remotePath](bool ok, const QString& error, int) {
+                                   [this, next, remotePath, transfer](bool ok,
+                                                                      const QString& error,
+                                                                      int) {
                 if (ok) {
+                    const qint64 expectedSize =
+                        m_remotePdfs.value(transfer.remoteName).size;
+                    const qint64 actualSize = QFileInfo(transfer.localPath).size();
+                    if (expectedSize > 0 && actualSize != expectedSize) {
+                        QFile::remove(transfer.localPath);
+                        addWarning(tr("PDF download was incomplete (%1 bytes instead of "
+                                      "%2); it will be retried.")
+                                       .arg(actualSize)
+                                       .arg(expectedSize));
+                        appendLog(QStringLiteral("pdf download size mismatch %1: %2 vs %3")
+                                      .arg(remotePath)
+                                      .arg(actualSize)
+                                      .arg(expectedSize));
+                        next(false);
+                        return;
+                    }
                     ++m_summary.pdfsDownloaded;
                     appendLog(QStringLiteral("pdf downloaded ") + remotePath);
                 } else {
@@ -2155,7 +2229,25 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
         pdfState.sourceMtimeMs = info.lastModified().toMSecsSinceEpoch();
         m_state.pdfs.insert(sha, pdfState);
 
-        if (!m_remotePdfs.contains(entry.remoteName)
+        // Presence is not enough: a half-written or 0-byte copy on the server
+        // used to look "already uploaded", so every device kept downloading
+        // the broken file while sync reported everything as up to date.
+        const auto remotePdf = m_remotePdfs.constFind(entry.remoteName);
+        const bool missingRemote = remotePdf == m_remotePdfs.constEnd();
+        const bool damagedRemote =
+            !missingRemote && info.size() > 0 && remotePdf.value().size != info.size();
+        if (damagedRemote) {
+            addWarning(tr("The server copy of %1 has the wrong size (%2 bytes instead of "
+                          "%3); uploading it again.")
+                           .arg(entry.remoteName)
+                           .arg(remotePdf.value().size)
+                           .arg(info.size()));
+            appendLog(QStringLiteral("pdf size mismatch on the server: %1 (%2 vs %3)")
+                          .arg(entry.remoteName)
+                          .arg(remotePdf.value().size)
+                          .arg(info.size()));
+        }
+        if ((missingRemote || damagedRemote)
             && !m_uploadedPdfNames.contains(entry.remoteName)) {
             m_uploadedPdfNames.insert(entry.remoteName);
             PdfTransfer transfer;
@@ -2234,8 +2326,20 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfDownloads(
             // uploaded from. patchPdfPaths() points the notebook at it.
             continue;
         }
-        if (!m_remotePdfs.contains(entry.remoteName)) {
+        const auto remotePdf = m_remotePdfs.constFind(entry.remoteName);
+        if (remotePdf == m_remotePdfs.constEnd()) {
             addWarning(tr("PDF not found on the server: %1").arg(entry.remoteName));
+            continue;
+        }
+        if (remotePdf.value().size <= 0) {
+            // Copying a 0-byte file around turns one broken upload into a
+            // broken library on every device, and the notebook then cannot be
+            // opened at all.
+            addWarning(tr("The server copy of %1 is empty (0 bytes) and was not "
+                          "downloaded. Sync from a device that still has the PDF to "
+                          "restore it.")
+                           .arg(entry.remoteName));
+            appendLog(QStringLiteral("skipped empty remote pdf: ") + entry.remoteName);
             continue;
         }
         PdfTransfer transfer;

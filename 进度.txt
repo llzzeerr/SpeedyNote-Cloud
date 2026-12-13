@@ -1,9 +1,10 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-13 22:50（当天收工：v29 已发布并验证 5/5 success；剩余问题见文末）
+最近更新：2026-12-14 01:05（补修云端 PDF 0 字节问题，发布 v30）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：4a6cf02 "launcher: stop the folder tree from duplicating a dragged row"
-最新发布：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
+最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
+        更早：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
         更早：v1.6.3-v27 —— 修 Android/iPadOS 构建（v25/v26 移动端包缺失）
         更早：v1.6.3-v26 —— WebDAV 设置改存数据目录（更新不再丢账号密码）+ Mac 新建笔记不再问路径 + 按钮/拖拽提示
@@ -665,6 +666,31 @@ v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=co
    - 左树 rebuildFolderTree() 每次全量遍历 + 每节点统计笔记数（O(folders×notebooks)），
      笔记多时可改为一次遍历建 hash
 移动端定位提醒：Android 主要用来看（不必优先做编辑相关优化），iPad 主要用来写。
+```
+
+### v1.6.3-v30 云端 PDF 0 字节（严重数据完整性问题）
+```
+现象：云端 pdfs/ 下的 PDF 变成 0 字节；再同步显示"一切正常"；其他设备下载到的也是 0 字节。
+根因：上传/下载两侧都只看"文件在不在"，不看"大小对不对"：
+  1. preparePdfUploads 只判断 m_remotePdfs.contains(remoteName)，服务器上是 0 字节也算"已存在"，
+     永远不会重传。
+  2. preparePdfDownloads 同样只判断"服务器上有没有这个名字"，于是把 0 字节文件下下来；
+     下下来的 0 字节文件又被 localPdfForEntry() 的 size()>0 判定为"缺失"，下次再下一次。
+修复（三条）：
+  A. 新增 repairDamagedPdfs()，每次同步都跑（不只是上传时）：
+     对每本本地笔记的 manifest 条目，若本地有可用副本（size>0）而服务器副本缺失或大小不一致，
+     就重新上传该 PDF；并给一条汇总警告"Repairing N PDF(s)…"。
+     流水线：… → repairDamagedPdfs → downloadMissingPdfs → pruneTrash → complete
+  B. preparePdfDownloads 遇到服务器副本 size<=0 直接跳过并警告
+     "The server copy of X is empty (0 bytes)…Sync from a device that still has the PDF"，
+     绝不把 0 字节扩散到其它设备。
+  C. pdfDownloadSteps 下载完成后校验大小，和服务器 listing 的 size 不一致就删掉文件并报失败，
+     下一轮重试（避免"半截文件被当成完整"）。
+  D. preparePdfUploads 同时校验大小：服务器大小 ≠ 本地大小 → 记日志 + 警告 + 重新上传。
+测试：testEmptyRemotePdfIsRepaired —— 上传带 PDF 的笔记 → 把服务器副本置空 →
+      再同步 → 服务器副本恢复非空且 pdfsUploaded>=1。
+人工处置建议：如果所有设备上的副本都已经是 0 字节，只能在"还能正常打开这本 PDF 的设备"上同步一次，
+      由修复逻辑把好副本推回服务器；否则需要从原始 PDF 重新导入。
 ```
 
 ### 尚未完成 / 观察点

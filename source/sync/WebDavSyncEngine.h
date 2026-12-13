@@ -90,6 +90,7 @@ private:
     void buildAndRunPlan();
     void runNextPlan();
     void executePlan(const NotebookPlan& plan);
+    void repairDamagedPdfs(std::function<void()> done);
     void downloadMissingPdfs(std::function<void()> done);
     /// Merge the folder layout with the one on the server (folders.json).
     void syncFolderStructure(std::function<void()> done);

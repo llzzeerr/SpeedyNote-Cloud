@@ -1255,6 +1255,46 @@ inline bool testPdfLibraryFindsOrphans()
     return ok;
 }
 
+inline bool testEmptyRemotePdfIsRepaired()
+{
+    qDebug() << "=== Integration: a 0-byte PDF on the server is fixed, not copied ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    QTemporaryDir sourceDir;
+    const QString pdfPath = sourceDir.filePath(QStringLiteral("big.pdf"));
+    writeFile(pdfPath, QByteArray("%PDF-1.4\npdf body that must survive\n%%EOF\n"));
+
+    const QString documentId = QStringLiteral("97979797-9797-9797-9797-979797979797");
+    const QString bundlePath = makeBundle(QStringLiteral("WithBrokenPdf"), documentId, pdfPath);
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("upload succeeded"));
+
+    const QStringList pdfs = server.filesUnder(QStringLiteral("pdfs"));
+    ok &= check(pdfs.size() == 1, QStringLiteral("one PDF uploaded"));
+    if (pdfs.isEmpty()) {
+        return false;
+    }
+    const QString remotePath = pdfs.first();
+
+    // Simulate the corrupted copy seen in the wild: empty file on the server.
+    server.putFixture(remotePath, QByteArray());
+    ok &= check(server.data(remotePath).isEmpty(), QStringLiteral("server copy is empty"));
+
+    const RunResult repaired = runSync(configFor(server));
+    ok &= check(repaired.summary.success,
+                QStringLiteral("repair sync succeeded: ") + repaired.summary.error);
+    ok &= check(server.data(remotePath).size() > 0,
+                QStringLiteral("empty server copy was uploaded again"));
+    ok &= check(repaired.summary.pdfsUploaded >= 1,
+                QStringLiteral("the repair counted as an upload"));
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1680,6 +1720,7 @@ inline bool runAllTests()
     success &= testWipeProtectionStillRestores();
     success &= testLibraryAdoptsOrphanedBundle();
     success &= testPdfLibraryFindsOrphans();
+    success &= testEmptyRemotePdfIsRepaired();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();
