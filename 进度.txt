@@ -723,3 +723,66 @@ v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=co
 - Android 偶发“点了没反应”：已加重提，若复现请抓 logcat（`adb logcat -s Qt:D`）。
 - Intel Mac 全屏黑屏：加了 150ms 重绘，若仍出现需记录显卡/系统版本与复现步骤。
 - 如果将来支持嵌套文件夹，`folders.json` 需升级版本号并保留向后兼容读取。
+
+### TODO 总表（2026-12-14 收工时整理，下次开工从 P0 开始）
+```
+说明：这是唯一的待办入口，上面各节只是历史记录。做完一条就把 [ ] 改成 [x] 并写上版本号。
+
+P0  云端 PDF 0 字节的收尾观察（v30 已修，未真机复测）
+    [ ] 用两台设备：A 上传带大 PDF 的笔记 → B 同步 → 确认 B 拿到的 PDF 大小与 A 一致
+    [ ] 若历史上已被写成 0 字节：在"还能打开该 PDF"的设备上同步一次，让 repairDamagedPdfs 推回好副本
+    [ ] 观察 webdav_sync.log 里是否出现 "Repairing N PDF(s)" 与 "pdf download size mismatch"
+
+P0  下载速度实测（用户明确要求：**先不改下载逻辑**，等数据）
+    [ ] 收集数据：Mac 上传 → 手机同步一次 → 取 webdav_sync.log 的
+        "pdf download start / pdf downloaded" 行，算出 MB/s 与 Mbit/s
+        日志路径：macOS ~/Library/Application Support/SpeedyNote/App/webdav_sync.log
+                  Android 应用私有目录（同步失败提示框最后一行会打印完整路径）
+    [ ] 同网络对照实验：curl -u 'user:pass' -o /dev/null -w '%{speed_download}\n' \
+        'https://服务器/dav/pdfs/<remoteName>.pdf'
+    [ ] 判定：
+        curl ≈ 应用  → 瓶颈在网络/WebDAV 提供商（家宽上行、单连接限速、跨境 RTT），不动客户端
+        curl » 应用  → 才做下面两项优化
+    [ ] 优化 A：Range 分段并发下载（单流被限速时最有效）
+        前提：服务器支持 Range（206）与 ETag；按 kMaxParallelTransfers 思路切成 N 段，
+        用 If-Range 校验，最后拼接 + 校验总大小
+    [ ] 优化 B：断点续传（Range: bytes=N-）+ 下载停滞超时
+        现状：失败整文件重下（QSaveFile 从 0 开始），且 GET 只靠 60s setTransferTimeout
+        与 180s 整体看门狗兜底；大文件在弱网下容易永远下不完
+    已知事实（供判断，不必再查）：
+        单个 PDF = 一条 HTTP GET = 单条 TCP 流，无分段、无续传、无压缩收益；
+        多文件时才用并发（kMaxParallelTransfers=4）；PDF 内容寻址，同设备只下一次。
+
+P1  [ ] 下载停滞保险（45s 无字节 → abort 并提示"下载停滞，将在下次同步重试"）
+        位置：WebDavClient::send() 的 Method::Get 分支，QTimer(reply)，readyRead/downloadProgress 重置
+P1  [ ] 删除 Text only 按钮，统一进 List 模式；迁移 QSettings launcher/text_only → launcher/list_mode
+P1  [ ] iPad / Android 窄屏控件文字被遮挡
+        做法：工具栏按钮（Folders/Date/List/PDF library/+ Folder）图标优先或自适应宽度，
+              文字一律 elidedText + tooltip；左树节点同样处理
+        文件：Launcher.cpp（timelineTools 构建）、TimelineDelegate.cpp、NavigationBar.cpp
+P1  [ ] 最右侧内容区继续现代化：列头可点排序 + 行内 ⋯ 菜单 + 可选小缩略图
+        （List 模式已可用，但还缺文件管理器该有的这三样）
+
+P2  改名 + 版本体系（用户已批准，分三步，别一次做完）
+    A [ ] 发布命名：tag/release/产物名 → speedynote-vN-YYYY-MM-DD（内部版本不动，低风险）
+    B [ ] 显示名：窗口标题/About/安装包显示名去掉"极疾记"与 1.6.3 后缀（低风险）
+    C [ ] 版本体系：CMake 版本日期化 + APK versionCode / deb / bundle 同步 + 升级比较规则
+          （风险中高，单独一轮；注意 CI 从 tag 尾部解析数字做 versionCode）
+P2  [ ] 性能：libraryChanged → 全量 reload 改差量更新；
+        左树 rebuildFolderTree() 的 O(folders×notebooks) 计数改成一次遍历建 hash
+
+待真机复测 / 观察（不排优先级，复现了再说）
+    [ ] iPad 竖屏进度显示（已搬到内容区，用户要求暂缓）
+    [ ] Android "点了没反应"：如复现抓 adb logcat -s Qt:D
+    [ ] Intel Mac 全屏黑屏：已加 150ms 重绘；仍出现则记录显卡/系统版本
+    [ ] 一键下载页：用户的 Android 真机点按钮是否已经直接下 APK（manifest 方案已上线，待确认）
+```
+
+### 今天（2026-12-14）的结论：大 PDF 慢是谁的问题
+```
+一句话：单个大 PDF = 单条 TCP 流，吞吐上限在别人手里；客户端只能并行"多个小文件"。
+排序（权重从高到低）：WebDAV 服务端出口/家宽上行 → 提供商单连接限速 → 跨境 RTT 与丢包 →
+                       设备下行 → 应用实现。
+家宽自建服务器特别注意：数据要**从你家上传**才能给你下，家里上行 30~50 Mbit 就是天花板（4~6 MB/s）。
+结论复用：换线路/换提供商的收益远大于改客户端；除非 curl 明显快于应用，否则不引入 Range 分段。
+```
