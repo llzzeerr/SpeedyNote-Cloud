@@ -79,6 +79,10 @@ public:
     /// Row the mouse is over, so delegates can highlight without relying on
     /// QStyle::State_MouseOver (Qt does not set it for our custom rows).
     void setHoveredRow(int row);
+
+    /// Show every folder level at once (indented) instead of one level at a time.
+    void setTreeMode(bool on);
+    bool treeMode() const { return m_treeMode; }
     QString folderFilter() const { return m_folderFilter; }
 
     /// Collapse or expand a section; collapsed sections keep only their header.
@@ -160,6 +164,7 @@ private:
     void buildDisplayList();
     /// Build sections from library folders, with Unfiled last.
     void buildFolderList();
+    void buildFolderTree();
     /// List the notebooks of m_folderFilter without section headers.
     void buildFilteredList();
     
@@ -172,6 +177,7 @@ private:
     struct DisplayItem {
         bool isHeader = false;
         int itemCount = 0;      ///< notebooks directly in a folder section
+        int depth = 0;          ///< nesting level, for the tree layout
         QString sectionName;
         NotebookInfo notebook;  // Only valid if !isHeader
     };
@@ -180,6 +186,7 @@ private:
     Grouping m_grouping = Grouping::Date;
     QSet<QString> m_collapsedSections;
     int m_hoveredRow = -1;
+    bool m_treeMode = false;
     QString m_folderFilter;
     
     // Date tracking for automatic refresh

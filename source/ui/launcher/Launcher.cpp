@@ -527,6 +527,13 @@ void Launcher::setupTimeline()
     grouping->addButton(m_groupByDateBtn);
     timelineTools->addSpacing(12);
 
+    // Optional: every level at once, indented, instead of entering one at a time.
+    m_treeModeBtn = new QToolButton(m_timelineView);
+    m_treeModeBtn->setCheckable(true);
+    m_treeModeBtn->setText(tr("Tree"));
+    m_treeModeBtn->setToolTip(tr("Show every folder level at once"));
+    timelineTools->addWidget(m_treeModeBtn);
+
     m_newFolderBtn = new QToolButton(m_timelineView);
     m_newFolderBtn->setText(tr("+ Folder"));
     m_newFolderBtn->setToolTip(tr("Create a folder to organise your notebooks"));
@@ -589,7 +596,25 @@ void Launcher::setupTimeline()
         }
         m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
                                               : TimelineModel::Grouping::Date);
+        const bool tree =
+            settings.value(QStringLiteral("launcher/tree_folders"), false).toBool();
+        m_treeModeBtn->setChecked(tree);
+        m_timelineModel->setTreeMode(tree);
     }
+
+    connect(m_treeModeBtn, &QToolButton::toggled, this, [this](bool tree) {
+        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        settings.setValue(QStringLiteral("launcher/tree_folders"), tree);
+        if (tree && m_groupByFolderBtn && !m_groupByFolderBtn->isChecked()) {
+            m_groupByFolderBtn->setChecked(true);
+        }
+        if (m_timelineModel) {
+            m_timelineModel->setTreeMode(tree);
+        }
+        if (tree) {
+            setFolderFilter(QString());
+        }
+    });
 
     connect(m_groupByDateBtn, &QToolButton::toggled, this, [this](bool byDate) {
         if (byDate) {
@@ -713,7 +738,8 @@ void Launcher::setupTimeline()
             return;
         }
         const bool folderMode = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
-        if (folderMode && section != tr("Unfiled")) {
+        const bool treeMode = m_treeModeBtn && m_treeModeBtn->isChecked();
+        if (folderMode && !treeMode && section != tr("Unfiled")) {
             setFolderFilter(section);
         } else {
             m_timelineModel->setSectionCollapsed(

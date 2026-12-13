@@ -61,6 +61,9 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const
                 const qsizetype slash = item.sectionName.lastIndexOf(QLatin1Char('/'));
                 const QString leaf =
                     slash >= 0 ? item.sectionName.mid(slash + 1) : item.sectionName;
+                if (item.depth > 0) {
+                    return QString(item.depth * 3, QLatin1Char(' ')) + leaf;
+                }
                 return leaf;
             } else {
                 return item.notebook.displayName();
@@ -286,7 +289,11 @@ void TimelineModel::buildDisplayList()
     // Folder grouping works at every level, so it goes first: inside a folder
     // the list shows that folder's notes plus its sub-folders.
     if (m_grouping == Grouping::Folder) {
-        buildFolderList();
+        if (m_treeMode && m_folderFilter.isEmpty()) {
+            buildFolderTree();
+        } else {
+            buildFolderList();
+        }
         return;
     }
 
@@ -413,6 +420,64 @@ void TimelineModel::buildFolderList()
     }
     if (base.isEmpty() && !unfiled.isEmpty()) {
         appendSection(tr("Unfiled"), unfiled);
+    }
+}
+
+void TimelineModel::setTreeMode(bool on)
+{
+    if (m_treeMode == on) {
+        return;
+    }
+    m_treeMode = on;
+    reload();
+}
+
+void TimelineModel::buildFolderTree()
+{
+    NotebookLibrary* library = NotebookLibrary::instance();
+    const QStringList folders = library->starredFolders();
+    QHash<QString, QList<NotebookInfo>> members;
+    for (const NotebookInfo& notebook : library->recentNotebooks()) {
+        if (folders.contains(notebook.starredFolder)) {
+            members[notebook.starredFolder].append(notebook);
+        }
+    }
+
+    // Path order is depth first ("A" < "A/B" < "AB"), which is exactly how the
+    // tree should read, so no explicit recursion is needed.
+    QStringList sorted = folders;
+    std::sort(sorted.begin(), sorted.end());
+
+    for (const QString& path : sorted) {
+        bool insideCollapsed = false;
+        for (qsizetype i = path.indexOf(QLatin1Char('/')); i > 0;
+             i = path.indexOf(QLatin1Char('/'), i + 1)) {
+            if (m_collapsedSections.contains(path.left(i))) {
+                insideCollapsed = true;
+                break;
+            }
+        }
+        if (insideCollapsed) {
+            continue;
+        }
+
+        DisplayItem header;
+        header.isHeader = true;
+        header.sectionName = path;
+        header.depth = static_cast<int>(path.count(QLatin1Char('/')));
+        const QList<NotebookInfo> items = members.value(path);
+        header.itemCount = static_cast<int>(items.size());
+        m_items.append(header);
+        if (m_collapsedSections.contains(path)) {
+            continue;
+        }
+        for (const NotebookInfo& notebook : items) {
+            DisplayItem item;
+            item.isHeader = false;
+            item.sectionName = path;
+            item.notebook = notebook;
+            m_items.append(item);
+        }
     }
 }
 

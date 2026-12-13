@@ -7830,6 +7830,7 @@ void MainWindow::updateWindowTitle()
 
     if (m_navigationBar) {
         m_navigationBar->setFilename(displayName.isEmpty() ? tr("Untitled") : displayName);
+        m_navigationBar->setModified(modified);
     }
 }
 

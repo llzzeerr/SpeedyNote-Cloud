@@ -117,6 +117,15 @@ void NavigationBar::setFilename(const QString &filename)
     updateFilenameDisplay();
 }
 
+void NavigationBar::setModified(bool modified)
+{
+    if (m_modified == modified) {
+        return;
+    }
+    m_modified = modified;
+    updateFilenameDisplay();
+}
+
 int NavigationBar::filenameSpace() const
 {
     // The name shares the bar with eight icon buttons and two stretch items.
@@ -146,20 +155,24 @@ void NavigationBar::updateFilenameDisplay()
     const int space = filenameSpace();
     QFontMetrics fm(m_filenameButton->font());
     m_filenameButton->setMaximumWidth(space);
+    const QString marked = m_modified ? m_fullFilename + QStringLiteral(" *")
+                                      : m_fullFilename;
     const QString displayName =
-        fm.horizontalAdvance(m_fullFilename) <= space
-            ? m_fullFilename
-            : fm.elidedText(m_fullFilename, Qt::ElideMiddle, space);
+        fm.horizontalAdvance(marked) <= space
+            ? marked
+            : fm.elidedText(marked, Qt::ElideMiddle, space);
 
     // Updating the text inside a resize can re-trigger layout work; only touch
     // it when the elided form actually changed.
     if (m_filenameButton->text() != displayName) {
         m_filenameButton->setText(displayName);
     }
+    const QString tooltipName =
+        m_modified ? m_fullFilename + tr(" (unsaved)") : m_fullFilename;
     m_filenameButton->setToolTip(
-        displayName == m_fullFilename
+        displayName == marked
             ? tr("Click to toggle tab bar")
-            : m_fullFilename + "\n" + tr("Click to toggle tab bar"));
+            : tooltipName + "\n" + tr("Click to toggle tab bar"));
 }
 
 void NavigationBar::resizeEvent(QResizeEvent *event)

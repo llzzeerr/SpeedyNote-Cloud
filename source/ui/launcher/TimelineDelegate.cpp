@@ -84,10 +84,18 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
     painter->setFont(font);
 
     const int left = rowRect.left() + 14;
+    // A folder has to look like a folder: the chevron alone reads as "a
+    // collapsible text section", not as a container you can open.
+    const QString glyph = QStringLiteral("\U0001F4C1");
+    const int glyphWidth = painter->fontMetrics().horizontalAdvance(glyph) + 6;
+    painter->setPen(ThemeColors::textSecondary(m_darkMode));
+    painter->drawText(QRect(left, rowRect.top(), glyphWidth, rowRect.height()),
+                      Qt::AlignLeft | Qt::AlignVCenter, glyph);
+
     const QString chevron = collapsed ? QStringLiteral("\u25B6") : QStringLiteral("\u25BC");
     const int chevronWidth = painter->fontMetrics().horizontalAdvance(chevron) + 8;
-    painter->setPen(ThemeColors::textSecondary(m_darkMode));
-    painter->drawText(QRect(left, rowRect.top(), chevronWidth, rowRect.height()),
+    const int chevronLeft = left + glyphWidth;
+    painter->drawText(QRect(chevronLeft, rowRect.top(), chevronWidth, rowRect.height()),
                       Qt::AlignLeft | Qt::AlignVCenter, chevron);
 
     // The count sits in its own badge instead of inside the title text.
@@ -98,8 +106,9 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
         rightReserve += painter->fontMetrics().horizontalAdvance(countText) + 22;
     }
 
-    QRect textRect(left + chevronWidth, rowRect.top(),
-                   rowRect.width() - chevronWidth - 12 - rightReserve, rowRect.height());
+    QRect textRect(chevronLeft + chevronWidth, rowRect.top(),
+                   rowRect.width() - glyphWidth - chevronWidth - 12 - rightReserve,
+                   rowRect.height());
     painter->setPen(ThemeColors::textPrimary(m_darkMode));
     const QString elided =
         painter->fontMetrics().elidedText(title, Qt::ElideRight, textRect.width());

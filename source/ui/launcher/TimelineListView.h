@@ -125,7 +125,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
-    void paintEvent(QPaintEvent* event) override;
+    bool viewportEvent(QEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dragMoveEvent(QDragMoveEvent* event) override;
     void dragLeaveEvent(QDragLeaveEvent* event) override;
@@ -150,6 +150,7 @@ private:
     int folderRowAt(const QPoint& pos, QString* folderPath) const;
     void updateDropTarget(const QPoint& pos, bool draggingFolder,
                           const QString& draggedPath);
+    void paintDropIndicator();
 };
 
 #endif // TIMELINELISTVIEW_H

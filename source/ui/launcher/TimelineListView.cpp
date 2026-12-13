@@ -334,21 +334,55 @@ void TimelineListView::dropEvent(QDropEvent* event)
     event->accept();
 }
 
-void TimelineListView::paintEvent(QPaintEvent* event)
+void TimelineListView::paintDropIndicator()
 {
-    KineticListView::paintEvent(event);
-    if (m_dropRow < 0) {
+    if (m_dropRow < 0 || !model()) {
         return;
     }
     const QModelIndex index = model()->index(m_dropRow, 0);
-    const QRect rect = visualRect(index).adjusted(1, 1, -1, -1);
+    if (!index.isValid()) {
+        return;
+    }
+    const QRect rect = visualRect(index).adjusted(2, 2, -2, -2);
+    if (rect.isEmpty()) {
+        return;
+    }
     QPainter painter(viewport());
     painter.setRenderHint(QPainter::Antialiasing, true);
-    QPen pen(m_dropAllowed ? QColor(0x1a, 0x73, 0xe8) : QColor(0xd0, 0x40, 0x40), 2,
-             m_dropAllowed ? Qt::DashLine : Qt::DotLine);
-    painter.setPen(pen);
+    painter.setPen(QPen(m_dropAllowed ? QColor(0x1a, 0x73, 0xe8) : QColor(0xd0, 0x40, 0x40),
+                        2, m_dropAllowed ? Qt::DashLine : Qt::DotLine));
     painter.setBrush(Qt::NoBrush);
     painter.drawRoundedRect(rect, 8, 8);
+}
+
+bool TimelineListView::viewportEvent(QEvent* event)
+{
+    // Drops and drag moves are delivered to the viewport, not to the view, so
+    // the handlers below would never run (and dropping did nothing) without
+    // forwarding them here. The drop outline is painted in the same pass as
+    // the items.
+    switch (event->type()) {
+    case QEvent::DragEnter:
+        dragEnterEvent(static_cast<QDragEnterEvent*>(event));
+        return true;
+    case QEvent::DragMove:
+        dragMoveEvent(static_cast<QDragMoveEvent*>(event));
+        return true;
+    case QEvent::DragLeave:
+        dragLeaveEvent(static_cast<QDragLeaveEvent*>(event));
+        return true;
+    case QEvent::Drop:
+        dropEvent(static_cast<QDropEvent*>(event));
+        return true;
+    case QEvent::Paint: {
+        const bool handled = KineticListView::viewportEvent(event);
+        paintDropIndicator();
+        return handled;
+    }
+    default:
+        break;
+    }
+    return KineticListView::viewportEvent(event);
 }
 
 void TimelineListView::mouseMoveEvent(QMouseEvent* event)

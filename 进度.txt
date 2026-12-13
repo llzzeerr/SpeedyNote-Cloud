@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v22 —— 拖拽移动（笔记→文件夹、文件夹→文件夹）
+最新发布：v1.6.3-v23 —— 拖拽修复（viewport 事件路由）+ 文件夹图标 + 可选树状视图 + 未保存标记
+        更早：v1.6.3-v22 —— 拖拽移动（笔记→文件夹、文件夹→文件夹）
         更早：v1.6.3-v21 —— 文件夹行卡片化 + 鼠标悬停高亮 + 面包屑逐级可点
         更早：v1.6.3-v20 —— 缩略图缓存有上限 + 缩略图按显示尺寸解码 + 时间线间距统一
         更早：v1.6.3-v19 —— PDF 库（孤立 PDF 清理）+ 文件夹工具栏分组/笔记数
@@ -506,6 +507,24 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
   C 文件管理器式（左侧可折叠文件夹树 + 拖拽移动 + 右侧内容区）：2–3 天，风险中高，
     必须为 iPad 竖屏 / Android 窄屏另做抽屉式布局。
 建议：先 B，然后 PDF 库复用 B 做出来的列表行样式；两者可合成一次 release 或分 v17/v18。
+```
+
+### v1.6.3-v23 修复与新增
+```
+1. 拖拽失败根因：Qt 把 DragEnter/DragMove/DragLeave/Drop 投递到 **viewport**，
+   而不是 QAbstractScrollArea 本身；之前只 override 了视图的 dragXxxEvent，
+   所以拖起来没有任何反应（也没有虚线框，因为 paintEvent 同理不生效）。
+   修复：TimelineListView::viewportEvent() 转发四类拖拽事件，并在 Paint 里
+   调用 KineticListView::viewportEvent() 之后绘制落点虚线框。
+2. 文件夹行加 📁 字形（在 ▸ 左侧），"这是容器，可以进去" 一眼可见。
+3. 可选树状视图：工具栏新增 [Tree] 开关（QSettings: launcher/tree_folders）。
+   打开后时间线一次列出所有层级（按路径排序 = 深度优先，前缀缩进 3 空格/层），
+   点击文件夹行是折叠/展开而不是进入；关闭则回到"点进去一层"的浏览方式。
+   buildFolderTree() 会跳过处于折叠父级下面的子文件夹。
+4. 未保存标记：tab bar 在只有一本笔记时是隐藏的（MainWindow 自动隐藏），
+   所以 "*" 看不到。现在 NavigationBar 的笔记名后面会显示 " *"
+   （NavigationBar::setModified()，由 MainWindow::updateWindowTitle 驱动），
+   tooltip 里写 "(unsaved)"。
 ```
 
 ### 尚未完成 / 观察点

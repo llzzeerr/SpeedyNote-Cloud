@@ -30,6 +30,10 @@ public:
      * Long names are elided with "..." in the middle.
      */
     void setFilename(const QString &filename);
+
+    /// Unsave marker. The tab bar is hidden while only one notebook is open, so
+    /// this is the only always-visible place to see it.
+    void setModified(bool modified);
     
     /**
      * Update theme colors.
@@ -95,6 +99,7 @@ private:
     // Center
     QPushButton *m_filenameButton;
     QString m_fullFilename;  // Store full name for tooltip
+    bool m_modified = false;  // Draws the unsaved marker next to the name
     
     // Right buttons
     ToggleButton *m_fullscreenButton;
