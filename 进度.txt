@@ -707,6 +707,15 @@ v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=co
         Linux → amd64 deb（无则 rpm / 任意 deb）
       任一环节失败（API 被限流、无匹配产物）→ 退回 releases/latest 页面。
 注意：Windows/Linux 的 arm64 产物目前不会被自动选中，属于有意为之（x86_64 占绝大多数）。
+2026-12-14 补修：Android 上点按钮只跳到 releases 页 —— 因为页面依赖 GitHub API，
+     而 API 有 60 次/小时/IP 限流，且部分网络不可达。现在改为：
+     1) 先读同源的 docs/latest.json（由 .github/workflows/publish-latest-json.yml
+        在 release published/edited 时用 gh release view 生成并提交，Pages 会重新构建）
+     2) 失败再走 GitHub API
+     3) 最后退回 releases/latest
+     latest.json 里只有 {tag, assets[]}，页面用
+     https://github.com/<repo>/releases/download/<tag>/<asset> 直连 CDN，不再消耗 API 配额。
+     已实测：latest.json HTTP 200；Android arm64 直链返回 302 → release-assets CDN。
 ```
 
 ### 尚未完成 / 观察点
