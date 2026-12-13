@@ -1,4 +1,10 @@
 #include "WebDavSyncManager.h"
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStandardPaths>
+
 
 #include "WebDavSyncEngine.h"
 #include "../core/NotebookLibrary.h"
@@ -61,6 +67,46 @@ WebDavSyncManager::WebDavSyncManager(QObject* parent)
     }
 }
 
+namespace {
+
+/// Settings live next to the notebook library, not in QSettings: replacing the
+/// application bundle (an in-place update) can lose the platform settings
+/// store, and the user then has to retype the WebDAV account and password.
+QString settingsFilePath()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dir);
+    return dir + QStringLiteral("/webdav_settings.json");
+}
+
+QJsonObject settingsToJson(const WebDavSettings& settings, const QString& storedPassword)
+{
+    QJsonObject obj;
+    obj[QStringLiteral("enabled")] = settings.enabled;
+    obj[QStringLiteral("url")] = settings.url.toString();
+    obj[QStringLiteral("username")] = settings.username;
+    obj[QStringLiteral("save_password")] = settings.savePassword;
+    obj[QStringLiteral("password")] = storedPassword;
+    obj[QStringLiteral("allow_insecure")] = settings.allowInsecure;
+    obj[QStringLiteral("interval_minutes")] = settings.intervalMinutes;
+    obj[QStringLiteral("sync_on_startup")] = settings.syncOnStartup;
+    obj[QStringLiteral("sync_after_changes")] = settings.syncAfterChanges;
+    obj[QStringLiteral("conflict_policy")] = settings.conflictPolicy;
+    return obj;
+}
+
+void writeSettingsFile(const WebDavSettings& settings, const QString& storedPassword)
+{
+    QFile file(settingsFilePath());
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        file.write(QJsonDocument(settingsToJson(settings, storedPassword))
+                       .toJson(QJsonDocument::Indented));
+        file.close();
+    }
+}
+
+}  // namespace
+
 WebDavSyncManager::~WebDavSyncManager() = default;
 
 WebDavSettings WebDavSyncManager::settings() const
@@ -70,10 +116,43 @@ WebDavSettings WebDavSyncManager::settings() const
 
 WebDavSettings WebDavSyncManager::loadSettings() const
 {
+    WebDavSettings settings;
+
+    // Preferred location: the data directory, next to the notebook library.
+    // QSettings on macOS lives in a preferences domain that an in-place update
+    // can lose, which is why the WebDAV account and password had to be typed
+    // again after every update.
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dir);
+    QFile file(dir + QStringLiteral("/webdav_settings.json"));
+    if (file.open(QIODevice::ReadOnly)) {
+        const QJsonObject obj = QJsonDocument::fromJson(file.readAll()).object();
+        file.close();
+        settings.enabled = obj.value(QStringLiteral("enabled")).toBool(false);
+        settings.url = QUrl(obj.value(QStringLiteral("url")).toString());
+        settings.username = obj.value(QStringLiteral("username")).toString();
+        settings.savePassword =
+            obj.value(QStringLiteral("save_password")).toBool(true);
+        settings.allowInsecure =
+            obj.value(QStringLiteral("allow_insecure")).toBool(false);
+        settings.intervalMinutes =
+            obj.value(QStringLiteral("interval_minutes")).toInt(0);
+        settings.syncOnStartup =
+            obj.value(QStringLiteral("sync_on_startup")).toBool(false);
+        settings.syncAfterChanges =
+            obj.value(QStringLiteral("sync_after_changes")).toBool(true);
+        settings.conflictPolicy =
+            obj.value(QStringLiteral("conflict_policy")).toString(QStringLiteral("ask"));
+        settings.password = settings.savePassword
+            ? deobfuscate(obj.value(QStringLiteral("password")).toString())
+            : m_sessionPassword;
+        return settings;
+    }
+
+    // First run of a build that predates the file: read QSettings once and
+    // write it out, so this migration happens only on upgrade.
     QSettings store(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
     store.beginGroup(QLatin1String(kSettingsGroup));
-
-    WebDavSettings settings;
     settings.enabled = store.value(QStringLiteral("enabled"), false).toBool();
     settings.url = QUrl(store.value(QStringLiteral("url")).toString());
     settings.username = store.value(QStringLiteral("username")).toString();
@@ -91,8 +170,15 @@ WebDavSettings WebDavSyncManager::loadSettings() const
         settings.password = m_sessionPassword;
     }
     store.endGroup();
+
+    if (!settings.url.isEmpty() || !settings.username.isEmpty()) {
+        writeSettingsFile(settings,
+                          settings.savePassword ? deobfuscate(settings.password)
+                                                : QString());
+    }
     return settings;
 }
+
 
 void WebDavSyncManager::saveSettings(const WebDavSettings& settings)
 {
@@ -114,6 +200,9 @@ void WebDavSyncManager::saveSettings(const WebDavSettings& settings)
     store.setValue(QStringLiteral("conflict_policy"), settings.conflictPolicy);
     store.endGroup();
     store.sync();
+
+    writeSettingsFile(settings,
+                      settings.savePassword ? obfuscate(settings.password) : QString());
 
     startTimer();
     emit settingsChanged();

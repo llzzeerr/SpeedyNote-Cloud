@@ -3809,36 +3809,19 @@ bool MainWindow::saveNewDocumentWithDialog(Document* doc)
         }
     }
 #else
-    // Desktop: Use standard file dialog
-    QSettings saveSettings("SpeedyNote", "App");
-    QString lastSaveDir = saveSettings.value("FileDialogs/lastSaveDirectory").toString();
-    if (lastSaveDir.isEmpty() || !QDir(lastSaveDir).exists()) {
-#ifdef Q_OS_HARMONY
-        // Not QDir::homePath(): see HarmonyEnvironment::writableDocumentsRoot().
-        // It resolves to /storage/Users/<user> here, which is listable but not
-        // writable unless the user granted the Documents permission, so it would
-        // offer a default path that then fails to save.
-        lastSaveDir = HarmonyEnvironment::writableDocumentsRoot();
-#else
-        lastSaveDir = QDir::homePath();
-#endif
+    // Desktop: same automatic behaviour as the tablets. Asking for a location
+    // on every new note is the one step that made the Mac feel different, and
+    // the library already knows where notebooks live.
+    const QString notebooksRoot =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/notebooks");
+    QDir().mkpath(notebooksRoot);
+    QString candidate = notebooksRoot + "/" + Sync::sanitizeFileName(defaultName) + ".snb";
+    for (int i = 2; QDir(candidate).exists() && i < 1000; ++i) {
+        candidate = notebooksRoot + "/" + Sync::sanitizeFileName(defaultName)
+            + QStringLiteral(" (") + QString::number(i) + ").snb";
     }
-    QString defaultPath = lastSaveDir + "/" + defaultName + ".snb";
-    
-    filePath = QFileDialog::getSaveFileName(
-        this,
-        isEdgeless ? tr("Save Canvas") : tr("Save Document"),
-        defaultPath,
-        tr("SpeedyNote Bundle (*.snb)"),
-        nullptr,
-        bundleDialogOptions()
-    );
-    
-    if (filePath.isEmpty()) {
-        return false; // User cancelled
-    }
-    
-    saveSettings.setValue("FileDialogs/lastSaveDirectory", QFileInfo(filePath).absolutePath());
+    filePath = candidate;
 #endif
     
     // Ensure .snb extension

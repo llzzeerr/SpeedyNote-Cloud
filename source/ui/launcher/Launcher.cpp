@@ -345,13 +345,18 @@ void Launcher::setupNavigation()
     m_folderPaneBtn = new LauncherNavButton(m_navSidebar);
     m_folderPaneBtn->setIconName("layer_uparrow");
     m_folderPaneBtn->setText(tr("Folders"));
-    m_folderPaneBtn->setCheckable(true);
-    m_folderPaneBtn->setChecked(true);
+    // Not checkable: a permanently lit button reads as "already on" and gives
+    // no clue that it toggles anything.
+    m_folderPaneBtn->setCheckable(false);
     navLayout->addWidget(m_folderPaneBtn);
-    connect(m_folderPaneBtn, &LauncherNavButton::toggled, this, [this](bool on) {
-        if (m_folderTree) {
-            m_folderTree->setVisible(on);
+    connect(m_folderPaneBtn, &LauncherNavButton::clicked, this, [this]() {
+        if (!m_folderTree || !m_timelineSplitter) {
+            return;
         }
+        const bool show = !m_folderTree->isVisible();
+        m_folderTree->setVisible(show);
+        m_timelineSplitter->setSizes(show ? QList<int>{180, qMax(240, width() - 200)}
+                                          : QList<int>{0, width()});
     });
 
     // WebDAV sync controls
@@ -878,6 +883,8 @@ void Launcher::setupTimeline()
     connect(m_timelineList, &TimelineListView::batchSelectionChanged,
             this, &Launcher::onTimelineBatchSelectionChanged);
     
+    m_timelineList->setToolTip(
+        tr("Drag a notebook onto a folder (in the list or the left pane) to file it"));
     layout->addWidget(m_timelineList);
 
     rebuildFolderTree();

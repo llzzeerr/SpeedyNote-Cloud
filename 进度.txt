@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v25 —— 文件夹操作搬进左树（新建/重命名/删除/拖拽）+ 左树可折叠 + 右侧文件夹行重排
+最新发布：v1.6.3-v26 —— WebDAV 设置改存数据目录（更新不再丢账号密码）+ Mac 新建笔记不再问路径 + 按钮/拖拽提示
+        更早：v1.6.3-v25 —— 文件夹操作搬进左树（新建/重命名/删除/拖拽）+ 左树可折叠 + 右侧文件夹行重排
         更早：v1.6.3-v24 —— 左侧文件夹树（文件管理器布局）+ 按钮按下有高亮 + 移除 Tree 开关
         更早：v1.6.3-v23 —— 拖拽修复（viewport 事件路由）+ 文件夹图标 + 可选树状视图 + 未保存标记
         更早：v1.6.3-v22 —— 拖拽移动（笔记→文件夹、文件夹→文件夹）
@@ -556,6 +557,20 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
    - 树第二列显示该文件夹直属笔记数
 3. 右侧文件夹行重排：去掉左侧 4px 强调条与前置三角，改为
    [📁 图标] 名称 [数量徽标] … [▾ 折叠三角] [⋯ 菜单]，与列表行的阅读顺序一致。
+```
+
+### v1.6.3-v26
+```
+1. WebDAV 设置迁移：从 QSettings("SpeedyNote","App") 迁到
+   AppData/webdav_settings.json（与笔记库、同步状态同目录）。
+   旧值在首次启动时读一次并写盘，之后只认文件 —— 覆盖安装不会丢 URL/用户名/密码。
+   loadSettings() 是 const，所以写盘用匿名命名空间里的 free function
+   writeSettingsFile()，不是 saveSettings()（否则又改 m_settings）。
+2. macOS 新建笔记不再弹保存对话框：直接落在 AppData/notebooks，
+   重名自动加 " (2)"（和 Android/iPad 行为一致）。
+3. 左侧 Folders 按钮改为非 checkable 的普通按钮（原来一直高亮，看不出是开关），
+   点击时切换左树显隐并把 splitter 尺寸归位。
+4. 列表 tooltip 说明"把笔记拖到文件夹上即可归档"，降低拖拽的发现成本。
 ```
 
 ### 尚未完成 / 观察点
