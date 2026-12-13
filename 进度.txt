@@ -1,6 +1,6 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-13 22:45（当天收工：v29 已发布并验证 5/5 success）
+最近更新：2026-12-13 22:50（当天收工：v29 已发布并验证 5/5 success；剩余问题见文末）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：4a6cf02 "launcher: stop the folder tree from duplicating a dragged row"
 最新发布：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
@@ -647,6 +647,24 @@ v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=co
    A. 发布命名：tag/release/产物名 → speedynote-vN-YYYY-MM-DD（内部版本不动，风险低）
    B. 显示名：窗口标题/About/安装包显示名去掉"极疾记"和 1.6.3 后缀（风险低）
    C. 版本体系：CMake 版本日期化 + APK versionCode/deb/bundle 同步 + 升级比较规则（风险中高，单独一轮）
+```
+
+### 用户提出的剩余问题（2026-12-13 收工时记录，**今天不修**）
+```
+4. iPad / Android 部分控件文字被遮挡、显示不全（窄屏 + 高 DPI）：
+   典型是工具栏按钮（Folders/Date/List/PDF library/+ Folder）与左树节点，
+   在 6~8 寸屏上宽度不够时会被裁掉。做法：这些按钮支持图标优先/自适应宽度，
+   或在小屏上自动切换为图标模式；文字一律走 elidedText 并给 tooltip。
+   相关文件：Launcher.cpp（timelineTools 构建）、NavigationBar.cpp（已有 elide）、
+   TimelineDelegate.cpp（文件夹行标题已 elide）。
+5. 最右侧（内容区）仍不够"现代"：List 模式已可用，但缺少列头、排序、行内操作按钮，
+   与真正的文件管理器还有差距。下一步：列头可点排序 + 行内 ⋯ 菜单 + 可选小缩略图。
+6. 速度优化：待定项包括
+   - 下载停滞/超时保险（见上面第 1 条）
+   - 大量笔记时的模型重建（libraryChanged → 全量 reload）可做差量更新
+   - 左树 rebuildFolderTree() 每次全量遍历 + 每节点统计笔记数（O(folders×notebooks)），
+     笔记多时可改为一次遍历建 hash
+移动端定位提醒：Android 主要用来看（不必优先做编辑相关优化），iPad 主要用来写。
 ```
 
 ### 尚未完成 / 观察点
