@@ -241,6 +241,9 @@ void WebDavSyncEngine::scanLocalNotebooks()
 
     QSet<QString> seenPaths;
     for (const QString& candidate : candidates) {
+        // Scanning a large library is local work; it must not look like a
+        // silent server to the inactivity watchdog.
+        touchActivity();
         QString bundlePath = QDir(candidate).absolutePath();
         const QString relocated = relocateStaleBundlePath(bundlePath);
         if (relocated != bundlePath) {
@@ -1398,6 +1401,8 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
     manifest.documentId = root.value("notebook_id").toString();
 
     for (const SourceRef& source : sources) {
+        // Hashing a large PDF can take a while; that is still progress.
+        touchActivity();
         if (source.bundled) {
             continue;
         }
