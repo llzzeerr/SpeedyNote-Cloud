@@ -143,7 +143,11 @@ SpeedyNote WebDAV 同步 —— 进度记录
 - 原地更新：Android versionCode 由版本+发布序号推导（CI 从 tag 尾号取），覆盖安装不再丢数据
 
 ## 已发布 Release
-tag: v1.6.3-webdav.11（提交 1726974）：修复 folders.json 归属丢失（旧库条目无 id）、
+tag: v1.6.3-webdav.13（提交 a963a9f）：产物文件名带构建名（1.6.3-webdav.13-…），
+     含 .11 的文件夹修复；5/5 success，11 产物 + SHA-256。
+      https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-webdav.13
+     （.10/.12 为失败或半成品，已删除）
+上一版：v1.6.3-webdav.11（提交 1726974）：修复 folders.json 归属丢失（旧库条目无 id）、
      文件夹可长按重命名/删除、删除用 tombstone 传播（90 天过期）；
      5/5 工作流 success，11 产物 + SHA-256。
       https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-webdav.11
