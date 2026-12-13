@@ -263,6 +263,12 @@ gh release edit <tag> -R llzzeerr/SpeedyNote-Cloud --title "..." --notes-file no
 ```
 把每个产物的 SHA-256 写进 release 说明（单位电脑会用 gh-proxy 下载，需要校验）。
 
+产物命名（v1.6.3-webdav.12 起）：所有 tag 构建会给文件名加上 tag 里的构建名，
+例如 `SpeedyNote-1.6.3-webdav.12-arm64.apk`、`SpeedyNote_1.6.3-webdav.12.ipa`、
+`SpeedyNote_v1.6.3-webdav.12_macOS_arm64.dmg`、`speedynote_1.6.3-webdav.12-1_amd64.deb`。
+workflow 里通过 `SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"` 得到（Windows 用 pwsh）。
+release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不要只写 1.6.3。
+
 ### 尚未完成 / 观察点
 - iPad 竖屏“看不到进度”：已把进度搬到内容区，但用户要求暂缓，等真机结论。
 - Android 偶发“点了没反应”：已加重提，若复现请抓 logcat（`adb logcat -s Qt:D`）。

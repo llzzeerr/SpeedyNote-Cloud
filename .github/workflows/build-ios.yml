@@ -305,18 +305,33 @@ jobs:
         with:
           name: SpeedyNote-${{ steps.version.outputs.version }}-iPadOS
           path: |
-            ios/dist/SpeedyNote_${{ steps.version.outputs.version }}.ipa
-            ios/dist/SpeedyNote_${{ steps.version.outputs.version }}_iphoneos-arm64.deb
+            ios/dist/SpeedyNote_*.ipa
+            ios/dist/SpeedyNote_*_iphoneos-arm64.deb
           if-no-files-found: error
 
       # softprops/action-gh-release@v2, not @v1: v1 runs on node16, which
       # GitHub Actions no longer provides. All workflows now use @v2.
+      - name: Add release suffix to artifact names
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          SUFFIX=""
+          if [[ "${GITHUB_REF_NAME}" == v${VERSION}* ]]; then
+            SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"
+          fi
+          [[ -n "$SUFFIX" ]] || exit 0
+          shopt -s nullglob
+          for f in ios/dist/SpeedyNote_*.ipa ios/dist/SpeedyNote_*.deb; do
+            mv "$f" "${f/${VERSION}/${VERSION}${SUFFIX}}"
+          done
+
       - name: Upload to Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ios/dist/SpeedyNote_${{ steps.version.outputs.version }}.ipa
-            ios/dist/SpeedyNote_${{ steps.version.outputs.version }}_iphoneos-arm64.deb
+            ios/dist/SpeedyNote_*.ipa
+            ios/dist/SpeedyNote_*_iphoneos-arm64.deb
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

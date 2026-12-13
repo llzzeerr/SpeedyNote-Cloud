@@ -128,6 +128,13 @@ jobs:
           fi
           echo "versionCode offset: ${VERSION_CODE_OFFSET}"
 
+          # Tag builds carry a build name (e.g. -webdav.11); put it in the file
+          # name so two releases of the same version are distinguishable.
+          SUFFIX=""
+          if [[ "${GITHUB_REF_NAME}" == v${VERSION}* ]]; then
+            SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"
+          fi
+
           # Decide signing mode
           if [[ "${{ steps.signing.outputs.available }}" == "true" ]]; then
             SIGN_FLAG="--release"
@@ -169,7 +176,7 @@ jobs:
               fi
             done
 
-            mv android/SpeedyNote.apk "android/SpeedyNote-${VERSION}-${ARCH}.apk"
+            mv android/SpeedyNote.apk "android/SpeedyNote-${VERSION}${SUFFIX}-${ARCH}.apk"
           done
 
       - name: Remove release keystore
@@ -184,15 +191,13 @@ jobs:
         with:
           name: SpeedyNote-${{ steps.version.outputs.version }}-APKs
           path: |
-            android/SpeedyNote-${{ steps.version.outputs.version }}-arm64.apk
-            android/SpeedyNote-${{ steps.version.outputs.version }}-arm32.apk
+            android/SpeedyNote-*.apk
 
       - name: Upload to Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            android/SpeedyNote-${{ steps.version.outputs.version }}-arm64.apk
-            android/SpeedyNote-${{ steps.version.outputs.version }}-arm32.apk
+            android/SpeedyNote-*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
