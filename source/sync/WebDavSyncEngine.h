@@ -18,6 +18,7 @@
 #include "SyncTypes.h"
 #include "WebDavClient.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -25,6 +26,8 @@
 
 #include <functional>
 #include <memory>
+
+class QTimer;
 
 namespace Sync {
 
@@ -74,6 +77,10 @@ private:
     void complete();
     void emitProgress(const QString& stage, const QString& detail, int current = 0,
                       int total = 0);
+    /// Byte-level progress for one transfer, throttled to whole percentages.
+    WebDavClient::ProgressFn byteProgress(const QString& stage, const QString& label);
+    /// Restart the inactivity watchdog; called for every sign of life.
+    void touchActivity();
     void addWarning(const QString& warning);
 
     void scanLocalNotebooks();
@@ -119,6 +126,7 @@ private:
     QString uniqueBundlePath(const QString& displayName) const;
     QString fullHashForFile(const QString& path);
 
+    QTimer* m_inactivityTimer = nullptr;  ///< Fails the run if the server goes silent
     WebDavClient::Config m_config;
     Trigger m_trigger = Trigger::Manual;
     std::unique_ptr<WebDavClient> m_client;

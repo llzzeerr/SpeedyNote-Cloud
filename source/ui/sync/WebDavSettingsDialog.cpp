@@ -3,11 +3,15 @@
 #include "../../sync/WebDavClient.h"
 #include "../../core/NotebookLibrary.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGuiApplication>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QInputMethod>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -15,6 +19,7 @@
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QSslSocket>
+#include <QTimer>
 #include <QVBoxLayout>
 
 using Sync::WebDavClient;
@@ -131,6 +136,33 @@ WebDavSettingsDialog::WebDavSettingsDialog(QWidget* parent)
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     loadSettings();
+}
+
+void WebDavSettingsDialog::done(int result)
+{
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    // BUG-A001, same as ControlPanelDialog: with a text field focused, closing
+    // the dialog while the software keyboard is being reset can wedge or crash
+    // the platform input delegate. Drop focus and the keyboard, then close on
+    // the next turn of the event loop.
+    static bool deferring = false;
+    if (!deferring) {
+        if (QWidget* focused = QApplication::focusWidget()) {
+            focused->clearFocus();
+        }
+        if (QInputMethod* input = QGuiApplication::inputMethod()) {
+            input->hide();
+            input->commit();
+        }
+        deferring = true;
+        QTimer::singleShot(150, this, [this, result]() {
+            deferring = false;
+            QDialog::done(result);
+        });
+        return;
+    }
+#endif
+    QDialog::done(result);
 }
 
 void WebDavSettingsDialog::loadSettings()

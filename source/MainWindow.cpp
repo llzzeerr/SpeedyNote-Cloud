@@ -7826,10 +7826,12 @@ void MainWindow::showWebDavSettings()
     dialog->setAttribute(Qt::WA_DeleteOnClose);
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS) || defined(Q_OS_HARMONY)
     // Non-blocking on tablets: a modal loop started from a touch handler can
-    // leave the dialog unmapped.
-    dialog->show();
-    dialog->raise();
-    dialog->activateWindow();
+    // leave the dialog unmapped. Show it once the handler has returned.
+    QTimer::singleShot(0, dialog, [dialog]() {
+        dialog->show();
+        dialog->raise();
+        dialog->activateWindow();
+    });
 #else
     dialog->exec();
 #endif

@@ -2192,10 +2192,13 @@ void Launcher::openWebDavSettings()
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS) || defined(Q_OS_HARMONY)
     // A modal exec() started from a touch handler can leave the dialog
     // unmapped on tablets: the app waits in a nested loop with nothing
-    // visible. Show it without blocking instead.
-    dialog->show();
-    dialog->raise();
-    dialog->activateWindow();
+    // visible. Show it without blocking instead, and do it after the touch
+    // event has been delivered so no window work happens inside the handler.
+    QTimer::singleShot(0, dialog, [dialog]() {
+        dialog->show();
+        dialog->raise();
+        dialog->activateWindow();
+    });
 #else
     dialog->exec();
 #endif

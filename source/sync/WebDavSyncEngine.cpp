@@ -14,6 +14,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSslSocket>
+#include <QTimer>
 #include <QStandardPaths>
 #include <QUuid>
 
@@ -22,6 +23,10 @@
 namespace Sync {
 
 namespace {
+
+/// No progress event for this long means the server is gone, not slow: fail
+/// the run instead of leaving the UI waiting forever.
+constexpr int kInactivityTimeoutMs = 180 * 1000;
 
 struct ManifestInfo {
     QString id;
@@ -173,8 +178,29 @@ void WebDavSyncEngine::start(const WebDavClient::Config& config, Trigger trigger
         return;
     }
 
+    if (!m_inactivityTimer) {
+        m_inactivityTimer = new QTimer(this);
+        m_inactivityTimer->setSingleShot(true);
+        m_inactivityTimer->setInterval(kInactivityTimeoutMs);
+        connect(m_inactivityTimer, &QTimer::timeout, this, [this]() {
+            if (!m_running || m_completed) {
+                return;
+            }
+            m_summary.error =
+                tr("The WebDAV server stopped responding for %1 seconds. "
+                   "Check the connection and try again.")
+                    .arg(kInactivityTimeoutMs / 1000);
+            appendLog(QStringLiteral("inactivity timeout"));
+            if (m_client) {
+                m_client->abort();
+            }
+            complete();
+        });
+    }
+
     m_client = std::make_unique<WebDavClient>();
     m_client->setConfig(m_config);
+    touchActivity();
 
     emitProgress(QStringLiteral("scan"), tr("Scanning local notebooks..."));
     scanLocalNotebooks();
@@ -721,7 +747,8 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::uploadSteps(
         steps.append([this, remoteDir, localDir, relPath, index](std::function<void(bool)> next) {
             emitProgress(QStringLiteral("upload"), relPath, index, 0);
             const QString key = remoteDir + '/' + relPath;
-            m_client->uploadFile(key, QDir(localDir).absoluteFilePath(relPath), nullptr,
+            m_client->uploadFile(key, QDir(localDir).absoluteFilePath(relPath),
+                                 byteProgress(QStringLiteral("upload"), relPath),
                                  [this, next, relPath, key](bool ok, const QString& error, int) {
                 if (ok) {
                     ++m_summary.uploaded;
@@ -749,7 +776,8 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::downloadSteps(
             emitProgress(QStringLiteral("download"), relPath, index, 0);
             const QString target = QDir(localDir).absoluteFilePath(relPath);
             const QString key = remoteDir + '/' + relPath;
-            m_client->downloadFile(key, target, nullptr,
+            m_client->downloadFile(key, target,
+                                   byteProgress(QStringLiteral("download"), relPath),
                                    [this, next, relPath, key](bool ok, const QString& error, int) {
                 if (ok) {
                     ++m_summary.downloaded;
@@ -772,12 +800,24 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::pdfUploadSteps(
     QVector<Step> steps;
     for (const PdfTransfer& transfer : transfers) {
         steps.append([this, transfer](std::function<void(bool)> next) {
-            m_client->uploadFile(QStringLiteral("pdfs/") + transfer.remoteName,
-                                 transfer.localPath, nullptr,
-                                 [this, next](bool ok, const QString& error, int) {
+            const QString remotePath = QStringLiteral("pdfs/") + transfer.remoteName;
+            const QString sizeLabel = tr("%1 MB")
+                .arg(QString::number(QFileInfo(transfer.localPath).size() / (1024.0 * 1024.0),
+                                     'f', 1));
+            emitProgress(QStringLiteral("pdf"),
+                         tr("Uploading PDF %1 (%2)").arg(transfer.remoteName, sizeLabel));
+            appendLog(QStringLiteral("pdf upload start %1 (%2 bytes)")
+                          .arg(remotePath)
+                          .arg(QFileInfo(transfer.localPath).size()));
+            m_client->uploadFile(remotePath, transfer.localPath,
+                                 byteProgress(QStringLiteral("pdf"),
+                                              tr("Uploading PDF %1").arg(transfer.remoteName)),
+                                 [this, next, remotePath](bool ok, const QString& error, int) {
                 if (ok) {
                     ++m_summary.pdfsUploaded;
+                    appendLog(QStringLiteral("pdf uploaded ") + remotePath);
                 } else {
+                    appendLog(QStringLiteral("pdf upload failed %1: %2").arg(remotePath, error));
                     addWarning(tr("PDF upload failed: %1").arg(error));
                 }
                 next(ok);
@@ -793,12 +833,19 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::pdfDownloadSteps(
     QVector<Step> steps;
     for (const PdfTransfer& transfer : transfers) {
         steps.append([this, transfer](std::function<void(bool)> next) {
-            m_client->downloadFile(QStringLiteral("pdfs/") + transfer.remoteName,
-                                   transfer.localPath, nullptr,
-                                   [this, next](bool ok, const QString& error, int) {
+            const QString remotePath = QStringLiteral("pdfs/") + transfer.remoteName;
+            emitProgress(QStringLiteral("pdf"),
+                         tr("Downloading PDF %1").arg(transfer.remoteName));
+            appendLog(QStringLiteral("pdf download start ") + remotePath);
+            m_client->downloadFile(remotePath, transfer.localPath,
+                                   byteProgress(QStringLiteral("pdf"),
+                                                tr("Downloading PDF %1").arg(transfer.remoteName)),
+                                   [this, next, remotePath](bool ok, const QString& error, int) {
                 if (ok) {
                     ++m_summary.pdfsDownloaded;
+                    appendLog(QStringLiteral("pdf downloaded ") + remotePath);
                 } else {
+                    appendLog(QStringLiteral("pdf download failed %1: %2").arg(remotePath, error));
                     addWarning(tr("PDF download failed: %1").arg(error));
                 }
                 next(ok);
@@ -1784,6 +1831,9 @@ void WebDavSyncEngine::complete()
     }
     m_completed = true;
     m_running = false;
+    if (m_inactivityTimer) {
+        m_inactivityTimer->stop();
+    }
     m_summary.cancelled = m_cancelled;
     m_summary.success = !m_cancelled && m_summary.error.isEmpty();
     appendLog(QStringLiteral(
@@ -1829,12 +1879,43 @@ void WebDavSyncEngine::cancel()
 void WebDavSyncEngine::emitProgress(const QString& stage, const QString& detail,
                                     int current, int total)
 {
+    touchActivity();
+
     SyncProgress info;
     info.stage = stage;
     info.detail = detail;
     info.current = current;
     info.total = total;
     emit progress(info);
+}
+
+WebDavClient::ProgressFn WebDavSyncEngine::byteProgress(const QString& stage,
+                                                        const QString& label)
+{
+    auto lastPercent = std::make_shared<int>(-1);
+    auto lastEmit = std::make_shared<QElapsedTimer>();
+    lastEmit->start();
+    return [this, stage, label, lastPercent, lastEmit](qint64 received, qint64 total) {
+        touchActivity();
+        if (total <= 0) {
+            emitProgress(stage, label);
+            return;
+        }
+        const int percent = static_cast<int>((received * 100) / total);
+        if (percent == *lastPercent && lastEmit->elapsed() < 1000) {
+            return;
+        }
+        *lastPercent = percent;
+        lastEmit->restart();
+        emitProgress(stage, tr("%1 (%2%)").arg(label).arg(percent));
+    };
+}
+
+void WebDavSyncEngine::touchActivity()
+{
+    if (m_inactivityTimer && m_running) {
+        m_inactivityTimer->start();
+    }
 }
 
 void WebDavSyncEngine::addWarning(const QString& warning)

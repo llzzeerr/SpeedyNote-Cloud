@@ -148,6 +148,7 @@ struct RunResult {
     bool timedOut = false;
     SyncSummary summary;
     QVector<SyncConflict> conflicts;
+    QVector<SyncProgress> progress;
 };
 
 using Resolver = std::function<QVector<ConflictResolution>(const QVector<SyncConflict>&)>;
@@ -178,6 +179,10 @@ inline RunResult runSync(const WebDavClient::Config& config, const Resolver& res
                          result.summary = summary;
                          result.finished = true;
                          loop.quit();
+                     });
+    QObject::connect(&engine, &WebDavSyncEngine::progress, &loop,
+                     [&result](const SyncProgress& progress) {
+                         result.progress.append(progress);
                      });
     QObject::connect(&engine, &WebDavSyncEngine::conflictsDetected, &loop,
                      [&engine, &result, &resolver](const QVector<SyncConflict>& conflicts) {
@@ -391,6 +396,19 @@ inline bool testSharedPdf()
     }
     resetLocalData();
 
+    // The UI only shows the latest progress detail. Without a PDF event the
+    // last notebook file stays on screen while a large PDF transfers, which
+    // reads as a hang.
+    auto sawPdfProgress = [](const RunResult& run, const QString& prefix) {
+        for (const SyncProgress& progress : run.progress) {
+            if (progress.stage == QLatin1String("pdf")
+                && progress.detail.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     QTemporaryDir sourceDir;
     const QString pdfPath = sourceDir.filePath(QStringLiteral("shared.pdf"));
     writeFile(pdfPath, QByteArray("%PDF-1.4\nshared by two notebooks\n%%EOF\n"));
@@ -405,6 +423,8 @@ inline bool testSharedPdf()
                     QStringLiteral("upload succeeded: ") + first.summary.error);
     ok &= check(first.summary.pdfsUploaded == 1,
                 QStringLiteral("the shared PDF is uploaded once"));
+    ok &= check(sawPdfProgress(first, QStringLiteral("Uploading PDF")),
+                QStringLiteral("PDF upload reports its own progress"));
     ok &= check(server.filesUnder(QStringLiteral("pdfs")).size() == 1,
                 QStringLiteral("only one content-addressed PDF on the server"));
 
@@ -437,6 +457,8 @@ inline bool testSharedPdf()
                 QStringLiteral("download succeeded: ") + second.summary.error);
     ok &= check(second.summary.pdfsDownloaded == 1,
                 QStringLiteral("the shared PDF is downloaded once"));
+    ok &= check(sawPdfProgress(second, QStringLiteral("Downloading PDF")),
+                QStringLiteral("PDF download reports its own progress"));
     const QString downloadedA = bundleWithId(idA);
     const QString downloadedB = bundleWithId(idB);
     ok &= check(!downloadedA.isEmpty() && !downloadedB.isEmpty(),

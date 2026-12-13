@@ -21,6 +21,10 @@ class WebDavSettingsDialog : public QDialog {
 public:
     explicit WebDavSettingsDialog(QWidget* parent = nullptr);
 
+    /// Hide the on-screen keyboard before closing; see the implementation for
+    /// why tablets need the extra round-trip.
+    void done(int result) override;
+
 private slots:
     void testConnection();
     void onAccepted();
