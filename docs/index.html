@@ -37,14 +37,27 @@
     return 'any';
   }
 
-  // Prefer an explicit architecture hint; Apple Silicon and Intel Macs share a UA.
+  // Apple Silicon and Intel Macs share a user agent, and Safari exposes no
+  // architecture hint, so fall back to the GPU string ("Apple M..." vs "Intel").
+  function gpuArch() {
+    try {
+      const gl = document.createElement('canvas').getContext('webgl');
+      const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+      const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
+      if (/Apple\s?M\d|Apple GPU/i.test(renderer)) return 'arm64';
+      if (/Intel|AMD|Radeon|NVIDIA/i.test(renderer)) return 'x86_64';
+    } catch (_) {}
+    return '';
+  }
+
   async function arch() {
     try {
       const data = await navigator.userAgentData?.getHighEntropyValues(['architecture']);
       if (data?.architecture === 'arm') return 'arm64';
       if (data?.architecture === 'x86') return 'x86_64';
     } catch (_) {}
-    return /arm64|aarch64/i.test(navigator.userAgent) ? 'arm64' : '';
+    if (/arm64|aarch64/i.test(navigator.userAgent)) return 'arm64';
+    return gpuArch();
   }
 
   function pick(assets, plat, architecture) {
