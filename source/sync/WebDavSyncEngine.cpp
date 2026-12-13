@@ -647,6 +647,34 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
             }
         }
 
+        // Deletions recorded when the user removed the folder. Inferring them
+        // from the cache only works after a first sync with this code; a record
+        // written at delete time closes that gap.
+        const QMap<QString, qint64> localDeletions =
+            NotebookLibrary::instance()->deletedFolders();
+        QStringList handledDeletions = localDeletions.keys();
+
+        // A folder the user deleted and then re-created must win over the older
+        // server tombstone, otherwise it would keep disappearing on every sync.
+        const QMap<QString, qint64> revived =
+            NotebookLibrary::instance()->revivedFolders();
+        QStringList handledRevivals;
+        for (auto it = revived.constBegin(); it != revived.constEnd(); ++it) {
+            if (it.key().isEmpty()) {
+                continue;
+            }
+            if (tombstones.contains(it.key())
+                && qint64(tombstones.value(it.key()).toDouble()) <= it.value()) {
+                tombstones.remove(it.key());
+            }
+            handledRevivals.append(it.key());
+        }
+        for (auto it = localDeletions.constBegin(); it != localDeletions.constEnd(); ++it) {
+            if (!it.key().isEmpty()) {
+                tombstones.insert(it.key(), double(it.value()));
+            }
+        }
+
         QJsonArray mergedFolders;
         QSet<QString> seen;
         for (const QJsonValue& value : remote.value(QStringLiteral("folders")).toArray()) {
@@ -698,6 +726,9 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         for (const QString& name : library->starredFolders()) {
             if (tombstones.contains(name)) {
                 library->deleteStarredFolder(name);
+                // Applying someone else's deletion must not create a pending one
+                // here, or a folder the user re-creates later dies on next sync.
+                handledDeletions.append(name);
             }
         }
         // Apply by bundle path: the baseline may not know this notebook yet
@@ -734,6 +765,10 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         }
 
         if (merged == remote) {
+            // The server already carries these tombstones; they can be forgotten
+            // locally.
+            library->clearDeletedFolders(handledDeletions);
+            library->clearRevivedFolders(handledRevivals);
             done();
             return;
         }
@@ -746,7 +781,12 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         out.write(QJsonDocument(merged).toJson(QJsonDocument::Indented));
         out.close();
         m_client->uploadFile(QStringLiteral("folders.json"), tempPath, nullptr,
-                             [this, done](bool ok, const QString& error, int) {
+                             [this, done, handledDeletions, handledRevivals](
+                                 bool ok, const QString& error, int) {
+            if (ok) {
+                NotebookLibrary::instance()->clearDeletedFolders(handledDeletions);
+                NotebookLibrary::instance()->clearRevivedFolders(handledRevivals);
+            }
             if (!ok) {
                 // Losing this silently would leave the user believing folders
                 // travel between devices when they do not.

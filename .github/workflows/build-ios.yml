@@ -11,6 +11,7 @@ permissions:
   contents: write
 
 env:
+  SPEEDYNOTE_BUILD_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
   QT_VERSION: 6.9.3
   MUPDF_VERSION: 1.24.10
   MLKIT_VERSION: 8.0.0

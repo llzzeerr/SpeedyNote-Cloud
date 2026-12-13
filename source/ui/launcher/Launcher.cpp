@@ -655,6 +655,16 @@ void Launcher::setupTimeline()
     connect(m_folderBackBtn, &QToolButton::clicked, this,
             [this]() { setFolderFilter(QString()); });
 
+    // Leaving the timeline filtered on a folder that no longer exists (deleted
+    // here or on another device) would show an empty list and a stale crumb.
+    connect(NotebookLibrary::instance(), &NotebookLibrary::libraryChanged, this,
+            [this]() {
+        if (!m_folderFilter.isEmpty()
+            && !NotebookLibrary::instance()->starredFolders().contains(m_folderFilter)) {
+            setFolderFilter(QString());
+        }
+    });
+
     connect(m_timelineList, &TimelineListView::headerMenuRequested, this,
             [this](const QModelIndex& index, const QPoint& globalPos) {
         const bool folderMode = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();

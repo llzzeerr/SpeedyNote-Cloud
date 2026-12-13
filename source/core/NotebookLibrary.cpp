@@ -432,6 +432,11 @@ void NotebookLibrary::createStarredFolder(const QString& name)
     }
     
     m_starredFolderOrder.append(name);
+    // A created name beats an older deletion, here or on the server. Without
+    // this, re-creating a deleted folder would remove it again on the next sync
+    // (the server tombstone lingers for 90 days).
+    m_deletedFolders.remove(name);
+    m_revivedFolders.insert(name, QDateTime::currentMSecsSinceEpoch());
     markDirty();
 }
 
@@ -450,7 +455,36 @@ void NotebookLibrary::deleteStarredFolder(const QString& name)
     }
     
     m_starredFolderOrder.removeAt(index);
+    // Remember the deletion so sync can propagate it even on a device that has
+    // never seen the shared layout (no cache to compare against).
+    m_deletedFolders.insert(name, QDateTime::currentMSecsSinceEpoch());
     markDirty();
+}
+
+void NotebookLibrary::clearDeletedFolders(const QStringList& names)
+{
+    bool changed = false;
+    for (const QString& name : names) {
+        if (m_deletedFolders.remove(name) > 0) {
+            changed = true;
+        }
+    }
+    if (changed) {
+        markDirty();
+    }
+}
+
+void NotebookLibrary::clearRevivedFolders(const QStringList& names)
+{
+    bool changed = false;
+    for (const QString& name : names) {
+        if (m_revivedFolders.remove(name) > 0) {
+            changed = true;
+        }
+    }
+    if (changed) {
+        markDirty();
+    }
 }
 
 void NotebookLibrary::reorderStarredFolder(const QString& name, int newIndex)
@@ -699,6 +733,22 @@ void NotebookLibrary::save()
         recentFoldersArray.append(folder);
     }
     root["recentFolders"] = recentFoldersArray;
+
+    if (!m_deletedFolders.isEmpty()) {
+        QJsonObject deleted;
+        for (auto it = m_deletedFolders.constBegin(); it != m_deletedFolders.constEnd(); ++it) {
+            deleted[it.key()] = static_cast<double>(it.value());
+        }
+        root["deletedFolders"] = deleted;
+    }
+
+    if (!m_revivedFolders.isEmpty()) {
+        QJsonObject revived;
+        for (auto it = m_revivedFolders.constBegin(); it != m_revivedFolders.constEnd(); ++it) {
+            revived[it.key()] = static_cast<double>(it.value());
+        }
+        root["revivedFolders"] = revived;
+    }
     
     // Write to file
     QFile file(m_libraryFilePath);
@@ -716,6 +766,8 @@ void NotebookLibrary::load()
     m_notebooks.clear();
     m_starredFolderOrder.clear();
     m_recentFolders.clear();
+    m_deletedFolders.clear();
+    m_revivedFolders.clear();
     
     QFile file(m_libraryFilePath);
     if (!file.exists()) {
@@ -762,6 +814,21 @@ void NotebookLibrary::load()
         }
     }
     
+    const QJsonObject deletedObj = root["deletedFolders"].toObject();
+    for (auto it = deletedObj.constBegin(); it != deletedObj.constEnd(); ++it) {
+        m_deletedFolders.insert(it.key(),
+                                static_cast<qint64>(it.value().toDouble()));
+    }
+    const QJsonObject revivedObj = root["revivedFolders"].toObject();
+    for (auto it = revivedObj.constBegin(); it != revivedObj.constEnd(); ++it) {
+        // A folder that exists again cannot still be pending deletion.
+        if (!m_starredFolderOrder.contains(it.key())) {
+            continue;
+        }
+        m_revivedFolders.insert(it.key(),
+                                static_cast<qint64>(it.value().toDouble()));
+    }
+
     // Load notebooks, validating that paths still exist
     QJsonArray notebooksArray = root["notebooks"].toArray();
     int staleCount = 0;

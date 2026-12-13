@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 #include <QList>
+#include <QMap>
 #include <QDateTime>
 #include <QPixmap>
 #include <QTimer>
@@ -167,6 +168,17 @@ public:
      * L-008: Part of the Folder Picker UI feature.
      */
     QStringList recentFolders() const;
+
+    /// Folder names deleted on this device and not yet accepted by the sync.
+    /// Recorded at delete time: inferring deletions from a cached layout misses
+    /// the case where this device never synced the layout (fresh install).
+    QMap<QString, qint64> deletedFolders() const { return m_deletedFolders; }
+    /// Drop tombstones the server has accepted.
+    void clearDeletedFolders(const QStringList& names);
+    /// Folder names re-created after being deleted, so sync can drop the stale
+    /// tombstone instead of deleting the name again.
+    QMap<QString, qint64> revivedFolders() const { return m_revivedFolders; }
+    void clearRevivedFolders(const QStringList& names);
     
     /**
      * @brief Record that a folder was used (e.g., notebooks moved to it).
@@ -340,6 +352,8 @@ private:
     QList<NotebookInfo> m_notebooks;  ///< All tracked notebooks
     QStringList m_starredFolderOrder; ///< Ordered list of starred folder names
     QStringList m_recentFolders;      ///< Recently used folders (L-008), max 5
+    QMap<QString, qint64> m_deletedFolders;  ///< name -> deletion time (not yet on the server)
+    QMap<QString, qint64> m_revivedFolders;  ///< name -> re-creation time (tombstone to drop)
     QTimer m_saveTimer;               ///< Timer for debounced auto-save
     
     static constexpr int SAVE_DEBOUNCE_MS = 1000;  ///< Debounce delay for auto-save

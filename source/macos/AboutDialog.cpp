@@ -55,7 +55,9 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent)
 
     layout->addSpacing(5);
 
-    auto* versionLabel = new QLabel(tr("Version %1").arg(APP_VERSION), this);
+    auto* versionLabel = new QLabel(tr("Version %1%2").arg(QStringLiteral(APP_VERSION),
+                                                          QStringLiteral(APP_BUILD)),
+                                    this);
     versionLabel->setAlignment(Qt::AlignCenter);
     versionLabel->setStyleSheet("font-size: 14px; color: #7f8c8d;");
     layout->addWidget(versionLabel);

@@ -76,6 +76,9 @@ inline void resetLocalData()
     // previous device's view of which folders were deleted.
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
          + QStringLiteral("/.sync-folders")).removeRecursively();
+    // Drop the in-memory copy too: a "new device" must not remember the folders,
+    // deletions, or assignments of the previous test.
+    NotebookLibrary::instance()->load();
     QDir().mkpath(notebooksDir());
     QDir().mkpath(pdfsDir());
 }
@@ -935,6 +938,69 @@ inline bool testFolderDeletionPropagates()
     return ok;
 }
 
+
+inline bool testFolderDeletedBeforeFirstLayoutSync()
+{
+    qDebug() << "=== Integration: deleting a folder the server still lists ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("81818181-8181-8181-8181-818181818181");
+    const QString bundlePath = makeBundle(QStringLiteral("Ghost"), documentId);
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    NotebookLibrary::instance()->createStarredFolder(QStringLiteral("GhostFolder"));
+    NotebookLibrary::instance()->setStarredFolder(bundlePath,
+                                                  QStringLiteral("GhostFolder"));
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("first sync succeeded"));
+    ok &= check(server.has(QStringLiteral("folders.json")),
+                QStringLiteral("layout uploaded"));
+
+    // The device loses its layout cache (fresh install, or the first run after
+    // upgrading) and then deletes the folder. The server still lists it, so a
+    // union merge would download it straight back.
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+         + QStringLiteral("/.sync-folders")).removeRecursively();
+    NotebookLibrary::instance()->deleteStarredFolder(QStringLiteral("GhostFolder"));
+
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success,
+                QStringLiteral("delete sync succeeded: ") + second.summary.error);
+    ok &= check(!NotebookLibrary::instance()->starredFolders()
+                     .contains(QStringLiteral("GhostFolder")),
+                QStringLiteral("deleted folder was not downloaded back"));
+
+    const QJsonObject layout =
+        QJsonDocument::fromJson(server.data(QStringLiteral("folders.json"))).object();
+    const QJsonArray names = layout.value(QStringLiteral("folders")).toArray();
+    for (const QJsonValue& value : names) {
+        ok &= check(value.toString() != QStringLiteral("GhostFolder"),
+                    QStringLiteral("server layout no longer lists the folder"));
+    }
+    ok &= check(layout.value(QStringLiteral("deleted")).toObject()
+                    .contains(QStringLiteral("GhostFolder")),
+                QStringLiteral("tombstone uploaded"));
+
+    // Re-creating the name must win over the tombstone that is still on the
+    // server, or the folder would keep disappearing on every sync.
+    NotebookLibrary::instance()->createStarredFolder(QStringLiteral("GhostFolder"));
+    const RunResult third = runSync(configFor(server));
+    ok &= check(third.summary.success,
+                QStringLiteral("re-create sync succeeded: ") + third.summary.error);
+    ok &= check(NotebookLibrary::instance()->starredFolders()
+                    .contains(QStringLiteral("GhostFolder")),
+                QStringLiteral("re-created folder survived the sync"));
+    const QJsonObject afterRevive =
+        QJsonDocument::fromJson(server.data(QStringLiteral("folders.json"))).object();
+    ok &= check(!afterRevive.value(QStringLiteral("deleted")).toObject()
+                     .contains(QStringLiteral("GhostFolder")),
+                QStringLiteral("server tombstone dropped for the re-created folder"));
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1354,6 +1420,7 @@ inline bool runAllTests()
     success &= testFolderLayoutSyncs();
     success &= testFolderAssignmentWithoutLibraryId();
     success &= testFolderDeletionPropagates();
+    success &= testFolderDeletedBeforeFirstLayoutSync();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();

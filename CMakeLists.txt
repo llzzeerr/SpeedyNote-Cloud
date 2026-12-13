@@ -1420,11 +1420,22 @@ endif()
 # ============================================================================
 # Version Defines (single source of truth: project(VERSION ...) above)
 # ============================================================================
+# SPEEDYNOTE_BUILD_NAME makes two builds of the same version distinguishable in
+# the About panel. CI passes the tag name (e.g. "v1.6.3-v14"); the version part
+# is stripped so the label reads "1.6.3-v14". A plain build shows just "1.6.3".
+set(SPEEDYNOTE_BUILD_NAME "" CACHE STRING "Extra build label shown in About")
+if(NOT SPEEDYNOTE_BUILD_NAME AND DEFINED ENV{SPEEDYNOTE_BUILD_NAME})
+    set(SPEEDYNOTE_BUILD_NAME "$ENV{SPEEDYNOTE_BUILD_NAME}")
+endif()
+string(REGEX REPLACE "^v?${PROJECT_VERSION}" "" SPEEDYNOTE_BUILD_NAME
+                     "${SPEEDYNOTE_BUILD_NAME}")
+
 target_compile_definitions(speedynote PRIVATE
     APP_VERSION="${PROJECT_VERSION}"
     APP_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
     APP_VERSION_MINOR=${PROJECT_VERSION_MINOR}
     APP_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+    APP_BUILD="${SPEEDYNOTE_BUILD_NAME}"
 )
 if(SPEEDYNOTE_ENABLE_MLKIT_INK_OCR)
     target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_HAS_MLKIT_INK)

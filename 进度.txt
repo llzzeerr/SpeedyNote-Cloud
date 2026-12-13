@@ -2,8 +2,12 @@ SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
 最近更新：2026-12-13
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
-最新提交：35c9ab3 "docs: record the v1.6.3-webdav.9 release"
-最新发布：v1.6.3-webdav.9（fc52482）—— 垃圾箱、整批丢失保护、文件夹结构同步与点进文件夹
+最新提交：见 git log -1（本次：文件夹删除持久化 + 构建名标签）
+最新发布：v1.6.3-v14 —— 删除的文件夹不再被同步拉回（删除记录落盘）+ About 显示构建名
+        tag 命名从 `v1.6.3-webdav.N` 改为 `v1.6.3-vN`，编号 **继续递增**（v14 接在 webdav.13 后），
+        否则 Android versionCode 会回退、无法覆盖安装。
+        更早：.13（a963a9f）产物名带构建名；.11（1726974）文件夹重命名/删除 + tombstone；
+        .9（fc52482）垃圾箱、整批丢失保护、文件夹结构同步与点进文件夹
         更早：.8（ea3cd18）PDF 托管副本/内容区进度/折叠/纯文字；.7（8cfc720）原地更新/文件夹分组/并发
 分支已推送到 public/main（llzzeerr/SpeedyNote-Cloud）。
 
@@ -272,6 +276,36 @@ gh release edit <tag> -R llzzeerr/SpeedyNote-Cloud --title "..." --notes-file no
 `SpeedyNote_v1.6.3-webdav.12_macOS_arm64.dmg`、`speedynote_1.6.3-webdav.12-1_amd64.deb`。
 workflow 里通过 `SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"` 得到（Windows 用 pwsh）。
 release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不要只写 1.6.3。
+
+### 删除的文件夹为什么会被同步“拉回来”（v1.6.3-v14 修复）
+```
+现象：本地删掉一个文件夹 → 同步 → 文件夹又回来了（Mac 删、iPad/Android 亦然）。
+根因：早期实现靠 `.sync-folders/cache.json` 对比“上次看到的名字 - 现在的名字”推断删除。
+      设备刚装/刚升级、或缓存被清时没有对比基线，推断不出来；合并又是“名称取并集”，
+      于是服务器上的名字被原样合并回来。
+修复：
+  1. NotebookLibrary 在 deleteStarredFolder() 时立即把名字写进 notebook_library.json
+     的 `deletedFolders`（名字 -> 毫秒时间戳），不再依赖缓存推断。
+  2. WebDavSyncEngine::syncFolderStructure() 把这些本地删除记录并进 folders.json 的
+     `deleted`（tombstone），因此删除立刻上传、别的设备删掉同一个名字。
+  3. 上传成功（或服务器已带同样 tombstone）后调用 clearDeletedFolders() 清掉本地记录，
+     避免无限重放。
+  4. 反向：createStarredFolder() 会写 `revivedFolders`，同步时用它覆盖更早的 tombstone
+     （服务器 tombstone 有 90 天寿命，重建同名文件夹否则会一直被删）。
+      revival 记录只保留到下一次成功同步，所以“刚新建的文件夹”能复活，老旧副本不能。
+  5. Launcher 的 libraryChanged 处理：当前筛选的文件夹若已不存在，自动退回顶层，
+     避免停在一个空列表 + 过期面包屑上。
+测试：`testFolderDeletedBeforeFirstLayoutSync`（无缓存删除不复活 + 重建可复活）、
+      `testFolderDeletionPropagates`（跨设备删除）；
+      `resetLocalData()` 现在还会 `NotebookLibrary::load()`，否则内存里的旧库会污染“新设备”场景。
+```
+
+### 构建名（区分同一版本的多个构建）
+- CI 顶层 env：`SPEEDYNOTE_BUILD_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}`
+  （Android 需要 `docker run -e` 才会传进构建容器）。
+- CMakeLists 读取同名环境变量并去掉 `v<版本>` 前缀 → 编译定义 `APP_BUILD`，
+  About 面板显示 `Version 1.6.3-v14`。本地构建不传时为空，显示 `1.6.3`。
+- Android versionCode 的尾号解析已支持 `-` 与 `.` 两种分隔符（`[.\-]([0-9]+)$`）。
 
 ### 尚未完成 / 观察点
 - iPad 竖屏“看不到进度”：已把进度搬到内容区，但用户要求暂缓，等真机结论。

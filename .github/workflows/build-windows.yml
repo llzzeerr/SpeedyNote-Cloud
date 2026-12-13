@@ -10,6 +10,11 @@ on:
 permissions:
   contents: write
 
+env:
+  # Shown in the app's About panel: two builds of the same version (e.g.
+  # v1.6.3-webdav.13 and v1.6.3-v14) must be distinguishable after install.
+  SPEEDYNOTE_BUILD_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
 jobs:
   build-windows:
     name: Build Windows x86_64

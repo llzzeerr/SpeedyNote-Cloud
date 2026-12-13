@@ -1780,7 +1780,10 @@ void ControlPanelDialog::createAboutTab() {
     layout->addSpacing(5);
     
     // Version
-    QLabel *versionLabel = new QLabel(tr("Version %1").arg(APP_VERSION), aboutTab);
+    QLabel *versionLabel = new QLabel(tr("Version %1%2").arg(
+                                          QStringLiteral(APP_VERSION),
+                                          QStringLiteral(APP_BUILD)),
+                                      aboutTab);
     versionLabel->setAlignment(Qt::AlignCenter);
     versionLabel->setStyleSheet("font-size: 14px; color: #7f8c8d;");
     layout->addWidget(versionLabel);
