@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+         background: #fafafa; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  @media (prefers-color-scheme: dark) { body { background: #1e1e1e; } }
+  button { font-size: 20px; font-weight: 600; padding: 18px 44px; border: 0;
+           border-radius: 12px; color: #fff; background: #1a73e8; cursor: pointer;
+           box-shadow: 0 6px 20px rgba(26,115,232,.35); transition: transform .08s, background .2s; }
+  button:hover { background: #1765cc; }
+  button:active { transform: scale(.97); }
+  button[disabled] { background: #9aa0a6; box-shadow: none; cursor: progress; }
+</style>
+</head>
+<body>
+<button id="download" disabled>…</button>
+<script>
+(() => {
+  const REPO = 'llzzeerr/SpeedyNote-Cloud';
+  const API = `https://api.github.com/repos/${REPO}/releases/latest`;
+  const RELEASES = `https://github.com/${REPO}/releases/latest`;
+  const button = document.getElementById('download');
+
+  function platform() {
+    const ua = navigator.userAgent;
+    const touchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+    if (/Android/i.test(ua)) return 'android';
+    if (/iPhone|iPad|iPod/i.test(ua) || touchMac) return 'ios';
+    if (/Macintosh|Mac OS X/i.test(ua)) return 'mac';
+    if (/Windows/i.test(ua)) return 'win';
+    if (/Linux|X11/i.test(ua)) return 'linux';
+    return 'any';
+  }
+
+  // Prefer an explicit architecture hint; Apple Silicon and Intel Macs share a UA.
+  async function arch() {
+    try {
+      const data = await navigator.userAgentData?.getHighEntropyValues(['architecture']);
+      if (data?.architecture === 'arm') return 'arm64';
+      if (data?.architecture === 'x86') return 'x86_64';
+    } catch (_) {}
+    return /arm64|aarch64/i.test(navigator.userAgent) ? 'arm64' : '';
+  }
+
+  function pick(assets, plat, architecture) {
+    const name = a => a.name.toLowerCase();
+    const find = test => assets.find(a => test(name(a)));
+    if (plat === 'android') {
+      return find(n => n.endsWith('.apk') && n.includes('arm64'))
+          || find(n => n.endsWith('.apk'));
+    }
+    if (plat === 'ios') {
+      return find(n => n.endsWith('.ipa'))
+          || find(n => n.includes('iphoneos') && n.endsWith('.deb'));
+    }
+    if (plat === 'mac') {
+      const preferArm = architecture !== 'x86_64';
+      return (preferArm ? find(n => n.endsWith('.dmg') && n.includes('arm64'))
+                        : find(n => n.endsWith('.dmg') && n.includes('x86_64')))
+          || find(n => n.endsWith('.dmg'));
+    }
+    if (plat === 'win') {
+      return find(n => n.endsWith('.exe') && n.includes('amd64'))
+          || find(n => n.endsWith('.exe'));
+    }
+    if (plat === 'linux') {
+      return find(n => n.endsWith('.deb') && n.includes('amd64'))
+          || find(n => n.endsWith('.rpm'))
+          || find(n => n.endsWith('.deb'));
+    }
+    return assets[0];
+  }
+
+  let target = RELEASES;
+  button.addEventListener('click', () => { window.location.href = target; });
+
+  fetch(API, { headers: { Accept: 'application/vnd.github+json' } })
+    .then(r => (r.ok ? r.json() : Promise.reject(r.status)))
+    .then(async release => {
+      const asset = pick(release.assets || [], platform(), await arch());
+      if (asset?.browser_download_url) target = asset.browser_download_url;
+    })
+    .catch(() => {})
+    .finally(() => {
+      button.textContent = 'Download';
+      button.disabled = false;
+    });
+})();
+</script>
+</body>
+</html>
