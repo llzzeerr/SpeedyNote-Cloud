@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
+最新发布：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
+        更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
         更早：v1.6.3-v27 —— 修 Android/iPadOS 构建（v25/v26 移动端包缺失）
         更早：v1.6.3-v26 —— WebDAV 设置改存数据目录（更新不再丢账号密码）+ Mac 新建笔记不再问路径 + 按钮/拖拽提示
         更早：v1.6.3-v25 —— 文件夹操作搬进左树（新建/重命名/删除/拖拽）+ 左树可折叠 + 右侧文件夹行重排
@@ -596,6 +597,18 @@ v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=co
 - 关闭：回到原来的卡片网格（IconMode + LeftToRight + 8px 间距）
 - 文件夹行仍是原来的 header 绘制（圆角整行 + 📁 + 数量 + ▾ + ⋯），在两种模式下都占满整行
 - 行的绘制在 NotebookCardDelegate::paintNotebookRow()，没有缩略图（列表模式优先可读与性能）
+```
+
+### v1.6.3-v29 左树拖拽重复项
+```
+现象：点 Folders 显示左树后，拖动文件夹 A，出现两个 A。
+根因：QTreeWidget 默认拖拽带的是 Qt 自己的 item-model MIME
+      （application/x-qabstractitemmodeldatalist），Launcher 的 eventFilter
+      只认自定义 MIME 所以放行给 Qt 默认处理 → 默认的 "internal move"
+      在树里插了一份副本，而 NotebookLibrary 没变。
+修复：Launcher.cpp 内新增 FolderTree : QTreeWidget，重写 mimeTypes()/mimeData()，
+      只发出 application/x-speedynote-folder；拖放统一由 Launcher::eventFilter 处理，
+      最终只调用 NotebookLibrary::renameStarredFolder()，树由 rebuildFolderTree() 重建。
 ```
 
 ### 尚未完成 / 观察点

@@ -435,6 +435,35 @@ void Launcher::setupNavigation()
  * For section headers, returns a wide sizeHint so they span the full viewport
  * width, forcing them onto their own row in IconMode.
  */
+namespace {
+
+/// QTreeWidget's default drag carries its internal item-model MIME data, which
+/// the library knows nothing about: Qt then performed an "internal move" that
+/// inserted a copy of the row, so dragging folder A appeared to create a second
+/// A. Advertising our own MIME type keeps a single source of truth (the
+/// notebook library) and lets the Launcher's event filter do the move.
+class FolderTree : public QTreeWidget {
+public:
+    using QTreeWidget::QTreeWidget;
+
+    QStringList mimeTypes() const override
+    {
+        return {QStringLiteral("application/x-speedynote-folder")};
+    }
+
+    QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override
+    {
+        auto* mime = new QMimeData;
+        if (!items.isEmpty()) {
+            mime->setData(QStringLiteral("application/x-speedynote-folder"),
+                          items.first()->data(0, Qt::UserRole).toString().toUtf8());
+        }
+        return mime;
+    }
+};
+
+}  // namespace
+
 class CompositeTimelineDelegate : public QStyledItemDelegate {
 public:
     CompositeTimelineDelegate(NotebookCardDelegate* cardDelegate,
@@ -508,7 +537,7 @@ void Launcher::setupTimeline()
     rootLayout->setSpacing(0);
 
     m_timelineSplitter = new QSplitter(Qt::Horizontal, m_timelineView);
-    m_folderTree = new QTreeWidget(m_timelineSplitter);
+    m_folderTree = new FolderTree(m_timelineSplitter);
     m_folderTree->setHeaderHidden(true);
     m_folderTree->setRootIsDecorated(true);
     m_folderTree->setIndentation(14);
@@ -522,6 +551,8 @@ void Launcher::setupTimeline()
     m_folderTree->setContextMenuPolicy(Qt::CustomContextMenu);
     m_folderTree->setAcceptDrops(true);
     m_folderTree->setDragEnabled(true);
+    m_folderTree->setDragDropMode(QAbstractItemView::DragDrop);
+    m_folderTree->setDefaultDropAction(Qt::MoveAction);
     m_folderTree->installEventFilter(this);
 
     connect(m_folderTree, &QTreeWidget::itemClicked, this,
