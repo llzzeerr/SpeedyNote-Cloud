@@ -1,8 +1,8 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
+最近更新：2026-12-13 22:45（当天收工：v29 已发布并验证 5/5 success）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
-最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
+最新提交：4a6cf02 "launcher: stop the folder tree from duplicating a dragged row"
 最新发布：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
         更早：v1.6.3-v27 —— 修 Android/iPadOS 构建（v25/v26 移动端包缺失）
@@ -609,6 +609,44 @@ v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=co
 修复：Launcher.cpp 内新增 FolderTree : QTreeWidget，重写 mimeTypes()/mimeData()，
       只发出 application/x-speedynote-folder；拖放统一由 Launcher::eventFilter 处理，
       最终只调用 NotebookLibrary::renameStarredFolder()，树由 rebuildFolderTree() 重建。
+```
+
+### 2026-12-13 当天收工清单（这个会话做完的）
+```
+发布：v1.6.3-v15 ~ v1.6.3-v29（共 15 个版本），最新 v29 已确认 5/5 conclusion=success + 11 个产物。
+按时间倒序的主要改动：
+  v29 左树拖拽产生同名副本（QTreeWidget 自带 item-model MIME 与自定义 MIME 打架）
+  v28 List 模式：56px 行（类型图标/名称/类型/时间），QSettings launcher/list_mode
+  v27 修 Android/iPadOS 构建：QDropEvent/QMimeData 的 include 曾放在桌面专用条件块内
+  v26 WebDAV 设置从 QSettings 迁到 AppData/webdav_settings.json（原地更新不再丢账号密码）；
+      macOS 新建笔记不再弹保存对话框（自动进 AppData/notebooks，重名加 " (2)"）
+  v25 文件夹操作搬进左树（新建/重命名/删除/拖拽/计数）+ Sync 上方 Folders 折叠按钮
+  v24 左侧常驻文件夹树（QSplitter）+ 工具栏按钮 checked 高亮 + 移除 Tree 开关
+  v23 拖拽修复（事件投递给 viewport，不是 view）+ 文件夹图标 + 临时树视图 + 未保存 "*"（NavigationBar）
+  v22 拖拽移动（笔记→文件夹、文件夹→文件夹，含 subtree 校验）
+  v21 文件夹行卡片化 + 悬停高亮 + 面包屑逐级可点
+  v20 缩略图 QCache 64MB + 按显示尺寸解码（Retina 内存降 1/2~1/4）
+  v19 PDF 库（引用统计、孤立 PDF 移到 trash/pdfs、WebDavClient::moveFile 无尾斜杠）
+  v18 磁盘有笔记但库丢失时自动收养（修 iPad 重装后"库空、同步却说一切正常"）
+  v17 应用内删除笔记真的删除（deletedNotebookIds 绕过整批丢失保护）
+  v16 多级文件夹（名字即路径，folders.json 格式不变）
+  v15 文件夹删除落盘 tombstone（不再被同步拉回）+ About 显示构建名
+测试：--test-sync / --test-notebooklibrary / --test-sync-integration 全绿，
+      新增用例覆盖：文件夹删除/重建/子树、嵌套同步、整批删除 vs 防误删、库收养、
+      PDF 库孤立清理、PDF 往返、trash 收敛、并发传输。
+```
+
+### 下次开工的第一件事（按优先级）
+```
+1. [可选] 下载停滞保险：WebDavClient::downloadFile() 目前没有"无数据超时"，
+   连接建好后对端不发数据会一直挂着（只有 180s 整体看门狗兜底）。
+   建议：GET 连续 45s 收不到字节就 abort，报"下载停滞，将在下次同步重试"。
+   位置：WebDavClient::send() 里 Method::Get 分支加 QTimer(reply)，readyRead/downloadProgress 重置。
+2. 删除 Text only 按钮，合并进 List 模式；QSettings launcher/text_only=true → launcher/list_mode 迁移。
+3. 改名 + 版本体系（用户已确认要做），分三步：
+   A. 发布命名：tag/release/产物名 → speedynote-vN-YYYY-MM-DD（内部版本不动，风险低）
+   B. 显示名：窗口标题/About/安装包显示名去掉"极疾记"和 1.6.3 后缀（风险低）
+   C. 版本体系：CMake 版本日期化 + APK versionCode/deb/bundle 同步 + 升级比较规则（风险中高，单独一轮）
 ```
 
 ### 尚未完成 / 观察点
