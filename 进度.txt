@@ -1,6 +1,6 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-13
+最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
 最新发布：v1.6.3-v16（461c683）—— 多级文件夹；CI 5/5 成功，release 说明含 11 个产物 SHA-256
@@ -352,6 +352,43 @@ release 标题也应以 tag 开头（如 “1.6.3-webdav.12 — …”），不�
 - 引用数 0 的标「孤立」，同步结束轻提示；确认后 MOVE 到 trash/pdfs/<epoch>_<name>，
   与笔记同样的 30 天 / 20 条自动收敛（误删可捞回）
 - 不做静默自动删除：PDF 可能是用户留着以后再用的大文件
+```
+
+### 下一步计划（用户已批准 / 待拍板）—— 2026-12-13 收工时的状态
+```
+状态：v1.6.3-v16 已发布并可用（多级文件夹）。用户当天结束，要求把计划记在这里，下次直接照做。
+
+【已批准，尚未开工】PDF 库视图（用户原话："对的，做pdf视图"）
+目标：让 pdfs/ 不再只增不减，同时不静默删除用户文件。
+设计：
+1. 数据：WebDavClient::list("pdfs", false) 列出服务器全部 PDF（文件名形如 <sha256>_<name>.pdf）。
+2. 引用统计：扫描本地每本笔记 bundle 里的 document.json（pdf_hash / pdf_path），
+   把 sha256 前缀映射到引用该 PDF 的笔记数量与笔记者名字；本地没有的笔记无法统计，
+   所以要在同步结束后刷新，或在对话框里提示"仅统计本机已知笔记"。
+3. 列表：文件名 / 大小 / 引用数 / 最后修改时间；引用数 0 标"孤立"。
+4. 清理：选中 → 确认 → WebDavClient::moveCollection("pdfs/<name>", "trash/pdfs/<epoch>_<name>")
+   （moveCollection 支持文件，见 WebDavClient.h:83），失败不得回退 DELETE。
+5. 收敛：pruneTrash()（WebDavSyncEngine.cpp:1679）目前只清 trash/ 的直接子目录，
+   要扩展成同时清 trash/pdfs/ 下的文件，沿用 30 天 / 20 条上限（kTrashRetentionDays / kTrashMaxEntries）。
+6. 入口：Launcher 的工具栏或菜单加"PDF 库"；注意这一行已经拥挤，最好与下面的 UI 现代化一起做。
+7. 不做：静默自动删除；引用数 >0 的 PDF 一律不动。
+8. 测试：集成测试里加"删掉笔记后 PDF 变孤立 → 移入 trash/pdfs → 另一台设备仍能重新下载被引用的 PDF"。
+
+【待用户拍板】文件夹 UI 现代化（用户问："修改文件夹的易读性和现代化一点，工作量大不大"，我给了三档，他未选）
+现状问题（都已定位到文件/行号）：
+- Launcher.cpp:496 的 timelineTools 一行塞了 [Folders 模式切换][+ Folder 动作][Text only 视图选项]
+  + 右侧 addWidget(...,1) 的同步状态文字 → 三种性质混排，窄屏挤成一团。
+- 文件夹行是 TimelineDelegate.cpp:52 手工绘制的 11pt 灰字 + ▸/▾ + 下划线 + ⋯，
+  而笔记是 NotebookCardDelegate 的大缩略图卡片 → 两种视觉体系拼在一起，就是"割裂"的来源。
+- 文件夹行没有"进入"暗示、没有笔记数量、没有悬停反馈；面包屑不可点击跳级；模式状态不可见。
+- 间距/字号散落（16 边距 / 8 spacing / 11pt / HEADER_HEIGHT 各写各的），没有统一 token。
+三档估算：
+  A 纯视觉统一（工具栏分段控件 + 面包屑胶囊 + 文件夹行改卡片样式 + 统一间距）：半天，风险低。
+  B A + 交互重排（模式做成分段控件、+Folder 移到面包屑右侧、Text only 挪到右侧、
+    文件夹行整行可点进入 + 数量徽标 + 悬停高亮）：约 1 天，风险中低，需要 TimelineListView 加 hover。
+  C 文件管理器式（左侧可折叠文件夹树 + 拖拽移动 + 右侧内容区）：2–3 天，风险中高，
+    必须为 iPad 竖屏 / Android 窄屏另做抽屉式布局。
+建议：先 B，然后 PDF 库复用 B 做出来的列表行样式；两者可合成一次 release 或分 v17/v18。
 ```
 
 ### 尚未完成 / 观察点
