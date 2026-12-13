@@ -1,6 +1,6 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-14 01:05（补修云端 PDF 0 字节问题，发布 v30）
+最近更新：2026-12-14 01:20（新增一键下载页，Pages 已部署）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：4a6cf02 "launcher: stop the folder tree from duplicating a dragged row"
 最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
@@ -691,6 +691,22 @@ v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=co
       再同步 → 服务器副本恢复非空且 pdfsUploaded>=1。
 人工处置建议：如果所有设备上的副本都已经是 0 字节，只能在"还能正常打开这本 PDF 的设备"上同步一次，
       由修复逻辑把好副本推回服务器；否则需要从原始 PDF 重新导入。
+```
+
+### 一键下载页（GitHub Pages，2026-12-14）
+```
+地址：https://llzzeerr.github.io/SpeedyNote-Cloud/
+源码：docs/index.html（仓库 main 分支 /docs，Pages 已启用 legacy 构建，https 强制开启）
+行为：页面上只有一个按钮；打开时请求
+      https://api.github.com/repos/llzzeerr/SpeedyNote-Cloud/releases/latest
+      按访问者平台自动挑产物，点击按钮直接下载：
+        Android → *-arm64.apk（无则任意 apk）
+        iOS/iPadOS → *.ipa（无则 iphoneos-arm64.deb；iPadOS 13+ 用 touch 点判定）
+        macOS → arm64 / x86_64 dmg（Safari 无架构提示，用 WebGL 渲染器字符串区分 Apple/Intel）
+        Windows → amd64 exe
+        Linux → amd64 deb（无则 rpm / 任意 deb）
+      任一环节失败（API 被限流、无匹配产物）→ 退回 releases/latest 页面。
+注意：Windows/Linux 的 arm64 产物目前不会被自动选中，属于有意为之（x86_64 占绝大多数）。
 ```
 
 ### 尚未完成 / 观察点
