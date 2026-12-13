@@ -3,7 +3,8 @@ SpeedyNote WebDAV 同步 —— 进度记录
 最近更新：2026-12-13（当天收工：v16 已发布，下一步计划见文末「下一步计划」）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：461c683 "folders: nested paths, subtree delete and rename"（先前 24a8b13 文档）
-最新发布：v1.6.3-v26 —— WebDAV 设置改存数据目录（更新不再丢账号密码）+ Mac 新建笔记不再问路径 + 按钮/拖拽提示
+最新发布：v1.6.3-v27 —— 修 Android/iPadOS 构建（v25/v26 移动端包缺失）
+        更早：v1.6.3-v26 —— WebDAV 设置改存数据目录（更新不再丢账号密码）+ Mac 新建笔记不再问路径 + 按钮/拖拽提示
         更早：v1.6.3-v25 —— 文件夹操作搬进左树（新建/重命名/删除/拖拽）+ 左树可折叠 + 右侧文件夹行重排
         更早：v1.6.3-v24 —— 左侧文件夹树（文件管理器布局）+ 按钮按下有高亮 + 移除 Tree 开关
         更早：v1.6.3-v23 —— 拖拽修复（viewport 事件路由）+ 文件夹图标 + 可选树状视图 + 未保存标记
@@ -571,6 +572,19 @@ Android/Mac 都能看到，但 iPad 的同步状态显示正常、什么也不�
 3. 左侧 Folders 按钮改为非 checkable 的普通按钮（原来一直高亮，看不出是开关），
    点击时切换左树显隐并把 splitter 尺寸归位。
 4. 列表 tooltip 说明"把笔记拖到文件夹上即可归档"，降低拖拽的发现成本。
+```
+
+### 教训：CI 轮询必须看 conclusion（v1.6.3-v27）
+```
+v25/v26 的 Android 与 iPadOS 构建失败，但我的轮询只检查 status=completed，
+于是误报"5 平台全部成功"，v26 release 只有 7 个产物（缺 APK/IPA）。
+根因：Launcher.cpp 里 QDropEvent/QMimeData 的 include 被放在
+      #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS) 块内，
+      而 v25 新增的「拖到左树」代码在所有平台都编译。
+      桌面 Qt6.8 间接引入这两个头 → 本地过；移动端 Qt6.9.3 只有前向声明 → 编译失败。
+      修复：两个头改成无条件包含（v27）。
+以后发布前检查：gh run list --json conclusion，必须 5 个都是 success；
+      并核对 gh api .../releases/tags/<tag> --jq '.assets|length' == 11。
 ```
 
 ### 尚未完成 / 观察点
