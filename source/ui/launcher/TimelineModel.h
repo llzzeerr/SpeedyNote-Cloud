@@ -56,7 +56,19 @@ public:
         LastAccessedRole,
     };
 
+    /**
+     * @brief How the timeline groups notebooks.
+     *
+     * Date keeps the historical Today/Yesterday/... sections; Folder groups by
+     * the library folders (and an Unfiled section), which is what the user
+     * manages when the library grows.
+     */
+    enum class Grouping { Date, Folder };
+
     explicit TimelineModel(QObject* parent = nullptr);
+
+    void setGrouping(Grouping grouping);
+    Grouping grouping() const { return m_grouping; }
     
     // QAbstractListModel interface
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
@@ -128,6 +140,8 @@ private:
      * Groups notebooks by section and inserts section headers.
      */
     void buildDisplayList();
+    /// Build sections from library folders, with Unfiled last.
+    void buildFolderList();
     
     /**
      * @brief Schedule timer to fire at next midnight for date rollover refresh.
@@ -142,6 +156,7 @@ private:
     };
     
     QList<DisplayItem> m_items;
+    Grouping m_grouping = Grouping::Date;
     
     // Date tracking for automatic refresh
     QTimer* m_midnightTimer = nullptr;  ///< Timer that fires at midnight

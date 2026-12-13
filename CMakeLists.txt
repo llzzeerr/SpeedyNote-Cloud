@@ -1234,6 +1234,16 @@ if(ANDROID)
         qt_policy(SET QTP0002 NEW)
     endif()
     
+    # Android only installs over an existing app (keeping its data, and with it
+    # the WebDAV settings) when versionCode is not lower. Derive it from the
+    # project version, with an offset for rebuilds of the same version such as
+    # the .6 of a v1.6.3-webdav.6 tag.
+    set(ANDROID_VERSION_CODE_OFFSET "0" CACHE STRING
+        "Added to the Android versionCode; bump it for releases of the same version")
+    math(EXPR ANDROID_VERSION_CODE
+         "${PROJECT_VERSION_MAJOR} * 1000000 + ${PROJECT_VERSION_MINOR} * 10000 + ${PROJECT_VERSION_PATCH} * 100 + ${ANDROID_VERSION_CODE_OFFSET}")
+    message(STATUS "📦 Android versionCode ${ANDROID_VERSION_CODE}")
+
     # Generate AndroidManifest.xml with version from CMake, then point
     # the Android deploy tool at the configured copy.
     set(ANDROID_CONFIGURED_DIR "${CMAKE_CURRENT_BINARY_DIR}/android-configured")

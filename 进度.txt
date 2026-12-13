@@ -113,12 +113,23 @@ SpeedyNote WebDAV 同步 —— 进度记录
 5. Windows / Linux / macOS 回归一次 UI，确认非移动端仍是模态 exec() 行为
 6. 如有必要更新 README 的 WebDAV 章节与 docs/*_BUG_TRACKING.md
 
+单位电脑无法访问 GitHub 时的更新方式：
+- 在家下载后 U 盘带过去，安装包覆盖安装即可（设置保留）
+- 或用 gh-proxy 类镜像：https://ghproxy.net/https://github.com/... （按需回源，新发布立即可用）
+- 下载后在 Release 说明里核对 SHA-256（GitHub API 的 asset digest 已附在说明中）
+
 发新版的方法（下次照做）：
   git tag -a v1.6.3-webdav.N -m "..." HEAD
   git push public v1.6.3-webdav.N
   # 5 个 workflow 会各自构建并上传产物到该 tag 的 release（约 10-15 分钟）
   gh release edit v1.6.3-webdav.N -R llzzeerr/SpeedyNote-Cloud \
       --title "..." --notes-file notes.md
+
+## 已完成的增强（v1.6.3-webdav.7 起）
+- 提速：文件传输 4 路并发、目录列举 4 路并发、已有目录不再重复 MKCOL
+- 显示：标题栏/搜索结果/文件夹头/导航按钮/PDF 来源表格 长名字改为省略或固定列宽，不再硬裁
+- 文件夹：Launcher 时间线新增 Folders 分组开关与 + Folder；任意笔记都可 Move to Folder
+- 原地更新：Android versionCode 由版本+发布序号推导（CI 从 tag 尾号取），覆盖安装不再丢数据
 
 ## 已发布 Release
 tag: v1.6.3-webdav.6（提交 ba8839e），https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-webdav.6

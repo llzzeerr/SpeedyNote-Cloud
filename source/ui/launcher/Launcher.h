@@ -7,6 +7,7 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QPointer>
+#include <QToolButton>
 #include <QPropertyAnimation>
 #include <QFrame>
 
@@ -199,6 +200,8 @@ private:
     QWidget* m_timelineView = nullptr;
     TimelineListView* m_timelineList = nullptr;
     TimelineModel* m_timelineModel = nullptr;
+    QToolButton* m_groupByFolderBtn = nullptr;
+    QToolButton* m_newFolderBtn = nullptr;
     TimelineDelegate* m_timelineDelegate = nullptr;  // For section headers only
     
     // Timeline select mode header (L-007)

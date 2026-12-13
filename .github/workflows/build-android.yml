@@ -117,6 +117,17 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
 
+          # Android refuses an install over an existing app when versionCode is
+          # lower, and equal codes confuse some OEM installers. The version
+          # alone is not enough: several builds share one version (e.g.
+          # v1.6.3-webdav.6), so add the tag's trailing number as an offset.
+          if [[ "${GITHUB_REF_NAME}" =~ \.([0-9]+)$ ]]; then
+            VERSION_CODE_OFFSET="${BASH_REMATCH[1]}"
+          else
+            VERSION_CODE_OFFSET=$(( GITHUB_RUN_NUMBER % 100 ))
+          fi
+          echo "versionCode offset: ${VERSION_CODE_OFFSET}"
+
           # Decide signing mode
           if [[ "${{ steps.signing.outputs.available }}" == "true" ]]; then
             SIGN_FLAG="--release"
@@ -137,6 +148,7 @@ jobs:
               -e RELEASE_KEY_ALIAS="${{ secrets.ANDROID_KEY_ALIAS }}" \
               -e RELEASE_STORE_PASS="${{ secrets.ANDROID_STORE_PASSWORD }}" \
               -e RELEASE_KEY_PASS="${{ secrets.ANDROID_KEY_PASSWORD }}" \
+              -e ANDROID_VERSION_CODE_OFFSET="${VERSION_CODE_OFFSET}" \
               ${{ steps.docker-tag.outputs.tag }} \
               bash -c "rm -rf android/build-app/android-build && ./android/build-speedynote.sh --apk --${ARCH} ${SIGN_FLAG}"
 

@@ -4,6 +4,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QFileInfo>
+#include <QHash>
 #include <QLocale>
 #include <QTime>
 
@@ -162,6 +163,15 @@ QHash<int, QByteArray> TimelineModel::roleNames() const
     return roles;
 }
 
+void TimelineModel::setGrouping(Grouping grouping)
+{
+    if (m_grouping == grouping) {
+        return;
+    }
+    m_grouping = grouping;
+    reload();
+}
+
 void TimelineModel::reload()
 {
     beginResetModel();
@@ -233,6 +243,11 @@ void TimelineModel::buildDisplayList()
     
     // Track the date when sections were computed
     m_lastKnownDate = QDate::currentDate();
+
+    if (m_grouping == Grouping::Folder) {
+        buildFolderList();
+        return;
+    }
     
     QList<NotebookInfo> notebooks = NotebookLibrary::instance()->recentNotebooks();
     
@@ -261,6 +276,47 @@ void TimelineModel::buildDisplayList()
         item.sectionName = section;
         item.notebook = notebook;
         m_items.append(item);
+    }
+}
+
+void TimelineModel::buildFolderList()
+{
+    NotebookLibrary* library = NotebookLibrary::instance();
+    const QList<NotebookInfo> notebooks = library->recentNotebooks();
+    // The library keeps the folder order, including folders that are still
+    // empty, so a folder shows up as soon as it is created.
+    const QStringList folders = library->starredFolders();
+
+    QHash<QString, QList<NotebookInfo>> byFolder;
+    QList<NotebookInfo> unfiled;
+    for (const NotebookInfo& notebook : notebooks) {
+        if (!notebook.starredFolder.isEmpty()
+            && folders.contains(notebook.starredFolder)) {
+            byFolder[notebook.starredFolder].append(notebook);
+        } else {
+            unfiled.append(notebook);
+        }
+    }
+
+    auto appendSection = [this](const QString& title, const QList<NotebookInfo>& members) {
+        DisplayItem header;
+        header.isHeader = true;
+        header.sectionName = title;
+        m_items.append(header);
+        for (const NotebookInfo& notebook : members) {
+            DisplayItem item;
+            item.isHeader = false;
+            item.sectionName = title;
+            item.notebook = notebook;
+            m_items.append(item);
+        }
+    };
+
+    for (const QString& folder : folders) {
+        appendSection(folder, byFolder.value(folder));
+    }
+    if (!unfiled.isEmpty()) {
+        appendSection(tr("Unfiled"), unfiled);
     }
 }
 

@@ -193,6 +193,38 @@ SPEEDYNOTE_SYNC_HOME=/tmp/sync-debug \
 
 All of these require a debug build (`-DENABLE_DEBUG_OUTPUT=ON`).
 
+## Organising a large library
+
+The Launcher can group notebooks by folder instead of by date: press **Folders**
+above the timeline, then use a notebook's **Move to Folder** menu (or
+**+ Folder** to create one). Folders are stored in the notebook library, so they
+are per device and are not part of WebDAV sync.
+
+---
+
+## Updating
+
+Your settings — including the WebDAV account and sync state — live outside the
+application bundle, so updating in place keeps them. There is no need to
+uninstall or to re-enter the password.
+
+- **macOS**: open the DMG and replace the app in `/Applications`.
+- **Windows**: run the new installer; it upgrades the existing installation.
+  Settings stay in `HKCU\Software\SpeedyNote`.
+- **Linux**: install the new `.deb`/`.rpm` over the old package.
+- **Android**: install the new APK over the installed one. The signing key is
+  unchanged and `versionCode` increases with every release, so Android accepts
+  it as an update. Do not uninstall first.
+- **iPadOS**: install the IPA over the existing app (TrollStore **Install**,
+  AltStore **Update**). Never delete the app first: that deletes its data
+  container, including the saved WebDAV settings.
+
+A machine that cannot reach GitHub does not have to: download the release
+elsewhere and carry the file over, or fetch it through a GitHub proxy such as
+`https://ghproxy.net/https://github.com/...` (third-party mirror; proxies fetch
+on demand, so a brand-new release works immediately). Verify the download
+against the SHA-256 listed with the release before running it.
+
 ---
 
 ## Building From Source

@@ -492,6 +492,63 @@ void Launcher::setupTimeline()
     cardDelegate->setDarkMode(isDarkMode());
     m_timelineDelegate->setDarkMode(isDarkMode());
     
+    // Grouping controls: folders are the way to keep a growing library
+    // navigable, so they must be reachable without starring anything first.
+    auto* timelineTools = new QHBoxLayout();
+    timelineTools->setContentsMargins(0, 0, 0, 8);
+    timelineTools->setSpacing(8);
+
+    m_groupByFolderBtn = new QToolButton(m_timelineView);
+    m_groupByFolderBtn->setCheckable(true);
+    m_groupByFolderBtn->setText(tr("Folders"));
+    m_groupByFolderBtn->setToolTip(
+        tr("Group notebooks by folder instead of by date"));
+    timelineTools->addWidget(m_groupByFolderBtn);
+
+    m_newFolderBtn = new QToolButton(m_timelineView);
+    m_newFolderBtn->setText(tr("+ Folder"));
+    m_newFolderBtn->setToolTip(tr("Create a folder to organise your notebooks"));
+    timelineTools->addWidget(m_newFolderBtn);
+    timelineTools->addStretch();
+    layout->addLayout(timelineTools);
+
+    {
+        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        const bool byFolder =
+            settings.value(QStringLiteral("launcher/group_by_folder"), false).toBool();
+        m_groupByFolderBtn->setChecked(byFolder);
+        m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
+                                              : TimelineModel::Grouping::Date);
+    }
+
+    connect(m_groupByFolderBtn, &QToolButton::toggled, this, [this](bool byFolder) {
+        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        settings.setValue(QStringLiteral("launcher/group_by_folder"), byFolder);
+        if (m_timelineModel) {
+            m_timelineModel->setGrouping(byFolder ? TimelineModel::Grouping::Folder
+                                                  : TimelineModel::Grouping::Date);
+        }
+    });
+
+    connect(m_newFolderBtn, &QToolButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, tr("New Folder"), tr("Folder name:"), QLineEdit::Normal,
+            QString(), &ok);
+        if (!ok || name.trimmed().isEmpty()) {
+            return;
+        }
+        NotebookLibrary::instance()->createStarredFolder(name.trimmed());
+        // Show the folder that was just created; otherwise nothing appears to
+        // happen because the date grouping has no folder sections.
+        if (m_groupByFolderBtn && !m_groupByFolderBtn->isChecked()) {
+            m_groupByFolderBtn->setChecked(true);
+        }
+        if (m_timelineModel) {
+            m_timelineModel->reload();
+        }
+    });
+
     // Create list view (configured in constructor for IconMode grid layout)
     m_timelineList = new TimelineListView(m_timelineView);
     m_timelineList->setObjectName("TimelineList");
@@ -1008,9 +1065,11 @@ void Launcher::showNotebookContextMenu(const QString& bundlePath, const QPoint& 
     // Find notebook info - copy the data we need since recentNotebooks() returns by value
     // (taking address of elements in the returned copy would be a use-after-free bug)
     bool isStarred = false;
+    QString currentFolder;
     for (const NotebookInfo& nb : lib->recentNotebooks()) {
         if (nb.bundlePath == bundlePath) {
             isStarred = nb.isStarred;
+            currentFolder = nb.starredFolder;
             break;
         }
     }
@@ -1025,13 +1084,15 @@ void Launcher::showNotebookContextMenu(const QString& bundlePath, const QPoint& 
     
     menu.addSeparator();
     
-    // Move to folder submenu (only show if starred)
-    if (isStarred) {
+    // Folders are the library's only structure, so every notebook can be
+    // filed whether or not it was starred first.
+    {
         QMenu* folderMenu = menu.addMenu(tr("Move to Folder"));
         ThemeColors::styleMenu(folderMenu, isDarkMode());
         
         // Unfiled option
         QAction* unfiledAction = folderMenu->addAction(tr("Unfiled"));
+        unfiledAction->setEnabled(!currentFolder.isEmpty());
         connect(unfiledAction, &QAction::triggered, this, [bundlePath]() {
             NotebookLibrary::instance()->setStarredFolder(bundlePath, QString());
         });
