@@ -554,15 +554,31 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
     QDir().mkpath(tempDir);
     const QString tempPath = tempDir + QStringLiteral("/folders.json");
 
-    auto localAndLocalAssignments = []() {
+    auto localAndLocalAssignments = [this]() {
+        NotebookLibrary* library = NotebookLibrary::instance();
         QJsonArray folders;
-        for (const QString& folder : NotebookLibrary::instance()->starredFolders()) {
+        for (const QString& folder : library->starredFolders()) {
             folders.append(folder);
         }
+
+        // Library entries written by older builds can lack a notebook id, and
+        // ensureNotebookId() writes the id into document.json without
+        // refreshing them. The scan of this run always has the real id, so map
+        // folder -> bundle path -> id from there.
+        QHash<QString, QString> folderByPath;
+        for (const NotebookInfo& info : library->recentNotebooks()) {
+            if (!info.starredFolder.isEmpty()) {
+                folderByPath.insert(QFileInfo(info.bundlePath).absoluteFilePath(),
+                                    info.starredFolder);
+            }
+        }
+
         QJsonObject assignments;
-        for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
-            if (!info.starredFolder.isEmpty() && !info.documentId.isEmpty()) {
-                assignments[info.documentId] = info.starredFolder;
+        for (auto it = m_local.constBegin(); it != m_local.constEnd(); ++it) {
+            const QString folder =
+                folderByPath.value(QFileInfo(it.value().bundlePath).absoluteFilePath());
+            if (!folder.isEmpty()) {
+                assignments[it.key()] = folder;
             }
         }
         return qMakePair(folders, assignments);
@@ -586,7 +602,8 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
                 remote = doc.object();
             }
         } else if (status != 404 && !m_cancelled) {
-            appendLog(QStringLiteral("folders.json not read (status %1)").arg(status));
+            addWarning(tr("Could not read the folder layout from the server (status %1).")
+                           .arg(status));
         }
 
         // Union of folder names: a folder only disappears when the user removes
@@ -623,19 +640,25 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
                 library->createStarredFolder(name);
             }
         }
-        for (auto it = m_folderAssignments.constBegin();
-             it != m_folderAssignments.constEnd(); ++it) {
-            const QString path = m_state.notebooks.value(it.key()).localPath;
-            for (const NotebookInfo& info : library->recentNotebooks()) {
-                if (info.bundlePath != path) {
-                    continue;
-                }
-                if (info.starredFolder != it.value()) {
-                    library->setStarredFolder(info.bundlePath, it.value());
-                }
-                break;
+        // Apply by bundle path: the baseline may not know this notebook yet
+        // (never synced here), but the scan of this run does.
+        QHash<QString, QString> pathById;
+        for (auto it = m_local.constBegin(); it != m_local.constEnd(); ++it) {
+            pathById.insert(QFileInfo(it.value().bundlePath).absoluteFilePath(), it.key());
+        }
+        for (const NotebookInfo& info : library->recentNotebooks()) {
+            const QString id = pathById.value(QFileInfo(info.bundlePath).absoluteFilePath());
+            if (id.isEmpty() || !m_folderAssignments.contains(id)) {
+                continue;
+            }
+            const QString folder = m_folderAssignments.value(id);
+            if (!folder.isEmpty() && info.starredFolder != folder) {
+                library->setStarredFolder(info.bundlePath, folder);
             }
         }
+        appendLog(QStringLiteral("folders: %1 folder(s), %2 assignment(s)")
+                      .arg(mergedFolders.size())
+                      .arg(m_folderAssignments.size()));
 
         QJsonObject merged;
         merged[QStringLiteral("version")] = 1;
@@ -655,9 +678,12 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         out.write(QJsonDocument(merged).toJson(QJsonDocument::Indented));
         out.close();
         m_client->uploadFile(QStringLiteral("folders.json"), tempPath, nullptr,
-                             [this, done](bool, const QString& error, int) {
-            if (!error.isEmpty()) {
-                appendLog(QStringLiteral("folders.json upload failed: ") + error);
+                             [this, done](bool ok, const QString& error, int) {
+            if (!ok) {
+                // Losing this silently would leave the user believing folders
+                // travel between devices when they do not.
+                addWarning(tr("Could not save the folder layout on the server: %1")
+                               .arg(error));
             }
             done();
         });

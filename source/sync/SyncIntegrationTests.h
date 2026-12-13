@@ -837,6 +837,50 @@ inline bool testFolderLayoutSyncs()
     return ok;
 }
 
+
+inline bool testFolderAssignmentWithoutLibraryId()
+{
+    qDebug() << "=== Integration: folder assignment uploads for a notebook without a library id ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    // Older bundles carry no notebook_id, so the library entry has none either.
+    // ensureNotebookId() adds one during sync but does not refresh the library,
+    // which used to drop the assignment on the floor.
+    const QString documentId = QStringLiteral("61616161-6161-6161-6161-616161616161");
+    const QString bundlePath =
+        QDir(notebooksDir()).absoluteFilePath(QStringLiteral("Legacy.snb"));
+    QDir(bundlePath).removeRecursively();
+    QDir().mkpath(bundlePath);
+    writeFile(bundlePath + QStringLiteral("/document.json"),
+              QByteArray("{\"name\":\"Legacy\",\"mode\":\"paged\"}"));
+    writeFile(bundlePath + QStringLiteral("/pages/page-1.json"),
+              QByteArray("{\"page\":1}"));
+
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    NotebookLibrary::instance()->createStarredFolder(QStringLiteral("Reading"));
+    NotebookLibrary::instance()->setStarredFolder(bundlePath,
+                                                  QStringLiteral("Reading"));
+
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("sync succeeded"));
+    const QJsonObject layout =
+        QJsonDocument::fromJson(server.data(QStringLiteral("folders.json"))).object();
+    const QJsonObject assignments = layout.value(QStringLiteral("assignments")).toObject();
+    ok &= check(assignments.size() == 1,
+                QStringLiteral("one assignment uploaded, got %1").arg(assignments.size()));
+    const QString uploadedId = readJson(bundlePath + QStringLiteral("/document.json"))
+                                   .value(QStringLiteral("notebook_id")).toString();
+    ok &= check(!uploadedId.isEmpty(), QStringLiteral("notebook got an id"));
+    ok &= check(assignments.value(uploadedId).toString() == QStringLiteral("Reading"),
+                QStringLiteral("assignment uses the id written to document.json"));
+    Q_UNUSED(documentId);
+    return ok;
+}
+
 inline bool testRemoteEditPullsDown()
 {
     qDebug() << "=== Integration: remote edit downloads ===";
@@ -1254,6 +1298,7 @@ inline bool runAllTests()
     success &= testDeletedNotebookGoesToServerTrash();
     success &= testWipedLibraryRestores();
     success &= testFolderLayoutSyncs();
+    success &= testFolderAssignmentWithoutLibraryId();
     success &= testRemoteEditPullsDown();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();
