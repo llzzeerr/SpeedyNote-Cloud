@@ -1,6 +1,6 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-14 01:20（新增一键下载页，Pages 已部署）
+最近更新：2026-12-16 23:50（按用户 12 条问题清单修同步/字体/UI，详见文末）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
 最新提交：4a6cf02 "launcher: stop the folder tree from duplicating a dragged row"
 最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
@@ -753,15 +753,15 @@ P0  下载速度实测（用户明确要求：**先不改下载逻辑**，等数
         单个 PDF = 一条 HTTP GET = 单条 TCP 流，无分段、无续传、无压缩收益；
         多文件时才用并发（kMaxParallelTransfers=4）；PDF 内容寻址，同设备只下一次。
 
-P1  [ ] 下载停滞保险（45s 无字节 → abort 并提示"下载停滞，将在下次同步重试"）
-        位置：WebDavClient::send() 的 Method::Get 分支，QTimer(reply)，readyRead/downloadProgress 重置
-P1  [ ] 删除 Text only 按钮，统一进 List 模式；迁移 QSettings launcher/text_only → launcher/list_mode
-P1  [ ] iPad / Android 窄屏控件文字被遮挡
+P1  [x] 下载停滞保险（45s 无字节 → abort 并提示"下载停滞，将在下次同步重试"）—— 2026-12-16
+        实现位置：WebDavClient::send() 的 Method::Get 分支，QTimer(reply)，readyRead/downloadProgress 重置
+P1  [x] 删除 Text only 按钮，统一进 List 模式；迁移 QSettings launcher/text_only → launcher/list_mode —— 2026-12-16
+P1  [~] iPad / Android 窄屏控件文字被遮挡（2026-12-16 修了文本格式栏；Launcher 工具栏待自适应）
         做法：工具栏按钮（Folders/Date/List/PDF library/+ Folder）图标优先或自适应宽度，
               文字一律 elidedText + tooltip；左树节点同样处理
         文件：Launcher.cpp（timelineTools 构建）、TimelineDelegate.cpp、NavigationBar.cpp
-P1  [ ] 最右侧内容区继续现代化：列头可点排序 + 行内 ⋯ 菜单 + 可选小缩略图
-        （List 模式已可用，但还缺文件管理器该有的这三样）
+P1  [~] 最右侧内容区继续现代化：列头可点排序 + 行内 ⋯ 菜单 + 可选小缩略图
+        （2026-12-16 已做列头可点排序；行内 ⋯ 菜单、可选小缩略图仍缺）
 
 P2  改名 + 版本体系（用户已批准，分三步，别一次做完）
     A [ ] 发布命名：tag/release/产物名 → speedynote-vN-YYYY-MM-DD（内部版本不动，低风险）
@@ -785,4 +785,88 @@ P2  [ ] 性能：libraryChanged → 全量 reload 改差量更新；
                        设备下行 → 应用实现。
 家宽自建服务器特别注意：数据要**从你家上传**才能给你下，家里上行 30~50 Mbit 就是天花板（4~6 MB/s）。
 结论复用：换线路/换提供商的收益远大于改客户端；除非 curl 明显快于应用，否则不引入 Range 分段。
+```
+
+### 2026-12-16 会话：按用户 12 条问题清单开工（进行中）
+```
+用户要求：每次干活都要写进本文件并维护 TODO，已照做。
+
+已完成（本地 cmake --build build-webdav 通过，仅历史 deprecated 警告）：
+
+1. WebDAV GET 停滞保险（原 TODO P1）
+   WebDavClient.cpp：每个 GET 挂 45s 单发 QTimer，readyRead/downloadProgress 重置；
+   45s 内一个字节都收不到就 abort，错误文案明确写"下次同步重试"。
+   这补上了 kTransferTimeoutMs=60s 只管整体、不管"连着但不吐数据"的缺口。
+
+2. PDF 下载后自动绑定（用户问题 1）
+   WebDavSyncEngine::downloadMissingPdfs() 原来在没有待下载 PDF 时直接 done()，
+   导致"文件已经在磁盘上但 document.json 仍指向别的设备路径"永远不会被 patch。
+   现在无论有没有 transfer，都会对全部本地 bundle 跑 patchPdfPaths()。
+
+3. 长 PDF 名进度不可读（用户问题 4）
+   SyncUiController::onProgress() 对 detail 做 ElideMiddle（按对话框宽度，最少 220px），
+   完整文本放到 tooltip（触屏长按可见），百分比在末尾保留。
+
+4. 字体/不透明度可持久化（用户问题 2）
+   TextBoxObject 新增 DefaultTextStyle + loadDefaultStyle/saveDefaultStyle，
+   落在 QSettings text/default* 键（字号/字体/文字色/背景色/背景不透明度/边框）。
+   DocumentViewport::createTextBoxAtRect() 用保存的样式代替硬编码 16 和固定 alpha；
+   背景色以保存值为准，未保存时跟随页面底色，再套保存的 alpha。
+   TextBoxFormatBar::finishInteraction(true) 记住最后一次接受的样式。
+
+5. 格式栏窄屏遮挡（用户问题 6）
+   TextBoxFormatBar 改成 QVBoxLayout + 两行 QHBoxLayout：
+   父窗口（viewport）宽度 < 760px 时隐藏 Size/Opacity 文字标签、缩小控件并拆成两行，
+   宽窗口仍是一行。DocumentViewport::resizeEvent() 主动触发 reflow，
+   避免 placeFloatingBar 按 sizeHint 改宽度造成"一旦紧凑就回不去"。
+
+6. 右侧笔记面板初始为空 / 点两次才出现（用户问题 3 的一部分）
+   Launcher 初始化只 setChecked(listMode)，没有把 QListView 切到 ListMode：
+   持久化 list_mode=true 时 delegate 画行、view 还是 icon grid，显示异常。
+   现在启动即套用 view/flow/wrapping/grid/spacing，并迁移旧的 text_only=true。
+   Text only 按钮删除，功能并入 List（工具栏少一个按钮，窄屏更宽）。
+   MainWindow：右侧面板可见状态持久化 ui/rightSidebarVisible；快捷键
+   view.right_sidebar 改为走完整 toggle 路径（恢复宽度 + refreshNotesOutline + 存状态）。
+
+待办 / 需要用户确认：
+   - 问题 3 的"中间页面管理器功能缺失"和问题 8"最右侧 UI 非常不完善"描述太笼统，
+     本轮只修了可复现的初始显示 bug；需要用户指出具体缺哪个功能/哪块 UI。
+   - 问题 5/9 的多线程分块下载：按老结论先测速（见 TODO 总表 P0），未改下载逻辑。
+   - 问题 7/10/11/12 仍是结论/方案，见下一节。
+   - 尚未跑 --test-sync / --test-sync-integration，尚未提交 git。
+```
+
+### 2026-12-16 续：列表排序、测速脚本与协议结论
+```
+7. 列表管理器"功能不完整"的第一块：列头可点排序
+   TimelineModel 新增 SortKey {Date, Name, Type} + setSortKey()/sortDescending()，
+   在各分组/日期 section 内稳定排序（Date=按访问时间，Name=按名称，Type=画布/PDF/普通）。
+   Launcher List 模式新增 [Name] [Type] [Modified] 表头，点击切换升/降序，
+   存 QSettings launcher/sort_key + launcher/sort_descending；表头只在 List 模式显示。
+   行内 ⋯ 菜单仍未做（见 TODO）。
+
+8. 单位电脑偶发 "HTTP/2 protocol error"
+   用户重启 WiFi 后恢复，判定为网络/代理侧问题，不是应用逻辑错误。
+   加了一个隐藏开关（不做 UI）：QSettings SpeedyNote/App 的 webdav/forceHttp1=true
+   会在每个请求上设置 QNetworkRequest::Http2AllowedAttribute=false，强制 HTTP/1.1。
+   只有该错误复现时才建议打开；默认不动。
+
+9. Koofr / 大 PDF 下载慢：先测速再决定（用户问题 7/9）
+   新增 tools/webdav_speedtest.py：读取 AppData/webdav_settings.json（含密码反混淆），
+   PROPFIND pdfs/ 找最大 PDF，用 curl 直接下到 /dev/null，输出 MiB/s 与 Mbit/s。
+   默认 macOS 路径；其他平台 --settings 指定，或 --url/-u/-p 手动传入。
+   判定规则（写死在脚本输出里）：curl ≈ 应用 → 服务端/上行带宽限制，不动客户端；
+   curl » 应用 → 才做 Range 分段并发（206 + ETag + If-Range，拼接后校验总大小）。
+   在此之前不改下载逻辑：单个 PDF 仍是一条 GET/一条 TCP 流，多文件之间才是 4 并发。
+
+10. 协议迁移（用户问题 11）
+    WebDAV 本身不是"只能单线程"：单文件慢是因为客户端一条 GET 对应一条 TCP 流；
+    多文件已并发（kMaxParallelTransfers=4）。换 SFTP/S3 需要服务端和鉴权都换，
+    不是换个 URL 就能完成；Koofr 的多线程私有 API 还要 OAuth 与单独适配。
+    结论：现阶段保留 WebDAV；若以后自建 SFTP/S3 后端，先把传输层抽象成接口，
+    再逐步迁移，不要为 Koofr 单独写死一条路径。等 infinicloud 支持再说。
+
+11. Markdown 表格（用户问题 12）
+    用户已自行判断：Markdown 表格性能不划算，继续用图片（10GB 足够）。
+    本轮不做 Markdown 表格支持。
 ```
