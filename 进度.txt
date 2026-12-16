@@ -1,11 +1,12 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 00:10（新分支 fix/rightmost-file-manager-list 修"List 要点两次" + 回归测试 + 代码总览 + 发版，详见文末）
-分支：fix/rightmost-file-manager-list（从 feature/webdav-sync 切出）
+最近更新：2026-12-17 01:10（v1.6.3-v31 已发布，10 资产 + SHA-256；macOS arm64 重跑中，详见文末）
+分支：fix/rightmost-file-manager-list（从 feature/webdav-sync 切出，已推送 public）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
-最新提交：f46be1d "test: add launcher list-mode first-paint regression"
-        更早：2110cf8 launcher（修 List 两次点击）、923a39e+f18ba2e docs、8a31b37 docs、b4e9478 ui、60e2591 sync
-        本分支领先 public/main 8 个提交
+最新提交：8914adf "docs: record v1.6.3-v31 release status and macOS arm64 rerun"
+        更早：834705b build（include 移入 debug guard）、f46be1d test、2110cf8 launcher（修 List 两次点击）
+        Tag v1.6.3-v31 打在 987566d；分支领先该 tag 2 个提交（仅 build/docs，不影响功能）
+        本分支领先 public/main 12 个提交；主干 main / public/main 未改动
 最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
         更早：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
