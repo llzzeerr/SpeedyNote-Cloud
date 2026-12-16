@@ -1,10 +1,11 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-16 23:56（按用户 12 条问题清单修同步/字体/UI，详见文末）
-分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
-最新提交：f18ba2e "docs: record verification status and remaining questions"
-        更早：8a31b37 docs、b4e9478 ui、60e2591 sync（本轮）
-        分支 ahead 4（本地提交未推送）
+最近更新：2026-12-17 00:10（新分支 fix/rightmost-file-manager-list 修"List 要点两次" + 回归测试 + 代码总览 + 发版，详见文末）
+分支：fix/rightmost-file-manager-list（从 feature/webdav-sync 切出）
+上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
+最新提交：f46be1d "test: add launcher list-mode first-paint regression"
+        更早：2110cf8 launcher（修 List 两次点击）、923a39e+f18ba2e docs、8a31b37 docs、b4e9478 ui、60e2591 sync
+        本分支领先 public/main 8 个提交
 最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
         更早：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
@@ -893,4 +894,42 @@ P2  [ ] 性能：libraryChanged → 全量 reload 改差量更新；
   - 用户问题 8："最右侧 UI 非常不完善"——请给出具体缺的控件或截图。
   - 行内 ⋯ 菜单、可选小缩略图（TODO P1 剩余两项）未做。
   - Range 分段并发下载未做：先跑 tools/webdav_speedtest.py 对照应用日志再决定。
+```
+
+### 2026-12-17 会话：修"最右侧文件管理器 List 要点两次才显示"（新分支）
+```
+用户要求：单独开分支干活、不碰主干；本会话后用户授权自行 push / 更新 release / 完善测试。
+新分支：fix/rightmost-file-manager-list（从 feature/webdav-sync 切出，基线 = public/main 3d3aa6b）。
+
+根因（关键）：
+  全局唯一的 "List" 按钮在 Launcher（splitter 右侧的 notebook 列表）。
+  持久化 launcher/list_mode=true 时，构造里只 setChecked(true) + delegate->setRowMode(true)，
+  但把 QListView 切到 ListMode 的启动分支里没有触发 model->reload()/doItemsLayout()，
+  delegate 的新尺寸（row 模式宽度 0/高度 ROW_HEIGHT）没被重新查询 → 首屏是空网格。
+  按钮却显示"已选中"，于是用户第一次点 List = 取消（看不出变化），第二次点 = 真正进列表。
+  切换路径（toggled）里有 reload 所以正常 —— 两条路径不一致就是 bug。
+
+修复（提交 2110cf8）：
+  新增 Launcher::applyListMode(bool) 作为唯一入口，同步 按钮 tooltip / delegate rowMode /
+  sort header 可见性 / view 的 viewMode+flow+wrapping+grid+spacing，并强制
+  doItemsLayout()+viewport()->update()+model->reload()；启动和 toggle 都走它。
+
+回归测试（提交 f46be1d）：
+  新增 source/ui/launcher/LauncherListModeTests.h + --test-launcher-list-mode。
+  QSettings 重定向到临时目录隔离，offscreen 构造真实 Launcher：
+   - 持久化 list_mode=true：启动即 ListMode / 不 wrap / TopToBottom（首屏可见，无需第二次点击）
+   - 单次 click 双向切换 IconMode <-> ListMode
+  结果 2 passed / 0 failed。
+
+代码总览：通读本轮全部改动（WebDAV 停滞定时器、PDF 重绑定、默认文本样式、格式栏两行
+  reflow、List 排序、右侧栏持久化、进度省略）——未发现需紧急修复的严重问题。
+
+全量测试（offscreen，均通过）：
+  --test-sync ALL PASSED
+  --test-notebooklibrary PASSED
+  --test-sync-integration ALL PASSED
+  --test-actionbars 3 passed
+  --test-textboxobject PASSED
+  --test-linkobject ALL PASSED
+  --test-launcher-list-mode 2 passed
 ```
