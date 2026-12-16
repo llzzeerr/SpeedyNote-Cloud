@@ -933,3 +933,25 @@ P2  [ ] 性能：libraryChanged → 全量 reload 改差量更新；
   --test-linkobject ALL PASSED
   --test-launcher-list-mode 2 passed
 ```
+
+### 2026-12-17 发布收尾：v1.6.3-v31 已发布
+```
+Tag：v1.6.3-v31（打在 987566d，分支 HEAD 在其上多 834705b「include 移入 debug guard」）
+推送：public 仓库 llzzeerr/SpeedyNote-Cloud，分支 fix/rightmost-file-manager-list 已同步。
+
+CI（5 平台，触发于 16:14Z）：
+  Android           success（arm32 + arm64 apk）
+  Windows Installer success（amd64 + arm64 exe）
+  Linux Packages    success（amd64 + arm64 deb + fc45 rpm）
+  iPadOS            success（ipa + iphoneos-arm64 deb）
+  macOS             x86_64 success（dmg）；arm64 job 因 GitHub runner 容量不足
+                    （"job was not acquired by Runner"）失败 —— 非代码问题。
+                    17:07Z 已 gh run rerun --failed 重跑 arm64，等待结果。
+
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v31
+  资产 10 个（除 macOS arm64 dmg 外全部齐全），含中文说明 + 全部资产 SHA-256 表格。
+  Publish download manifest（latest.json）success，Pages 部署已触发。
+  后台脚本 /tmp/finalize_v31_release.sh 在 CI 结束后自动补 body，exit=0。
+
+待确认：macOS arm64 重跑完成后是否有第 11 个资产；若有需核对 SHA-256 是否补进 Release body。
+```
