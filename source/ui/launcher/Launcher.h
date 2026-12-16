@@ -126,6 +126,10 @@ private:
     void setupUi();
     void setupNavigation();
     void setupTimeline();
+    /// Single source of truth for synchronising the List button state with the
+    /// delegate, the QListView layout, the sort header and the tooltip. Called
+    /// both at startup and on toggle so the two paths can never drift apart.
+    void applyListMode(bool listMode);
     void setupStarred();
     void setupSearch();
     void setupFAB();
