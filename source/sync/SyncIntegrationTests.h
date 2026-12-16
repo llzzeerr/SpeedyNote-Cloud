@@ -710,6 +710,52 @@ inline bool testPdfStaysAvailableAfterRoundtrip()
 }
 
 
+inline bool testStalePdfPathIsReboundWithoutDownload()
+{
+    qDebug() << "=== Integration: stale PDF path is rebound without a download ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    QTemporaryDir sourceDir;
+    const QString pdfPath = sourceDir.filePath(QStringLiteral("rebind.pdf"));
+    writeFile(pdfPath, QByteArray("%PDF-1.4\nrebind without transfer\n%%EOF\n"));
+
+    const QString documentId = QStringLiteral("88888888-8888-8888-8888-888888888888");
+    const QString bundlePath = makeBundle(QStringLiteral("Rebind"), documentId, pdfPath);
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("initial upload succeeded"));
+
+    const QString documentPath = bundlePath + QStringLiteral("/document.json");
+    const QString managedPath = readJson(documentPath)
+                                    .value(QStringLiteral("pdf_path")).toString();
+    ok &= check(QFileInfo::exists(managedPath), QStringLiteral("managed PDF exists"));
+
+    // Simulate a download that finished but whose document.json rewrite was
+    // interrupted, or a manual copy: the file is in place, the reference is not.
+    QJsonObject staleDoc = readJson(documentPath);
+    staleDoc[QStringLiteral("pdf_path")] =
+        QStringLiteral("/old/device/path/rebind.pdf");
+    writeFile(documentPath, QJsonDocument(staleDoc).toJson());
+
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success,
+                QStringLiteral("second sync succeeded: ") + second.summary.error);
+    const QString repaired = readJson(documentPath)
+                                 .value(QStringLiteral("pdf_path")).toString();
+    ok &= check(repaired != staleDoc.value(QStringLiteral("pdf_path")).toString(),
+                QStringLiteral("stale pdf_path was replaced"));
+    ok &= check(QFileInfo(repaired).absoluteFilePath()
+                    == QFileInfo(managedPath).absoluteFilePath(),
+                QStringLiteral("pdf_path points at the managed copy again: ") + repaired);
+    ok &= check(second.summary.pdfsDownloaded == 0,
+                QStringLiteral("no download was needed for a file already on disk"));
+    return ok;
+}
+
+
 inline bool testDeletedNotebookGoesToServerTrash()
 {
     qDebug() << "=== Integration: deleted notebook is parked in the server trash ===";
@@ -1709,6 +1755,7 @@ inline bool runAllTests()
     success &= testRelocatedNotebook();
     success &= testSharedPdf();
     success &= testPdfStaysAvailableAfterRoundtrip();
+    success &= testStalePdfPathIsReboundWithoutDownload();
     success &= testDeletedNotebookGoesToServerTrash();
     success &= testWipedLibraryRestores();
     success &= testFolderLayoutSyncs();
