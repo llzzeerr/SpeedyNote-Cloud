@@ -16,7 +16,6 @@
 
 #include "MainWindow.h"
 #include "ui/launcher/Launcher.h"
-#include "ui/launcher/LauncherListModeTests.h"
 #include "ui/sync/SyncUiController.h"
 #include "sync/WebDavSyncManager.h"
 #include "platform/SystemNotification.h"
@@ -579,6 +578,7 @@ static void applyAndroidFonts(QApplication& app)
 #include "objects/TextBoxObjectTests.h"
 #include "pdf/MuPdfExporterTests.h"
 #include "ui/actionbars/ActionBarContainerTests.h"
+#include "ui/launcher/LauncherListModeTests.h"
 #include "sync/SyncPlannerTests.h"
 #include "sync/SyncIntegrationTests.h"
 #include "sync/SyncSelfTest.h"
