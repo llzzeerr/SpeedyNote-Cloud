@@ -1,8 +1,10 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-16 23:50（按用户 12 条问题清单修同步/字体/UI，详见文末）
+最近更新：2026-12-16 23:56（按用户 12 条问题清单修同步/字体/UI，详见文末）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
-最新提交：4a6cf02 "launcher: stop the folder tree from duplicating a dragged row"
+最新提交：32a0b03 "build: ignore Python bytecode from speed test helper"
+        更早：8a31b37 docs、b4e9478 ui、60e2591 sync（本轮）
+        分支 ahead 4（本地提交未推送）
 最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
         更早：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
@@ -869,4 +871,26 @@ P2  [ ] 性能：libraryChanged → 全量 reload 改差量更新；
 11. Markdown 表格（用户问题 12）
     用户已自行判断：Markdown 表格性能不划算，继续用图片（10GB 足够）。
     本轮不做 Markdown 表格支持。
+```
+
+### 2026-12-16 收工状态
+```
+本地提交（均未推送，等用户确认再 push / 发版）：
+  60e2591 sync: guard stalled GETs and rebind PDF paths without transfers
+  b4e9478 ui: persist text style, reflow format bar, add list sort headers
+  8a31b37 docs: record 2026-12-16 fixes and add WebDAV speed test helper
+  32a0b03 build: ignore Python bytecode from speed test helper
+验证：
+  cmake --build build-webdav --parallel 4 通过（只有历史 QMouseEvent deprecated 警告）
+  --test-sync           ALL PASSED
+  --test-notebooklibrary PASSED
+  --test-sync-integration PASSED（含新增用例：PDF 已在磁盘但 document.json 路径过期时，
+       本轮不下载任何 PDF 也能把路径修回托管副本）
+仍未解决 / 等用户输入：
+  - 用户问题 3："中间的页面管理器功能缺失"和"两个管理器是否合并"——
+    本轮修了启动即显示 List 的 bug 并加了可点排序表头；请指明具体缺哪个功能、
+    以及"中间/最右"分别指 Launcher、PagePanel 还是 MarkdownNotesSidebar。
+  - 用户问题 8："最右侧 UI 非常不完善"——请给出具体缺的控件或截图。
+  - 行内 ⋯ 菜单、可选小缩略图（TODO P1 剩余两项）未做。
+  - Range 分段并发下载未做：先跑 tools/webdav_speedtest.py 对照应用日志再决定。
 ```
