@@ -104,3 +104,5 @@ scripts/
 app_icon.rc
 packaging.iss
 android/app-resources/AndroidManifest.xml
+__pycache__/
+*.pyc
