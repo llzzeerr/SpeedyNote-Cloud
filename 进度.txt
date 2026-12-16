@@ -1,6 +1,6 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 01:10（v1.6.3-v31 已发布，10 资产 + SHA-256；macOS arm64 重跑中，详见文末）
+最近更新：2026-12-17 01:16（v1.6.3-v31 发布完成：11 资产全覆盖 + SHA-256，无遗留，详见文末）
 分支：fix/rightmost-file-manager-list（从 feature/webdav-sync 切出，已推送 public）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
 最新提交：8914adf "docs: record v1.6.3-v31 release status and macOS arm64 rerun"
@@ -945,14 +945,18 @@ CI（5 平台，触发于 16:14Z）：
   Windows Installer success（amd64 + arm64 exe）
   Linux Packages    success（amd64 + arm64 deb + fc45 rpm）
   iPadOS            success（ipa + iphoneos-arm64 deb）
-  macOS             x86_64 success（dmg）；arm64 job 因 GitHub runner 容量不足
+  macOS             x86_64 success（dmg）；arm64 job 首次因 GitHub runner 容量不足
                     （"job was not acquired by Runner"）失败 —— 非代码问题。
-                    17:07Z 已 gh run rerun --failed 重跑 arm64，等待结果。
+
+macOS arm64 重跑（17:07Z gh run rerun --failed）：17:15Z completed/success，
+  x86_64 + arm64 两个 job 均 success，补齐第 11 个资产 SpeedyNote_v1.6.3-v31_macOS_arm64.dmg。
+  后台脚本 /tmp/finalize_arm64.sh 自动把其 SHA-256
+  （3738c7bdcbd4f332bdde49cae098f468a9a0fe48670c1a037c870ec0371c9f00）补进 Release body，exit=0。
 
 Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v31
-  资产 10 个（除 macOS arm64 dmg 外全部齐全），含中文说明 + 全部资产 SHA-256 表格。
+  ✅ 最终 11 个资产全部齐全（5 平台全覆盖），含中文说明 + 全部 11 个资产 SHA-256 表格。
   Publish download manifest（latest.json）success，Pages 部署已触发。
   后台脚本 /tmp/finalize_v31_release.sh 在 CI 结束后自动补 body，exit=0。
-
-待确认：macOS arm64 重跑完成后是否有第 11 个资产；若有需核对 SHA-256 是否补进 Release body。
+  核验：arm64 dmg digest 与 Release body 中记录的 SHA-256 一致（grep 命中）。
+  发布收尾完成，无遗留问题。
 ```
