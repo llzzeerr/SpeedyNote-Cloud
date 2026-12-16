@@ -2,7 +2,7 @@ SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
 最近更新：2026-12-16 23:56（按用户 12 条问题清单修同步/字体/UI，详见文末）
 分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
-最新提交：32a0b03 "build: ignore Python bytecode from speed test helper"
+最新提交：f18ba2e "docs: record verification status and remaining questions"
         更早：8a31b37 docs、b4e9478 ui、60e2591 sync（本轮）
         分支 ahead 4（本地提交未推送）
 最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
