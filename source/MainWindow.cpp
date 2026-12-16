@@ -1188,6 +1188,7 @@ void MainWindow::setupUi() {
         if (markdownNotesSidebar) {
             markdownNotesSidebar->setVisible(checked);
             markdownNotesSidebarVisible = checked;
+            QSettings("SpeedyNote", "App").setValue("ui/rightSidebarVisible", checked);
             
             // Load notes when sidebar becomes visible
             if (checked) {
@@ -1309,6 +1310,19 @@ void MainWindow::setupUi() {
     m_contentSplitter->setStretchFactor(0, 0);  // Left sidebar: fixed
     m_contentSplitter->setStretchFactor(1, 1);  // Canvas: stretches
     m_contentSplitter->setStretchFactor(2, 0);  // Right sidebar: fixed
+
+    // Restore whether the notes panel was open. The outline is refreshed when
+    // a document is loaded, so the panel is populated on first paint instead
+    // of looking empty until the user toggles it twice.
+    {
+        QSettings s("SpeedyNote", "App");
+        markdownNotesSidebarVisible =
+            s.value("ui/rightSidebarVisible", false).toBool();
+        markdownNotesSidebar->setVisible(markdownNotesSidebarVisible);
+        if (m_navigationBar) {
+            m_navigationBar->setRightSidebarChecked(markdownNotesSidebarVisible);
+        }
+    }
 
     // Restore persisted sidebar widths
     {
@@ -1787,12 +1801,9 @@ void MainWindow::wireQActionDispatchers()
         }
     });
     wire("view.right_sidebar", [](MainWindow* w){
-        if (w->markdownNotesSidebar && w->m_navigationBar) {
-            const bool newState = !w->markdownNotesSidebar->isVisible();
-            w->markdownNotesSidebar->setVisible(newState);
-            w->markdownNotesSidebarVisible = newState;
-            w->m_navigationBar->setRightSidebarChecked(newState);
-        }
+        // Reuse the full toggle path: besides visibility it restores the panel
+        // width, refreshes the note outline and persists the new state.
+        w->toggleMarkdownNotesSidebar();
     });
     wire("view.auto_layout", [](MainWindow* w){ w->toggleAutoLayout(); });
 
@@ -9120,6 +9131,7 @@ void MainWindow::toggleMarkdownNotesSidebar() {
 
     markdownNotesSidebar->setVisible(makeVisible);
     markdownNotesSidebarVisible = makeVisible;
+    QSettings("SpeedyNote", "App").setValue("ui/rightSidebarVisible", makeVisible);
     
     // Sync NavigationBar button state when sidebar is toggled programmatically
     if (m_navigationBar) {

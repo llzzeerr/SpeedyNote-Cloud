@@ -3725,7 +3725,14 @@ int DocumentViewport::dropInsertIndexAt(const QPointF& viewportPos, QLineF& outL
 void DocumentViewport::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    
+
+    // The floating text bar must switch between one and two rows when the
+    // window gets narrow; do this before the geometry update so it reports the
+    // right sizeHint to placeFloatingBar().
+    if (m_textBoxFormatBar) {
+        m_textBoxFormatBar->reflowControls();
+    }
+
     // End any gesture if active (cached frame size no longer matches)
     if (m_gesture.isActive()) {
         if (m_gesture.activeType == ViewportGestureState::Zoom) {
@@ -11416,16 +11423,27 @@ void DocumentViewport::createTextBoxAtRect(int pageIndex, const QRectF& rect, co
     if (!m_document) return;
     Q_UNUSED(viewportPos);
 
+    const TextBoxObject::DefaultTextStyle style = TextBoxObject::loadDefaultStyle();
+    auto applySavedBackground = [&style](TextBoxObject* obj, const QColor& pageBackdrop) {
+        QColor background = style.backgroundColor.isValid()
+            ? style.backgroundColor : pageBackdrop;
+        background.setAlpha(style.backgroundOpacity);
+        obj->backgroundColor = background;
+    };
+
     auto textObj = std::make_unique<TextBoxObject>();
     textObj->position = rect.topLeft();
     textObj->size = QSizeF(qMax<qreal>(1.0, rect.width()), 1.0);
     textObj->text = initialText;
-    textObj->fontSize = TextBoxObject::DEFAULT_BASE_FONT_SIZE;
+    textObj->fontSize = style.fontSize;
+    if (!style.fontFamily.isEmpty()) {
+        textObj->fontFamily = style.fontFamily;
+    }
     textObj->textLayoutVersion =
         TextBoxObject::CURRENT_TEXT_LAYOUT_VERSION;
-    textObj->showBorder = true;
+    textObj->showBorder = style.showBorder;
     textObj->visible = true;
-    textObj->fontColor = m_penColor;
+    textObj->fontColor = style.fontColor.isValid() ? style.fontColor : m_penColor;
     // reflowToWidth() derives the box height from the (pasted) text content.
     textObj->reflowToWidth(textObj->size.width());
 
@@ -11443,7 +11461,7 @@ void DocumentViewport::createTextBoxAtRect(int pageIndex, const QRectF& rect, co
         QPointF tileOrigin(coord.first * Document::EDGELESS_TILE_SIZE,
                            coord.second * Document::EDGELESS_TILE_SIZE);
         textObj->position = rect.topLeft() - tileOrigin;
-        textObj->backgroundColor = textBackdropForPage(targetTile);
+        applySavedBackground(textObj.get(), textBackdropForPage(targetTile));
 
         int activeLayer = m_edgelessActiveLayerIndex;
         int defaultAffinity = activeLayer - 1;
@@ -11457,7 +11475,7 @@ void DocumentViewport::createTextBoxAtRect(int pageIndex, const QRectF& rect, co
             qWarning() << "createTextBoxAtRect: No page at index" << pageIndex;
             return;
         }
-        textObj->backgroundColor = textBackdropForPage(page);
+        applySavedBackground(textObj.get(), textBackdropForPage(page));
 
         int activeLayer = page->activeLayerIndex;
         int defaultAffinity = activeLayer - 1;

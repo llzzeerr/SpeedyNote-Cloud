@@ -585,6 +585,18 @@ void Launcher::setupTimeline()
     
     // Create model
     m_timelineModel = new TimelineModel(this);
+    {
+        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        const int key = settings.value(QStringLiteral("launcher/sort_key"),
+                                       static_cast<int>(TimelineModel::SortKey::Date)).toInt();
+        const bool descending =
+            settings.value(QStringLiteral("launcher/sort_descending"), true).toBool();
+        const auto sortKey = (key >= static_cast<int>(TimelineModel::SortKey::Date)
+                              && key <= static_cast<int>(TimelineModel::SortKey::Type))
+            ? static_cast<TimelineModel::SortKey>(key)
+            : TimelineModel::SortKey::Date;
+        m_timelineModel->setSortKey(sortKey, descending);
+    }
     
     // Create delegates
     auto* cardDelegate = new NotebookCardDelegate(this);
@@ -644,12 +656,6 @@ void Launcher::setupTimeline()
         tr("See which PDFs live on the server and clear the unused ones"));
     timelineTools->addWidget(m_pdfLibraryBtn);
 
-    m_textOnlyBtn = new QToolButton(m_timelineView);
-    m_textOnlyBtn->setCheckable(true);
-    m_textOnlyBtn->setText(tr("Text only"));
-    m_textOnlyBtn->setToolTip(tr("Hide page previews and show name, date and type"));
-    timelineTools->addWidget(m_textOnlyBtn);
-
     auto* breadcrumbRow = new QHBoxLayout();
     breadcrumbRow->setContentsMargins(0, 0, 0, 0);
     breadcrumbRow->setSpacing(kRowSpacing);
@@ -669,8 +675,8 @@ void Launcher::setupTimeline()
              ThemeColors::selection(darkNow).name(),
              ThemeColors::selectionBorder(darkNow).name(),
              ThemeColors::textPrimary(darkNow).name());
-    for (QToolButton* button : {m_groupByFolderBtn, m_groupByDateBtn, m_textOnlyBtn,
-                                m_pdfLibraryBtn, m_newFolderBtn}) {
+    for (QToolButton* button : {m_groupByFolderBtn, m_groupByDateBtn,
+                                m_listModeBtn, m_pdfLibraryBtn, m_newFolderBtn}) {
         button->setToolButtonStyle(Qt::ToolButtonTextOnly);
         button->setCursor(Qt::PointingHandCursor);
         button->setStyleSheet(toolButtonStyle);
@@ -744,40 +750,44 @@ void Launcher::setupTimeline()
 
     {
         QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
-        const bool listMode =
-            settings.value(QStringLiteral("launcher/list_mode"), false).toBool();
-        m_listModeBtn->setChecked(listMode);
-        if (listMode && m_cardDelegate) {
-            m_cardDelegate->setRowMode(true);
-        }
-        const bool textOnly =
+        const bool hasListMode = settings.contains(QStringLiteral("launcher/list_mode"));
+        // "Text only" was folded into List mode: users who had it on should
+        // keep the compact rows rather than silently getting thumbnails back.
+        const bool textOnlyLegacy =
             settings.value(QStringLiteral("launcher/text_only"), false).toBool();
-        m_textOnlyBtn->setChecked(textOnly);
+        const bool listMode = hasListMode
+            ? settings.value(QStringLiteral("launcher/list_mode"), false).toBool()
+            : textOnlyLegacy;
+        m_listModeBtn->setChecked(listMode);
+        m_listModeBtn->setToolTip(listMode
+            ? tr("Switch back to the thumbnail grid")
+            : tr("Show notebooks as file-manager rows"));
+        m_listModeAtStartup = listMode;
         if (m_cardDelegate) {
-            m_cardDelegate->setTextOnly(textOnly);
+            m_cardDelegate->setRowMode(listMode);
+            m_cardDelegate->setTextOnly(false);
+        }
+        if (hasListMode || textOnlyLegacy) {
+            settings.setValue(QStringLiteral("launcher/list_mode"), listMode);
+            settings.remove(QStringLiteral("launcher/text_only"));
         }
     }
-
-    connect(m_textOnlyBtn, &QToolButton::toggled, this, [this](bool textOnly) {
-        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
-        settings.setValue(QStringLiteral("launcher/text_only"), textOnly);
-        if (m_cardDelegate) {
-            m_cardDelegate->setTextOnly(textOnly);
-        }
-        if (m_timelineList) {
-            // Item sizes changed, so the grid has to be laid out again.
-            m_timelineList->doItemsLayout();
-            m_timelineList->viewport()->update();
-        }
-    });
 
     connect(m_listModeBtn, &QToolButton::toggled, this, [this](bool listMode) {
         QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
         settings.setValue(QStringLiteral("launcher/list_mode"), listMode);
+        if (m_listModeBtn) {
+            m_listModeBtn->setToolTip(listMode
+                ? tr("Switch back to the thumbnail grid")
+                : tr("Show notebooks as file-manager rows"));
+        }
         if (!m_timelineList || !m_cardDelegate) {
             return;
         }
         m_cardDelegate->setRowMode(listMode);
+        if (m_listSortHeader) {
+            m_listSortHeader->setVisible(listMode);
+        }
         m_timelineList->setViewMode(listMode ? QListView::ListMode : QListView::IconMode);
         m_timelineList->setFlow(listMode ? QListView::TopToBottom : QListView::LeftToRight);
         m_timelineList->setWrapping(!listMode);
@@ -831,6 +841,16 @@ void Launcher::setupTimeline()
 
     // Create list view (configured in constructor for IconMode grid layout)
     m_timelineList = new TimelineListView(m_timelineView);
+    // Apply the persisted List mode now, not only on the first toggle. Without
+    // this the delegate draws rows while the view is still an icon grid, which
+    // shows an empty/odd list until the user clicks List twice.
+    if (m_listModeAtStartup) {
+        m_timelineList->setViewMode(QListView::ListMode);
+        m_timelineList->setFlow(QListView::TopToBottom);
+        m_timelineList->setWrapping(false);
+        m_timelineList->setGridSize(QSize());
+        m_timelineList->setSpacing(0);
+    }
     m_timelineList->setObjectName("TimelineList");
     m_timelineList->setTimelineModel(m_timelineModel);
     
@@ -949,9 +969,67 @@ void Launcher::setupTimeline()
     
     m_timelineList->setToolTip(
         tr("Drag a notebook onto a folder (in the list or the left pane) to file it"));
+
+    // File-manager style column header. Visible only in List mode; clicking a
+    // column sorts the notebooks inside the current date/folder section.
+    m_listSortHeader = new QWidget(content);
+    auto* headerLayout = new QHBoxLayout(m_listSortHeader);
+    headerLayout->setContentsMargins(8, 0, 8, 0);
+    headerLayout->setSpacing(4);
+    auto makeSortButton = [this, headerLayout](const QString& label,
+                                               TimelineModel::SortKey key) {
+        auto* button = new QToolButton(m_listSortHeader);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setStyleSheet(QStringLiteral(
+            "QToolButton { border: none; background: transparent; padding: 3px 8px; }"
+            "QToolButton:checked { color: #316882; font-weight: 600; }"));
+        headerLayout->addWidget(button);
+        connect(button, &QToolButton::clicked, this, [this, key]() {
+            const bool sameKey = m_timelineModel->sortKey() == key;
+            const bool descending = sameKey ? !m_timelineModel->sortDescending()
+                                            : (key == TimelineModel::SortKey::Date);
+            m_timelineModel->setSortKey(key, descending);
+            QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+            settings.setValue(QStringLiteral("launcher/sort_key"), static_cast<int>(key));
+            settings.setValue(QStringLiteral("launcher/sort_descending"), descending);
+            updateListSortHeader();
+        });
+        return button;
+    };
+    m_sortNameBtn = makeSortButton(tr("Name"), TimelineModel::SortKey::Name);
+    m_sortTypeBtn = makeSortButton(tr("Type"), TimelineModel::SortKey::Type);
+    m_sortDateBtn = makeSortButton(tr("Modified"), TimelineModel::SortKey::Date);
+    headerLayout->addStretch();
+    layout->addWidget(m_listSortHeader);
+    m_listSortHeader->setVisible(m_listModeAtStartup);
+    updateListSortHeader();
+
     layout->addWidget(m_timelineList);
 
     rebuildFolderTree();
+}
+
+void Launcher::updateListSortHeader()
+{
+    if (!m_timelineModel || !m_sortNameBtn || !m_sortTypeBtn || !m_sortDateBtn) {
+        return;
+    }
+    const TimelineModel::SortKey active = m_timelineModel->sortKey();
+    const QString arrow = m_timelineModel->sortDescending()
+        ? QStringLiteral(" \u25be") : QStringLiteral(" \u25b4");
+    auto apply = [&](QToolButton* button, const QString& label,
+                     TimelineModel::SortKey key) {
+        button->setChecked(active == key);
+        button->setText(label + (active == key ? arrow : QString()));
+        button->setToolTip(tr("Sort by %1%2").arg(label,
+            active == key ? (m_timelineModel->sortDescending()
+                                 ? tr(" (descending)") : tr(" (ascending)"))
+                          : QString()));
+    };
+    apply(m_sortNameBtn, tr("Name"), TimelineModel::SortKey::Name);
+    apply(m_sortTypeBtn, tr("Type"), TimelineModel::SortKey::Type);
+    apply(m_sortDateBtn, tr("Modified"), TimelineModel::SortKey::Date);
 }
 
 void Launcher::setupStarred()

@@ -12,9 +12,11 @@
 #include <QTextLayout>
 #include <QTextOption>
 #include <QPen>
+#include <QSettings>
 #include <QTransform>
 #include <QVector>
 #include <QtNumeric>
+#include <cmath>
 #include <qmath.h>
 
 namespace {
@@ -363,6 +365,49 @@ TextBoxObject::~TextBoxObject() = default;
 QColor TextBoxObject::defaultBackgroundColor(bool darkMode)
 {
     return darkMode ? QColor(40, 40, 40, 180) : QColor(255, 255, 255, 180);
+}
+
+TextBoxObject::DefaultTextStyle TextBoxObject::loadDefaultStyle()
+{
+    DefaultTextStyle style;
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    style.fontSize = settings.value(QStringLiteral("text/defaultFontSize"),
+                                    DEFAULT_BASE_FONT_SIZE).toDouble();
+    if (!std::isfinite(style.fontSize) || style.fontSize < 6.0
+        || style.fontSize > 144.0) {
+        style.fontSize = DEFAULT_BASE_FONT_SIZE;
+    }
+    style.fontFamily = settings.value(QStringLiteral("text/defaultFontFamily"))
+                           .toString();
+    const QString fontColor = settings.value(QStringLiteral("text/defaultFontColor"))
+                                  .toString();
+    if (!fontColor.isEmpty()) {
+        style.fontColor = QColor(fontColor);
+    }
+    const QString background =
+        settings.value(QStringLiteral("text/defaultBackgroundColor")).toString();
+    if (!background.isEmpty()) {
+        style.backgroundColor = QColor(background);
+    }
+    style.backgroundOpacity = qBound(0,
+        settings.value(QStringLiteral("text/defaultBackgroundOpacity"), 160).toInt(), 255);
+    style.showBorder = settings.value(QStringLiteral("text/defaultShowBorder"), true).toBool();
+    return style;
+}
+
+void TextBoxObject::saveDefaultStyle(const DefaultTextStyle& style)
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    settings.setValue(QStringLiteral("text/defaultFontSize"), style.fontSize);
+    settings.setValue(QStringLiteral("text/defaultFontFamily"), style.fontFamily);
+    settings.setValue(QStringLiteral("text/defaultFontColor"),
+                      style.fontColor.isValid() ? style.fontColor.name() : QString());
+    settings.setValue(QStringLiteral("text/defaultBackgroundColor"),
+                      style.backgroundColor.isValid()
+                          ? style.backgroundColor.name() : QString());
+    settings.setValue(QStringLiteral("text/defaultBackgroundOpacity"),
+                      style.backgroundOpacity);
+    settings.setValue(QStringLiteral("text/defaultShowBorder"), style.showBorder);
 }
 
 QVector<QRectF> TextBoxLayoutResult::findTextRects(
