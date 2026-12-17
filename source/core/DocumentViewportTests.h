@@ -43,6 +43,10 @@
 #include <QFontComboBox>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QMimeData>
+#include <QImage>
+#include <QSettings>
+#include <QUrl>
 #include <QTemporaryDir>
 #include <QSignalSpy>
 #include <QSlider>
@@ -1271,8 +1275,50 @@ public:
         return true;
     }
 
+    /**
+     * Isolate text-box creation from the user's persisted default style.
+     * Several geometry/theme tests assume DEFAULT_BASE_FONT_SIZE and a paper-
+     * derived backdrop; a real QSettings (e.g. fontSize=6, a coloured alpha
+     * background) would otherwise make them fail for reasons unrelated to
+     * what they check. Restores the exact keys on destruction.
+     */
+    class ScopedCleanDefaultTextStyle {
+    public:
+        ScopedCleanDefaultTextStyle()
+            : m_settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"))
+        {
+            for (const char* key : m_keys) {
+                const QString k = QString::fromLatin1(key);
+                m_had << m_settings.contains(k);
+                m_values << m_settings.value(k);
+                m_settings.remove(k);
+            }
+        }
+        ~ScopedCleanDefaultTextStyle()
+        {
+            for (int i = 0; i < m_keys.size(); ++i) {
+                const QString k = QString::fromLatin1(m_keys.at(i));
+                if (m_had.at(i))
+                    m_settings.setValue(k, m_values.at(i));
+                else
+                    m_settings.remove(k);
+            }
+            m_settings.sync();
+        }
+    private:
+        QSettings m_settings;
+        QList<QByteArray> m_keys {
+            "text/defaultFontSize", "text/defaultFontFamily",
+            "text/defaultFontColor", "text/defaultBackgroundColor",
+            "text/defaultBackgroundOpacity", "text/defaultShowBorder",
+            "text/preferredFontFamily", "text/preferredFontSize" };
+        QList<bool> m_had;
+        QList<QVariant> m_values;
+    };
+
     static bool testTextBoxCreationAndWidthResize() {
         printf("  testTextBoxCreationAndWidthResize... ");
+        ScopedCleanDefaultTextStyle cleanDefaults;
 
         auto doc = Document::createNew("Text geometry");
         DocumentViewport viewport;
@@ -2456,6 +2502,7 @@ public:
      */
     static bool testTextBoxThemeDefaults() {
         printf("  testTextBoxThemeDefaults... ");
+        ScopedCleanDefaultTextStyle cleanDefaults;
 
         auto fail = [](const char* message) {
             printf("FAILED: %s\n", message);
@@ -5833,6 +5880,115 @@ public:
      * logic, not actual clipboard content (the platform clipboard would
      * leak across test runs).
      */
+    /**
+     * @brief MIME priority for system paste: Excel-style text+image must paste
+     * as text, a bare screenshot as an image, and non-image file URLs ignored.
+     */
+    static bool testPasteMimePriority() {
+        printf("  testPasteMimePriority... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+        const QString key = QStringLiteral("clipboard/textOverImage");
+        const bool hadKey = settings.contains(key);
+        const bool savedValue = settings.value(key, true).toBool();
+        settings.setValue(key, true);  // default policy under test
+
+        // 1. Text + image together (Excel cells) -> text wins by default.
+        {
+            QMimeData mime;
+            mime.setText(QStringLiteral("A\tB\n1\t2"));
+            QImage image(8, 8, QImage::Format_ARGB32);
+            image.fill(Qt::red);
+            mime.setImageData(image);
+            if (!DocumentViewport::pastePrefersText(&mime))
+                return fail("text+image clipboard did not prefer text (Excel case)");
+        }
+
+        // 2. Pure image screenshot -> never text.
+        {
+            QMimeData mime;
+            QImage image(8, 8, QImage::Format_ARGB32);
+            image.fill(Qt::blue);
+            mime.setImageData(image);
+            if (DocumentViewport::pastePrefersText(&mime))
+                return fail("image-only clipboard was treated as text");
+        }
+
+        // 3. Pure text -> text.
+        {
+            QMimeData mime;
+            mime.setText(QStringLiteral("hello"));
+            if (!DocumentViewport::pastePrefersText(&mime))
+                return fail("text-only clipboard did not prefer text");
+        }
+
+        // 4. Whitespace-only text with an image -> image (not a blank box).
+        {
+            QMimeData mime;
+            mime.setText(QStringLiteral("   \n"));
+            QImage image(8, 8, QImage::Format_ARGB32);
+            image.fill(Qt::green);
+            mime.setImageData(image);
+            if (DocumentViewport::pastePrefersText(&mime))
+                return fail("whitespace-only text shadowed a real image");
+        }
+
+        // 5. Explicit image-first setting flips the text+image decision.
+        {
+            settings.setValue(key, false);
+            QMimeData mime;
+            mime.setText(QStringLiteral("cells"));
+            QImage image(8, 8, QImage::Format_ARGB32);
+            image.fill(Qt::red);
+            mime.setImageData(image);
+            if (DocumentViewport::pastePrefersText(&mime))
+                return fail("image-first setting did not take effect");
+            settings.setValue(key, true);
+        }
+
+        // 6. A non-image local file URL is not a pastable image; a real image
+        // file is found. Use a temp dir so we don't depend on repo assets.
+        {
+            QTemporaryDir dir;
+            if (!dir.isValid())
+                return fail("temp dir for image probe");
+            const QString txtPath = dir.filePath(QStringLiteral("cells.txt"));
+            QFile txt(txtPath);
+            if (!txt.open(QIODevice::WriteOnly))
+                return fail("write temp txt");
+            txt.write("x");
+            txt.close();
+
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(txtPath)});
+            if (!DocumentViewport::firstReadableImagePath(&mime).isEmpty())
+                return fail("a .txt file URL was treated as a pastable image");
+
+            const QString imgPath = dir.filePath(QStringLiteral("shot.png"));
+            QImage image(8, 8, QImage::Format_ARGB32);
+            image.fill(Qt::red);
+            if (!image.save(imgPath, "PNG"))
+                return fail("save temp png");
+            QMimeData mime2;
+            mime2.setUrls({QUrl::fromLocalFile(txtPath),
+                           QUrl::fromLocalFile(imgPath)});
+            if (DocumentViewport::firstReadableImagePath(&mime2) != imgPath)
+                return fail("real image URL among files was not found");
+        }
+
+        // Restore the user's original setting.
+        if (hadKey)
+            settings.setValue(key, savedValue);
+        else
+            settings.remove(key);
+        settings.sync();
+        return true;
+    }
+
     static bool testUniversalPasteArbitration() {
         printf("  testUniversalPasteArbitration... ");
         auto fail = [](const char* message) {
@@ -7535,6 +7691,7 @@ public:
         runTest(testPdfPlaceholderPaper, "testPdfPlaceholderPaper");
         runTest(testRectangleLasso, "testRectangleLasso");
         runTest(testUniversalPasteArbitration, "testUniversalPasteArbitration");
+        runTest(testPasteMimePriority, "testPasteMimePriority");
         runTest(testPasteSelectionState, "testPasteSelectionState");
         runTest(testObjectCopyClipboardSemantics, "testObjectCopyClipboardSemantics");
         

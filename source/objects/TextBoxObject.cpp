@@ -367,6 +367,33 @@ QColor TextBoxObject::defaultBackgroundColor(bool darkMode)
     return darkMode ? QColor(40, 40, 40, 180) : QColor(255, 255, 255, 180);
 }
 
+QString TextBoxObject::preferredFontFamily()
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    return settings.value(QStringLiteral("text/preferredFontFamily"))
+                   .toString()
+                   .trimmed();
+}
+
+qreal TextBoxObject::preferredFontSize()
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    const qreal size = settings.value(QStringLiteral("text/preferredFontSize"),
+                                      0.0).toDouble();
+    return std::isfinite(size) && size >= 6.0 && size <= 144.0 ? size : 0.0;
+}
+
+void TextBoxObject::setPreferredFont(const QString& family, qreal size)
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    settings.setValue(QStringLiteral("text/preferredFontFamily"),
+                      family.trimmed());
+    settings.setValue(QStringLiteral("text/preferredFontSize"),
+                      (std::isfinite(size) && size >= 6.0 && size <= 144.0)
+                          ? size : 0.0);
+    settings.sync();
+}
+
 TextBoxObject::DefaultTextStyle TextBoxObject::loadDefaultStyle()
 {
     DefaultTextStyle style;
@@ -379,6 +406,16 @@ TextBoxObject::DefaultTextStyle TextBoxObject::loadDefaultStyle()
     }
     style.fontFamily = settings.value(QStringLiteral("text/defaultFontFamily"))
                            .toString();
+
+    // An explicit preference always wins over the "last used" style. This is
+    // the only font setting that routine format-bar edits cannot drift.
+    const QString preferredFamily = preferredFontFamily();
+    if (!preferredFamily.isEmpty())
+        style.fontFamily = preferredFamily;
+    const qreal preferredSize = preferredFontSize();
+    if (preferredSize > 0.0)
+        style.fontSize = preferredSize;
+
     const QString fontColor = settings.value(QStringLiteral("text/defaultFontColor"))
                                   .toString();
     if (!fontColor.isEmpty()) {
@@ -400,11 +437,15 @@ void TextBoxObject::saveDefaultStyle(const DefaultTextStyle& style)
     QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
     settings.setValue(QStringLiteral("text/defaultFontSize"), style.fontSize);
     settings.setValue(QStringLiteral("text/defaultFontFamily"), style.fontFamily);
+    // HexArgb keeps the alpha channel; name()/HexRgb silently dropped it and
+    // made a translucent default font colour opaque again after a restart.
     settings.setValue(QStringLiteral("text/defaultFontColor"),
-                      style.fontColor.isValid() ? style.fontColor.name() : QString());
+                      style.fontColor.isValid()
+                          ? style.fontColor.name(QColor::HexArgb) : QString());
     settings.setValue(QStringLiteral("text/defaultBackgroundColor"),
                       style.backgroundColor.isValid()
-                          ? style.backgroundColor.name() : QString());
+                          ? style.backgroundColor.name(QColor::HexArgb)
+                          : QString());
     settings.setValue(QStringLiteral("text/defaultBackgroundOpacity"),
                       style.backgroundOpacity);
     settings.setValue(QStringLiteral("text/defaultShowBorder"), style.showBorder);

@@ -41,6 +41,7 @@ enum class TouchGestureMode {
 
 class QContextMenuEvent;
 class QMenu;
+class QMimeData;
 class ActionBarButton;
 class ImageObject;
 class InlineTextBoxEditor;
@@ -1608,7 +1609,20 @@ public:
      * are process-wide, like the internal clipboards they are compared with.
      */
     static void noteSystemClipboardChanged();
-    
+
+    /**
+     * @brief Whether pasting should turn the given clipboard into text.
+     *
+     * True when it carries non-empty text and the user prefers text over a
+     * co-present image (the default, so Excel/Word cells paste as text). A
+     * pure screenshot has no text and is never affected. Public + static so
+     * the MIME-priority policy can be regression-tested without a viewport.
+     */
+    static bool pastePrefersText(const QMimeData* mimeData);
+    /// First local file URL in the clipboard that Qt can decode as an image,
+    /// or an empty string. Non-image files (e.g. copied .docx) are ignored.
+    static QString firstReadableImagePath(const QMimeData* mimeData);
+
     // ===== Object Resize (Phase O3.1) =====
     
     /**

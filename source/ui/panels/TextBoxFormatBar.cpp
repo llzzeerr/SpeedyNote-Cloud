@@ -348,6 +348,18 @@ void TextBoxFormatBar::setValues(const TextBoxState& state)
     m_backgroundOpacity->setValue(state.backgroundColor.alpha());
     m_border->setChecked(state.showBorder);
     updateSwatches();
+
+    // Remember what this box actually stores, not the fallback shown in the
+    // combo. state.fontFamily may be empty (platform font); the combo displays
+    // QApplication::font() in that case, and committing that display value
+    // would silently turn the application font into the global default.
+    m_baselineStyle.fontSize = state.fontSize;
+    m_baselineStyle.fontFamily = state.fontFamily.trimmed();
+    m_baselineStyle.fontColor = state.fontColor;
+    m_baselineStyle.backgroundColor = state.backgroundColor;
+    m_baselineStyle.backgroundOpacity = state.backgroundColor.alpha();
+    m_baselineStyle.showBorder = state.showBorder;
+    m_fontChoiceActivated = false;
     m_syncing = false;
 }
 
@@ -516,17 +528,41 @@ void TextBoxFormatBar::finishInteraction(bool accept)
         return;
     m_interactionActive = false;
 
-    // Remember the last accepted style. New text boxes no longer snap back to
-    // the hard-coded 16 pt / white / 160 alpha combination, on this device or
-    // after an app restart.
+    // Remember the accepted style for new boxes, but only for fields the user
+    // actually changed in this interaction. Starting from the saved defaults
+    // (instead of the current box) stops routine edits such as alignment or a
+    // border toggle from silently rewriting the remembered font.
     if (accept && m_fontSize && m_fontFamily && m_backgroundOpacity) {
-        TextBoxObject::DefaultTextStyle style;
-        style.fontSize = m_fontSize->value();
-        style.fontFamily = m_fontFamily->currentFont().family();
-        style.fontColor = m_currentFontColor;
-        style.backgroundColor = m_currentBackgroundColor;
-        style.backgroundOpacity = m_backgroundOpacity->value();
-        style.showBorder = m_border && m_border->isChecked();
+        TextBoxObject::DefaultTextStyle style = TextBoxObject::loadDefaultStyle();
+
+        // Font size: commit only when it moved from the value this box loaded.
+        const qreal currentSize = m_fontSize->value();
+        if (qAbs(currentSize - m_baselineStyle.fontSize) > 0.01)
+            style.fontSize = currentSize;
+
+        // Font family: commit only when the user picked a family from the list.
+        // The combo shows QApplication::font() for an empty-family box; without
+        // m_fontChoiceActivated that fallback would be frozen as the default.
+        if (m_fontChoiceActivated) {
+            const QString chosen = m_fontFamily->currentFont().family().trimmed();
+            if (!chosen.isEmpty())
+                style.fontFamily = chosen;
+        }
+
+        if (m_currentFontColor.isValid()
+            && m_currentFontColor != m_baselineStyle.fontColor)
+            style.fontColor = m_currentFontColor;
+        if (m_currentBackgroundColor.isValid()
+            && m_currentBackgroundColor.name(QColor::HexArgb)
+                   != m_baselineStyle.backgroundColor.name(QColor::HexArgb))
+            style.backgroundColor = m_currentBackgroundColor;
+        const int opacity = m_backgroundOpacity->value();
+        if (opacity != m_baselineStyle.backgroundOpacity)
+            style.backgroundOpacity = opacity;
+        const bool border = m_border && m_border->isChecked();
+        if (border != m_baselineStyle.showBorder)
+            style.showBorder = border;
+
         TextBoxObject::saveDefaultStyle(style);
     }
 

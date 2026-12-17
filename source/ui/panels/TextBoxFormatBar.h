@@ -94,6 +94,10 @@ private:
     QPointer<QColorDialog> m_colorDialog;
     QColor m_currentFontColor;
     QColor m_currentBackgroundColor;
+    /// Style captured when setValues() loaded the current box. finishInteraction()
+    /// only writes fields the user actually changed, so merely opening the bar
+    /// or tweaking alignment cannot drift the remembered default style.
+    TextBoxObject::DefaultTextStyle m_baselineStyle;
     bool m_colorDialogIsBackground = false;
     bool m_darkMode = false;
     bool m_syncing = false;

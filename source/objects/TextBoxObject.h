@@ -85,6 +85,15 @@ public:
     static DefaultTextStyle loadDefaultStyle();
     static void saveDefaultStyle(const DefaultTextStyle& style);
 
+    /// An explicit, stable default font chosen by the user. Unlike the
+    /// "last used style" remembered by saveDefaultStyle(), this is only ever
+    /// written from a dedicated settings action, so routine format-bar edits
+    /// cannot drift it. Empty means "no explicit preference"; font size <= 0
+    /// means "no explicit preference".
+    static QString preferredFontFamily();
+    static qreal preferredFontSize();
+    static void setPreferredFont(const QString& family, qreal size);
+
     QString text;
     QString fontFamily;
     /// Base size in document units. Version-1 boxes always carry a real value;
