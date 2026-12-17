@@ -94,6 +94,12 @@ public:
     static qreal preferredFontSize();
     static void setPreferredFont(const QString& family, qreal size);
 
+    /// The single font factory shared by the inline editor and the renderer.
+    /// Starting from the application font keeps the platform fallback chain
+    /// (and thus glyph advances for mixed CJK/Latin text) identical in edit
+    /// and view mode; an explicit family overrides it when present.
+    static QFont resolveFont(const QString& family, qreal pixelSize);
+
     QString text;
     QString fontFamily;
     /// Base size in document units. Version-1 boxes always carry a real value;

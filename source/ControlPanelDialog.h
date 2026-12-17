@@ -16,6 +16,7 @@
 
 // Forward declarations
 class MainWindow;
+class QFontComboBox;
 
 /**
  * @brief Control Panel dialog for application settings.
@@ -75,6 +76,9 @@ private:
     QPushButton *gridColorButton;
     QSpinBox *gridSpacingSpin;
     QSpinBox *lineSpacingSpin;
+    QFontComboBox *defaultFontCombo = nullptr;
+    QSpinBox *defaultFontSizeSpin = nullptr;
+    QCheckBox *fixedFontCheck = nullptr;
     QColor selectedBgColor;
     QColor selectedGridColor;
     void createBackgroundTab();

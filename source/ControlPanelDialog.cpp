@@ -4,7 +4,9 @@
 #include "core/ShortcutManager.h"
 #include "core/DocumentViewport.h"
 #include "core/NotebookLibrary.h"
+#include "objects/TextBoxObject.h"
 
+#include <QFontComboBox>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -301,7 +303,30 @@ void ControlPanelDialog::loadSettings()
     
     gridSpacingSpin->setValue(settings.value("background/gridSpacing", 32).toInt());
     lineSpacingSpin->setValue(settings.value("background/lineSpacing", 32).toInt());
-    
+
+    // Load the fixed default text font. Checkbox off = no explicit preference;
+    // the combo/spin still show the effective values for discoverability.
+    const QString prefFamily = TextBoxObject::preferredFontFamily();
+    const qreal prefSize = TextBoxObject::preferredFontSize();
+    const bool hasFixedFont = !prefFamily.isEmpty() || prefSize > 0.0;
+    if (fixedFontCheck) {
+        fixedFontCheck->setChecked(hasFixedFont);
+    }
+    if (defaultFontCombo) {
+        const QString family = hasFixedFont && !prefFamily.isEmpty()
+            ? prefFamily : QApplication::font().family();
+        const int idx = defaultFontCombo->findText(family, Qt::MatchExactly);
+        if (idx >= 0)
+            defaultFontCombo->setCurrentIndex(idx);
+        else
+            defaultFontCombo->setCurrentFont(QFont(family));
+    }
+    if (defaultFontSizeSpin) {
+        defaultFontSizeSpin->setValue(
+            static_cast<int>(hasFixedFont && prefSize > 0.0
+                ? prefSize : TextBoxObject::DEFAULT_BASE_FONT_SIZE));
+    }
+
     // Load theme settings
     if (mainWindowRef) {
         useCustomAccentCheckbox->setChecked(mainWindowRef->isUsingCustomAccentColor());
@@ -349,7 +374,19 @@ void ControlPanelDialog::applyChanges()
     settings.setValue("background/gridColor", selectedGridColor.name());
     settings.setValue("background/gridSpacing", gridSpacingSpin->value());
     settings.setValue("background/lineSpacing", lineSpacingSpin->value());
-    
+
+    // Apply the fixed default text font. Unchecking clears the explicit
+    // preference so new boxes fall back to the remembered last-used style.
+    if (fixedFontCheck && defaultFontCombo && defaultFontSizeSpin) {
+        if (fixedFontCheck->isChecked()) {
+            TextBoxObject::setPreferredFont(
+                defaultFontCombo->currentFont().family(),
+                defaultFontSizeSpin->value());
+        } else {
+            TextBoxObject::setPreferredFont(QString(), 0.0);
+        }
+    }
+
     // Apply background settings to current document (if any)
     mainWindowRef->applyBackgroundSettings(
         static_cast<Page::BackgroundType>(bgTypeValue),
@@ -1093,7 +1130,46 @@ void ControlPanelDialog::createBackgroundTab() {
     noteLabel->setWordWrap(true);
     noteLabel->setStyleSheet("color: gray; font-size: 10px; margin-top: 15px;");
     layout->addWidget(noteLabel);
-    
+
+    layout->addSpacing(15);
+
+    // ========== DEFAULT TEXT FONT SECTION ==========
+    // A fixed default font makes every new text box (and its inline editor)
+    // use the same family/size, so what you type is what gets rendered.
+    QLabel *fontSectionLabel = new QLabel(tr("Default Text Font"), backgroundTab);
+    fontSectionLabel->setStyleSheet("font-weight: bold;");
+    layout->addWidget(fontSectionLabel);
+
+    QHBoxLayout *fontRow = new QHBoxLayout();
+    QLabel *fontLabel = new QLabel(tr("Font:"), backgroundTab);
+    fontLabel->setMinimumWidth(120);
+    fontRow->addWidget(fontLabel);
+    defaultFontCombo = new QFontComboBox(backgroundTab);
+    defaultFontCombo->setToolTip(tr("Default font family for new text boxes"));
+    fontRow->addWidget(defaultFontCombo, 1);
+    defaultFontSizeSpin = new QSpinBox(backgroundTab);
+    defaultFontSizeSpin->setRange(6, 144);
+    defaultFontSizeSpin->setSuffix(tr(" pt"));
+    defaultFontSizeSpin->setToolTip(tr("Default base font size"));
+    fontRow->addWidget(defaultFontSizeSpin);
+    layout->addLayout(fontRow);
+
+    fixedFontCheck = new QCheckBox(
+        tr("Fix this font for all new text boxes (ignore last-used style)"),
+        backgroundTab);
+    fixedFontCheck->setToolTip(tr(
+        "When enabled, every new text box uses this font regardless of the\n"
+        "font last used on an individual box. Editing a box's font still works."));
+    layout->addWidget(fixedFontCheck);
+
+    QLabel *fontNote = new QLabel(tr(
+        "Leave the font unchecked to keep using the app's system font. "
+        "A fixed font removes edit/render mismatches on devices where the "
+        "system fallback renders text differently."), backgroundTab);
+    fontNote->setWordWrap(true);
+    fontNote->setStyleSheet("color: gray; font-size: 10px; margin-top: 6px;");
+    layout->addWidget(fontNote);
+
     layout->addStretch();
     
     // Initialize colors

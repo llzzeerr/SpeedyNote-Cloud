@@ -1,6 +1,7 @@
 #include "TextBoxObject.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QGuiApplication>
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QTextBlock>
@@ -394,6 +395,20 @@ void TextBoxObject::setPreferredFont(const QString& family, qreal size)
     settings.sync();
 }
 
+QFont TextBoxObject::resolveFont(const QString& family, qreal pixelSize)
+{
+    // The inline editor and the renderer must arrive at byte-identical glyph
+    // metrics. Both start from the application font so the platform fallback
+    // chain (critical for mixed CJK/Latin runs and their space advances) is
+    // shared; an explicit family overrides only the primary name.
+    QFont font = QGuiApplication::font();
+    if (!family.trimmed().isEmpty())
+        font.setFamily(family.trimmed());
+    if (std::isfinite(pixelSize) && pixelSize > 0.0)
+        font.setPixelSize(qMax(1, qRound(pixelSize)));
+    return font;
+}
+
 TextBoxObject::DefaultTextStyle TextBoxObject::loadDefaultStyle()
 {
     DefaultTextStyle style;
@@ -566,9 +581,9 @@ std::unique_ptr<TextBoxLayoutResult> TextBoxObject::buildLayout(
         result->versioned || isMarkdownText(input.text);
     result->markdownDocument = useMarkdown;
 
-    QFont baseFont;
-    if (!input.fontFamily.isEmpty())
-        baseFont.setFamily(input.fontFamily);
+    // Share the exact font factory with the inline editor so edit-mode and
+    // rendered glyph advances match (no more "space gets bigger" drift).
+    QFont baseFont = resolveFont(input.fontFamily, 0.0);
 
     qreal basePixelSize = input.fontSize;
     if (result->versioned && !validPositive(basePixelSize))
@@ -935,10 +950,7 @@ void TextBoxObject::renderInternal(QPainter& painter, qreal zoom,
         if (effectivePixelSize < 1.0)
             effectivePixelSize = 1.0;
 
-        QFont font;
-        if (!fontFamily.isEmpty())
-            font.setFamily(fontFamily);
-        font.setPixelSize(static_cast<int>(effectivePixelSize));
+        QFont font = resolveFont(fontFamily, effectivePixelSize);
 
         painter.setFont(font);
         painter.setPen(fontColor);
@@ -947,10 +959,7 @@ void TextBoxObject::renderInternal(QPainter& painter, qreal zoom,
         // Plain text with auto font size (fontSize == 0): single-line, shrink to fit
         qreal effectivePixelSize = size.height() * zoom * 0.75;
         if (effectivePixelSize > 1.0) {
-            QFont probe;
-            if (!fontFamily.isEmpty())
-                probe.setFamily(fontFamily);
-            probe.setPixelSize(static_cast<int>(effectivePixelSize));
+            QFont probe = resolveFont(fontFamily, effectivePixelSize);
             QFontMetricsF fm(probe);
             qreal textWidth = fm.horizontalAdvance(text);
             if (textWidth > textRect.width() && textWidth > 0.0) {
@@ -960,10 +969,7 @@ void TextBoxObject::renderInternal(QPainter& painter, qreal zoom,
         if (effectivePixelSize < 1.0)
             effectivePixelSize = 1.0;
 
-        QFont font;
-        if (!fontFamily.isEmpty())
-            font.setFamily(fontFamily);
-        font.setPixelSize(static_cast<int>(effectivePixelSize));
+        QFont font = resolveFont(fontFamily, effectivePixelSize);
 
         painter.setFont(font);
         painter.setPen(fontColor);
