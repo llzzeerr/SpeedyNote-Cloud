@@ -1,6 +1,6 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 深夜（v1.6.3-v33 发布完成：留白改为设置当前页绝对值 + 修复跨页撤销/重复插页；详见文末）
+最近更新：2026-12-17 深夜（全部分支已合并到 fork main；详见文末）
 分支：feat/pdf-canvas-margins（从 fix/text-font-paste-assets 切出；主干未动）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
 最新提交：4f6a3f9（列表折叠命中区 + 无预览行；字体 4360990；留白见文末）
@@ -1179,5 +1179,32 @@ CI：五路全部 success（Windows 50060208878 / macOS 50060208833 /
 资产：11 个齐全；release body 已写入全部 11 个 SHA-256。
 manifest：publish-latest-json run 50062650279 自动把 public/main 的
     docs/latest.json 更新为 v33（GitHub API 实测 tag=v1.6.3-v33，资产 11 个）。
-主干未动；发布记录提交在 e0ee15d 之后。
+发布记录提交在 e0ee15d 之后。
 ```
+
+【全部分支合并到 fork main —— 2026-12-17 深夜】
+用户要求：把这几天的所有工作分支合并到 main 分支。
+分支结构厘清：
+- 本地 main 实际跟踪的是上游 origin/main（alpha-liu-01/SpeedyNote，f2e287e），
+  不是本项目 mainline、也无推送权限，故未改动。
+- 项目真正的 mainline 是 fork 的 main（public/main，llzzeerr/SpeedyNote-Cloud），
+  release 与下载清单都在这里。
+- 本次要合并的 4 条工作分支是同一条线性链：
+  feature/webdav-sync → fix/rightmost-file-manager-list
+  → fix/text-font-paste-assets → feat/pdf-canvas-margins（顶端 3127c40），
+  全部内容已包含在 feat/pdf-canvas-margins 中。
+合并前状态：public/main=4348b6f（分叉后多 4 个 latest.json 自动提交），
+  feat=3127c40（多 22 个功能提交），merge-base=3d3aa6b。
+合并：在 public/main 基线上 git merge --no-ff feat/pdf-canvas-margins，
+  产出合并提交 aaa381d（双亲 4348b6f + 3127c40），无冲突。
+  feat 侧未改 docs/latest.json，fork 的 v33 manifest 原样保留。
+合并后验证：
+- 关键功能全在：setPdfCanvasMargins / addPdfMarginsClicked / applyListMode /
+  forceHttp1 / resolveFont。
+- 编译成功（build-webdav，56/56，仅链接/编译无报错）。
+- 全量 10 套 offscreen 回归全绿：sync / notebooklibrary / sync-integration /
+  actionbars(3) / textboxobject / linkobject / launcher-list-mode(3) /
+  viewport-unit(54) / page / document，全部 exit=0。
+推送：合并提交推送到 public/main（fork 主线）。
+未纳入：pr/385、pr/386、pr/387、pr/397 是无关的遗留 PR 分支（10~12 月，
+  不属于本轮工作），保持原样，未并入 main。
