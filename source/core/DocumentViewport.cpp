@@ -18699,6 +18699,82 @@ void DocumentViewport::clearUndoStacksFrom(int pageIndex)
     m_ocrDirtyPages.erase(m_ocrDirtyPages.lower_bound(pageIndex), m_ocrDirtyPages.end());
 }
 
+QMarginsF DocumentViewport::pdfCanvasMargins(int pageIndex) const
+{
+    if (!m_document) return QMarginsF();
+    const Page* p = m_document->page(pageIndex);
+    return (p && p->backgroundType == Page::BackgroundType::PDF)
+        ? p->pdfMargins : QMarginsF();
+}
+
+bool DocumentViewport::addPdfCanvasMargins(int pageIndex, qreal left, qreal top,
+                                           qreal right, qreal bottom)
+{
+    if (!m_document) return false;
+    Page* page = m_document->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF) {
+        return false;
+    }
+    // Clamp to sane values; reject if nothing would change.
+    auto clamp = [](qreal v) {
+        return (std::isfinite(v) && v > 0.0) ? qMin(v, 4096.0) : 0.0;
+    };
+    const QPointF delta(clamp(left), clamp(top));
+    const qreal addR = clamp(right), addB = clamp(bottom);
+    if (delta.isNull() && addR == 0.0 && addB == 0.0) {
+        return false;
+    }
+
+    // Snapshot the whole page for a clean single-step undo.
+    const QJsonObject before = page->toJson();
+
+    // 1. Translate existing ink and objects so they stay glued to the PDF,
+    //    which is about to move to (left, top).
+    const QPointF offset = delta;
+    for (auto& layer : page->vectorLayers) {
+        if (!layer) continue;
+        for (VectorStroke& stroke : layer->strokes()) {
+            for (StrokePoint& pt : stroke.points) {
+                pt.pos += offset;
+            }
+            stroke.boundingBox.translate(offset);
+        }
+        layer->releaseStrokeCache();
+    }
+    for (auto& obj : page->objects) {
+        if (obj) obj->position += offset;
+    }
+
+    // 2. Expand the page and record the new margin frame.
+    const QMarginsF newMargins(
+        page->pdfMargins.left() + offset.x(),
+        page->pdfMargins.top() + offset.y(),
+        page->pdfMargins.right() + addR,
+        page->pdfMargins.bottom() + addB);
+    page->pdfMargins = newMargins;
+    const QSizeF newSize(
+        page->size.width() + offset.x() + addR,
+        page->size.height() + offset.y() + addB);
+    m_document->setPageSize(pageIndex, newSize);
+
+    // OCR geometry is derived from strokes; force a recompute.
+    page->ocrDirty = true;
+    page->modified = true;
+    m_ocrDirtyPages.insert(pageIndex);
+    invalidatePageLayoutCache();
+
+    // 3. Push a single undo action carrying before/after snapshots.
+    UndoAction action;
+    action.type = UndoAction::PageMarginsChange;
+    action.pageMarginsChange.pageIndex = pageIndex;
+    action.pageMarginsChange.before = before;
+    action.pageMarginsChange.after = page->toJson();
+    pushUndoAction(action);
+
+    update();
+    return true;
+}
+
 bool DocumentViewport::deletePagesWithUndo(const QList<int>& indices)
 {
     if (!m_document || indices.isEmpty()) {
@@ -19101,6 +19177,19 @@ void DocumentViewport::undo()
         emit undoAvailableChanged(canUndo());
         emit redoAvailableChanged(canRedo());
         emit pageStructureChangedByUndo(qBound(0, action.focusPageIndex, m_document->pageCount() - 1));
+        return;
+    }
+
+    if (action.type == UndoAction::PageMarginsChange) {
+        const auto& snap = action.pageMarginsChange;
+        if (m_document->restorePageFromSnapshot(snap.pageIndex, snap.before)) {
+            invalidatePageLayoutCache();
+            m_ocrDirtyPages.insert(snap.pageIndex);
+        }
+        m_redoStack.push(action);
+        emit undoAvailableChanged(canUndo());
+        emit redoAvailableChanged(canRedo());
+        update();
         return;
     }
 
@@ -19560,6 +19649,19 @@ void DocumentViewport::redo()
         emit redoAvailableChanged(canRedo());
         int focus = snaps.isEmpty() ? action.focusPageIndex : snaps.first().index;
         emit pageStructureChangedByUndo(qBound(0, focus, m_document->pageCount() - 1));
+        return;
+    }
+
+    if (action.type == UndoAction::PageMarginsChange) {
+        const auto& snap = action.pageMarginsChange;
+        if (m_document->restorePageFromSnapshot(snap.pageIndex, snap.after)) {
+            invalidatePageLayoutCache();
+            m_ocrDirtyPages.insert(snap.pageIndex);
+        }
+        m_undoStack.push(action);
+        emit undoAvailableChanged(canUndo());
+        emit redoAvailableChanged(canRedo());
+        update();
         return;
     }
 
@@ -20437,8 +20539,21 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                         : getCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
                     
                     if (!pdfPixmap.isNull()) {
-                        // Scale pixmap to fit page rect
-                        painter.drawPixmap(pageRect.toRect(), pdfPixmap);
+                        if (page->hasPdfMargins()) {
+                            // Blank canvas: keep the PDF at its original size and
+                            // place it inside the margin frame. The surrounding
+                            // margin is plain paper for handwriting, so ink/Latin
+                            // glyphs never get resampled and objects keep their
+                            // page coordinates. When margins are zero the legacy
+                            // full-page stretch below is used unchanged.
+                            const QRectF target = page->pdfContentRect();
+                            painter.drawPixmap(target, pdfPixmap,
+                                               QRectF(0, 0, pdfPixmap.width(),
+                                                      pdfPixmap.height()));
+                        } else {
+                            // Legacy: stretch the PDF over the whole page rect.
+                            painter.drawPixmap(pageRect.toRect(), pdfPixmap);
+                        }
                     }
                 }
             }

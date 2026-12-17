@@ -137,6 +137,11 @@ signals:
      * @brief Emitted when Add Pages from PDF is clicked.
      */
     void addPdfPagesClicked();
+
+    /**
+     * @brief Emitted when the PDF canvas margin button is clicked.
+     */
+    void addPdfMarginsClicked();
     
     /**
      * @brief Emitted when Delete is first clicked (delete requested).
@@ -208,6 +213,7 @@ private:
     ActionBarButton* m_addPageButton = nullptr;
     ActionBarButton* m_insertPageButton = nullptr;
     ActionBarButton* m_addPdfPagesButton = nullptr;
+    ActionBarButton* m_pdfMarginsButton = nullptr;
     UndoDeleteButton* m_deleteButton = nullptr;
     
     // State

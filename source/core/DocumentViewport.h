@@ -89,7 +89,10 @@ struct UndoAction {
         PageDelete,             ///< One or more whole pages removed; undo restores them
 
         // ===== Page-structure types (Plan B) =====
-        PageInsert              ///< One or more whole pages inserted (import); undo removes them
+        PageInsert,             ///< One or more whole pages inserted (import); undo removes them
+
+        // ===== Page canvas margin change =====
+        PageMarginsChange       ///< PDF canvas margins expanded; undo restores the before snapshot
     };
 
     /**
@@ -109,11 +112,24 @@ struct UndoAction {
         case OcrConvertToTextBox:
         case PageDelete:
         case PageInsert:
+        case PageMarginsChange:
             return true;
         default:
             return false;
         }
     }
+
+    /**
+     * @brief Before/after page snapshots for an undoable PDF-margin change.
+     * Both are full Page::toJson() captures so restoring is a single call to
+     * Document::restorePageFromSnapshot().
+     */
+    struct PageMarginsSnapshot {
+        int pageIndex = -1;
+        QJsonObject before;
+        QJsonObject after;
+    };
+    PageMarginsSnapshot pageMarginsChange;
 
     Type type = AddStroke;
     int layerIndex = 0;
@@ -925,6 +941,25 @@ public:
      * @return True if at least one page was deleted.
      */
     bool deletePagesWithUndo(const QList<int>& indices);
+
+    /**
+     * @brief Add blank canvas margins around a PDF page (undoable).
+     *
+     * Expands the page by the requested margins, keeps the PDF at its natural
+     * 1:1 size inside the inner rectangle, and translates all existing ink and
+     * objects by (left, top) so they stay aligned with the PDF. Only valid for
+     * PDF-backed pages in paged mode. Adding margins is cumulative: calling it
+     * again adds to the current margins.
+     *
+     * @param pageIndex Target page.
+     * @param left/top/right/bottom Blank space (logical px) to add on each side.
+     * @return True if margins were applied.
+     */
+    bool addPdfCanvasMargins(int pageIndex, qreal left, qreal top,
+                             qreal right, qreal bottom);
+
+    /// Current PDF margins of a page (all-zero if none / non-PDF).
+    QMarginsF pdfCanvasMargins(int pageIndex) const;
 
     /**
      * @brief Import (deep-copy) pages from another document as one undoable action (Plan B).

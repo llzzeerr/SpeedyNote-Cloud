@@ -560,7 +560,14 @@ void Page::renderBackground(QPainter& painter, const QPixmap* pdfBackground, qre
     if (backgroundType == BackgroundType::PDF) {
         painter.fillRect(pageRect, backgroundColor);
         if (pdfBackground && !pdfBackground->isNull()) {
-            painter.drawPixmap(pageRect.toRect(), *pdfBackground);
+            if (hasPdfMargins()) {
+                const QRectF target = pdfContentRect();
+                painter.drawPixmap(target, *pdfBackground,
+                                   QRectF(0, 0, pdfBackground->width(),
+                                          pdfBackground->height()));
+            } else {
+                painter.drawPixmap(pageRect.toRect(), *pdfBackground);
+            }
         }
         return;
     }
@@ -733,6 +740,16 @@ QJsonObject Page::toJson() const
     obj["gridColor"] = gridColor.name(QColor::HexRgb);  // Use 6-char hex (#RRGGBB) for clarity
     obj["gridSpacing"] = gridSpacing;
     obj["lineSpacing"] = lineSpacing;
+    // PDF canvas margins: written only when non-zero so legacy/blank pages
+    // stay byte-identical and default to the old "PDF fills the page" layout.
+    if (hasPdfMargins()) {
+        QJsonObject margins;
+        margins["left"] = pdfMargins.left();
+        margins["top"] = pdfMargins.top();
+        margins["right"] = pdfMargins.right();
+        margins["bottom"] = pdfMargins.bottom();
+        obj["pdfMargins"] = margins;
+    }
     // Note: customBackground pixmap is not serialized - path should be stored separately
     
     // Bookmarks (Task 1.2.6)
@@ -793,7 +810,20 @@ std::unique_ptr<Page> Page::fromJson(const QJsonObject& obj)
     page->gridColor = QColor(obj["gridColor"].toString("#c8c8c8"));  // Gray (200,200,200) in 6-char hex
     page->gridSpacing = obj["gridSpacing"].toInt(32);
     page->lineSpacing = obj["lineSpacing"].toInt(32);
-    
+
+    // PDF canvas margins (legacy pages have none -> all zero -> original layout).
+    if (obj.contains("pdfMargins") && obj["pdfMargins"].isObject()) {
+        const QJsonObject m = obj["pdfMargins"].toObject();
+        const auto nonNeg = [](const QJsonValue& v) {
+            const double d = v.toDouble(0.0);
+            // Reject NaN/infinite and absurd values; clamp to a sane page size.
+            return (d > 0.0 && d < 100000.0) ? d : 0.0;
+        };
+        page->pdfMargins = QMarginsF(
+            nonNeg(m["left"]), nonNeg(m["top"]),
+            nonNeg(m["right"]), nonNeg(m["bottom"]));
+    }
+
     // Bookmarks (Task 1.2.6)
     page->isBookmarked = obj["isBookmarked"].toBool(false);
     page->bookmarkLabel = obj["bookmarkLabel"].toString();

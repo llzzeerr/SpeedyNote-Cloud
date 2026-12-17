@@ -80,6 +80,12 @@ void PagePanelActionBar::setupUI()
     m_addPdfPagesButton->setIconName("pdf");
     m_addPdfPagesButton->setToolTip(tr("Add Pages from PDF..."));
     addButton(m_addPdfPagesButton);
+
+    // PDF writing margin button (adds blank canvas around the current PDF page)
+    m_pdfMarginsButton = new ActionBarButton(this);
+    m_pdfMarginsButton->setIconName("borders");
+    m_pdfMarginsButton->setToolTip(tr("Add blank writing margins around this PDF page"));
+    addButton(m_pdfMarginsButton);
     
     // Delete Page button (with undo support)
     m_deleteButton = new UndoDeleteButton(this);
@@ -131,6 +137,9 @@ void PagePanelActionBar::setupConnections()
 
     connect(m_addPdfPagesButton, &ActionBarButton::clicked,
             this, &PagePanelActionBar::addPdfPagesClicked);
+
+    connect(m_pdfMarginsButton, &ActionBarButton::clicked,
+            this, &PagePanelActionBar::addPdfMarginsClicked);
     
     // Delete button signals (3-way: request, confirm, undo)
     // Use direct signal-to-signal connections to avoid trivial wrapper slots
@@ -238,6 +247,9 @@ void PagePanelActionBar::setDarkMode(bool darkMode)
     }
     if (m_addPdfPagesButton) {
         m_addPdfPagesButton->setDarkMode(darkMode);
+    }
+    if (m_pdfMarginsButton) {
+        m_pdfMarginsButton->setDarkMode(darkMode);
     }
     if (m_deleteButton) {
         m_deleteButton->setDarkMode(darkMode);

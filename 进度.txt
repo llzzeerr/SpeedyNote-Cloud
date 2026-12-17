@@ -1,12 +1,12 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 晚（新问题追踪.txt：修字体漂移/Excel粘贴/缓存按钮，详见文末）
-分支：fix/text-font-paste-assets（从 fix/rightmost-file-manager-list 切出）
+最近更新：2026-12-17 夜（字体机制实测+统一、PDF 页面留白功能，详见文末）
+分支：feat/pdf-canvas-margins（从 fix/text-font-paste-assets 切出；主干未动）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
-最新提交：3b86592 "fix: make cache-clear button real and remove phantom translate script docs"
+最新提交：（本会话字体提交在 fix/text-font-paste-assets：4360990；留白提交见文末）
         更早：8564b15 fix（稳定默认字体 + Excel 文本优先粘贴 + MIME 测试）
         v31 发布线在 fix/rightmost-file-manager-list 分支（tag v1.6.3-v31，11 资产齐全）
-        本分支相对 public/main 累积 14 个提交；主干 main / public/main 未改动
+        当前分支相对 public/main 累积提交见 git log；主干 main / public/main 未改动
 最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
         更早：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
@@ -1025,3 +1025,69 @@ Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v31
   --test-sync-integration ALL PASSED / --test-actionbars 3 passed
   --test-textboxobject PASSED / --test-linkobject PASSED
   --test-launcher-list-mode 2 passed / --test-viewport-unit 53 passed
+
+### 2026-12-17 夜：字体机制实测纠正 + 统一；PDF 页面留白（新功能）
+```
+用户三问：1) 是否支持默认字体/固定可切换字体？2) 怎么改？3) 能否 PDF 不变+兼容旧笔记
+    的前提下，上下左右扩展留白，以及某高度插入留白？
+
+【字体问题：三次实测，纠正上一轮判断】
+上一轮说"编辑态 QApplication::font() vs 渲染态裸 QFont → fallback 链不同导致空格变大"。
+本轮用 Qt 6.8.3 写最小探针实测（含真实 macOS 字体栈），结论：这个机制【也不成立】：
+  - offscreen 下裸 QFont 与 QApplication::font() 都映射 Sans Serif，布局宽度 diff=0；
+  - 真实 macOS 下两者都映射 .AppleSystemUIFont，diff=0；
+  - 字体族非空（Arial/PingFang SC/Helvetica/Songti/Times）+ 中文混排 + 标题，diff 全为 0。
+真正分叉在【渲染机制】而非字体对象：
+  - 编辑态 QPlainTextEdit 忠实显示所有空格（含行尾、行首）；
+  - 渲染态 QTextDocument::setMarkdown() 会规范化空格：吞掉行尾双空格、行首空格，
+    &nbsp; 实体转普通空格。实测 "A B  " → "A B"，"   A B" → "A B"。
+  这才是"编辑时看到空格、渲染后变化"的机制。NBSP 假设(上上轮)与 fallback 假设(上轮)均证伪。
+
+字体改动（提交 4360990，在 fix/text-font-paste-assets 分支）：
+  1. 新增 TextBoxObject::resolveFont(family, pixelSize) 作为编辑/渲染唯一字体工厂，
+     以 QApplication::font() 为基底（平台 fallback 一致），family 非空时覆盖。
+     buildLayout / 三处纯文本 render / InlineTextBoxEditor::configure 全部改用它，
+     保证同一文本框编辑态与渲染态逐像素同字体。
+  2. 设置面板 Page 页新增 "Default Text Font" 区：字体下拉 + 字号 + "固定字体"勾选。
+     勾选写入 text/preferredFontFamily + preferredFontSize（底层 API 早有，之前无 UI）；
+     取消勾选清空偏好、回落到"记住上次样式"。新建文本框通过 loadDefaultStyle 生效。
+  编译通过；--test-viewport-unit 53/53、--test-textboxobject 全绿。
+
+【PDF 页面留白：新功能，提交在 feat/pdf-canvas-margins 分支】
+数据模型（Page.h/.cpp）：
+  Page 新增 QMarginsF pdfMargins（left/top/right/bottom，逻辑像素），仅 PDF 页有意义。
+  page->size 已含 margin；PDF 1:1 画在内缩矩形 pdfContentRect()；四边是净空白画布。
+  序列化键 "pdfMargins"，【仅在非零时写入】——旧笔记无此键 → 全 0 → 原样铺满，
+  逐像素兼容。fromJson 对缺键/负值/异常值安全回落 0。
+渲染：
+  DocumentViewport::renderPage 与 Page::renderBackground 的 PDF 分支：
+  margins 非零 → drawPixmap 到 pdfContentRect（不缩放）；为零 → 走原 stretch 分支不变。
+操作（DocumentViewport::addPdfCanvasMargins）：
+  - 仅对 paged 模式 PDF 页生效；参数 clamp 到 [0,4096]。
+  - 【一次性坐标迁移】所有 stroke 点 + boundingBox、所有 InsertedObject.position
+    平移 (left, top)，使已有笔迹/对象继续贴合 PDF；OCR 是派生缓存，标脏重算即可。
+  - 扩大 page->size（Document::setPageSize 同步布局元数据），失效布局缓存。
+  - 新 UndoAction::PageMarginsChange，带 before/after 整页 JSON 快照，
+    undo→restore(before)，redo→restore(after)，Ctrl+Z 可撤销。
+UI：
+  PagePanelActionBar 新增 "borders" 图标按钮 → MainWindow::addPdfCanvasMargins()
+  弹对话框输入四边 px，调用上面的操作。
+测试（--test-page 的 testPdfCanvasMargins）：
+  旧笔记无键→全 0 + contentRect 全页；非零 margin 往返一致 + contentRect 正确收缩；
+  零 margin 不写键。通过。
+
+【已知限制 / 未做】
+  - 用户要的"某个高度位置插入一条水平留白带"【未实现】：这需要把 PDF 切成两段绘制，
+    并对带以下所有内容做分段 y 映射，侵入笔迹渲染/命中/框选/PDF 链接/OCR 全部坐标
+    转换，风险远高于四边留白。四边留白已提供上下左右整圈空白供书写。
+    如确需中间插带，建议作为独立专项，先补坐标映射契约测试再做。
+  - markdown 空格规范化（行尾/行首空格被吞）是 Qt setMarkdown 的行为，属"图片优先"
+    方案的固有取舍；若要逐字符保留空格，需绕开 markdown 走纯文本渲染路径（性能/表格
+    权衡后用户已选图片方案，暂不改）。
+
+全量测试（offscreen，均 exit=0）：
+  --test-sync / --test-notebooklibrary / --test-sync-integration / --test-actionbars
+  --test-textboxobject / --test-linkobject / --test-launcher-list-mode
+  --test-viewport-unit 53 passed / --test-page ALL TESTS PASSED
+未发版：本轮含新功能与渲染路径改动，先请用户实测再决定是否打 tag。
+```

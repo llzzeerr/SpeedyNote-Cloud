@@ -4886,6 +4886,67 @@ void MainWindow::addNewTab() {
     // for new paged documents, which also handles horizontal centering.
 }
 
+void MainWindow::addPdfCanvasMargins()
+{
+    DocumentViewport* vp = currentViewport();
+    if (!vp || !vp->document()) {
+        QMessageBox::information(this, tr("Add writing margins"),
+            tr("Open a PDF document first."));
+        return;
+    }
+    const int pageIndex = vp->currentPageIndex();
+    const Page* page = vp->document()->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF) {
+        QMessageBox::information(this, tr("Add writing margins"),
+            tr("The current page is not a PDF page."));
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Add PDF Writing Margins"));
+    auto* root = new QVBoxLayout(&dlg);
+    auto* info = new QLabel(tr(
+        "Add blank canvas around this PDF page for handwriting. "
+        "The PDF stays unchanged and existing notes move with it.\n"
+        "This can be undone with Ctrl+Z."), &dlg);
+    info->setWordWrap(true);
+    root->addWidget(info);
+
+    auto makeRow = [&root, &dlg](const QString& label, QSpinBox*& spin) {
+        auto* row = new QHBoxLayout();
+        auto* lbl = new QLabel(label, &dlg);
+        lbl->setMinimumWidth(90);
+        row->addWidget(lbl);
+        spin = new QSpinBox(&dlg);
+        spin->setRange(0, 2000);
+        spin->setSingleStep(50);
+        spin->setSuffix(tr(" px"));
+        row->addWidget(spin, 1);
+        root->addLayout(row);
+    };
+    QSpinBox *left = nullptr, *top = nullptr, *right = nullptr, *bottom = nullptr;
+    makeRow(tr("Left:"), left);
+    makeRow(tr("Top:"), top);
+    makeRow(tr("Right:"), right);
+    makeRow(tr("Bottom:"), bottom);
+
+    auto* buttons = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    root->addWidget(buttons);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    const bool ok = vp->addPdfCanvasMargins(
+        pageIndex, left->value(), top->value(), right->value(), bottom->value());
+    if (!ok) {
+        QMessageBox::warning(this, tr("Add writing margins"),
+            tr("No margins were added. Enter at least one value greater than zero."));
+    }
+}
+
 void MainWindow::addNewEdgelessTab()
 {
     // Phase E7: Create a new edgeless (infinite canvas) document
@@ -8139,6 +8200,9 @@ void MainWindow::setupPagePanelActionBar()
 
     connect(m_pagePanelActionBar, &PagePanelActionBar::addPdfPagesClicked,
             this, [this]() { addPagesFromPdf(); });
+
+    connect(m_pagePanelActionBar, &PagePanelActionBar::addPdfMarginsClicked,
+            this, &MainWindow::addPdfCanvasMargins);
     
     // Delete Page (first click): Store index, wait for confirmation
     // BUG-PG-002 FIX: Defer deletion until 5-second timer expires
