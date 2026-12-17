@@ -1,12 +1,12 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 01:16（v1.6.3-v31 发布完成：11 资产全覆盖 + SHA-256，无遗留，详见文末）
-分支：fix/rightmost-file-manager-list（从 feature/webdav-sync 切出，已推送 public）
+最近更新：2026-12-17 晚（新问题追踪.txt：修字体漂移/Excel粘贴/缓存按钮，详见文末）
+分支：fix/text-font-paste-assets（从 fix/rightmost-file-manager-list 切出）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
-最新提交：8914adf "docs: record v1.6.3-v31 release status and macOS arm64 rerun"
-        更早：834705b build（include 移入 debug guard）、f46be1d test、2110cf8 launcher（修 List 两次点击）
-        Tag v1.6.3-v31 打在 987566d；分支领先该 tag 2 个提交（仅 build/docs，不影响功能）
-        本分支领先 public/main 12 个提交；主干 main / public/main 未改动
+最新提交：3b86592 "fix: make cache-clear button real and remove phantom translate script docs"
+        更早：8564b15 fix（稳定默认字体 + Excel 文本优先粘贴 + MIME 测试）
+        v31 发布线在 fix/rightmost-file-manager-list 分支（tag v1.6.3-v31，11 资产齐全）
+        本分支相对 public/main 累积 14 个提交；主干 main / public/main 未改动
 最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
         更早：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
@@ -960,3 +960,68 @@ Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v31
   核验：arm64 dmg digest 与 Release body 中记录的 SHA-256 一致（grep 命中）。
   发布收尾完成，无遗留问题。
 ```
+
+### 2026-12-17 晚间会话（新问题追踪.txt：字体/粘贴/图片资源）
+```
+用户带来 /Users/apple/Downloads/问题追踪.txt（12 个问题/附加 bug + 优化建议），要求继续修。
+新分支 fix/text-font-paste-assets（从 fix/rightmost-file-manager-list 切出，主干仍不动）。
+
+【重要实测纠正】问题二"setMarkdown 把空格转 NBSP 导致空格变大"——核心机制经实测【不成立】：
+  用 Qt 6.8.3 写最小探针实测：setMarkdown("A B")、(硬换行 "A B  \nC D")、空行场景，
+  fragment 里空格全是 0x20（普通空格），没有 0xA0；且 Arial/Helvetica/PingFang/Songti
+  各字体下 NBSP 与空格 advance 完全相同。追踪文件该结论标注为"推断未验证"，实测证伪。
+  真正差异在编辑态 QApplication::font()（带 fallback）vs 渲染态裸 QFont（无 fallback），
+  待后续单独处理；不按错误推断改 NBSP 逻辑。
+
+已完成（编译通过，仅历史 deprecated 警告）：
+1. 问题一：默认字体漂移 —— 治本解耦
+   TextBoxObject 新增独立稳定配置项 text/preferredFontFamily + text/preferredFontSize
+   （setPreferredFont/preferredFontFamily/preferredFontSize），loadDefaultStyle 优先读它；
+   只有专门设置动作才写，日常格式操作动不了。
+   TextBoxFormatBar：setValues() 捕获 baseline 样式 + 重置 m_fontChoiceActivated；
+   finishInteraction() 改为从 loadDefaultStyle() 出发，只覆盖本轮真正改动的字段，
+   fontFamily 仅在 m_fontChoiceActivated（用户主动从列表选中）时写——
+   杜绝"空字体名框显示 QApplication::font() 回退字体→被固化为全局默认"的污染链。
+2. bug5：saveDefaultStyle 颜色改 name(QColor::HexArgb)，带 alpha 的默认字色重启后不再失真。
+```
+3. 问题三 + bug4 + bug6：粘贴逻辑（提交 8564b15）
+   pasteSystemClipboard 重写：新增共享判定 pastePrefersText（图文并存默认文本优先，
+   可由 clipboard/textOverImage=false 翻回图片优先）+ firstReadableImagePath
+   （QImageReader::canRead 校验，非图片文件 URL 不再当图片、不再吞掉文本分支）。
+   文本分支提到图片之前，解决 Excel 单元格复制带位图被贴成图片的问题；纯截图无文本不受影响。
+   pasteForObjectSelect 的 Image 模式复用 firstReadableImagePath，统一两条路径的
+   "什么算图片文件"判断（bug6，保留 Image 模式图片优先的工具语义）。
+   helper 提升为 DocumentViewport public static 方法以便测试。
+
+4. bug8：补粘贴优先级回归测试 testPasteMimePriority（6 个场景：图文并存→文本、
+   纯图、纯文本、纯空白+图、image-first 设置翻转、非图片 URL 忽略/真图 URL 命中）。
+   顺带修 DocumentViewport 测试的环境污染：testTextBoxCreationAndWidthResize 与
+   testTextBoxThemeDefaults 在真实 QSettings（用户存了 fontSize=6/彩色 alpha 背景）
+   下会误失败；新增 ScopedCleanDefaultTextStyle RAII 隔离 default*/preferred* 键。
+   --test-viewport-unit：53 passed / 0 failed。
+5. bug7：控制面板缓存页从空壳改成真实功能（提交 3b86592）
+   NotebookLibrary 新增 public thumbnailCacheSizeBytes()/clearThumbnailCache()；
+   缓存页显示真实缩略图缓存大小 + 真实路径，按钮真正删除 *.png 缩略图并可重建，
+   反馈实际删除数量。不再显示 "0 MB" 或弹"cleanup disabled"骗用户。
+
+6. bug9：docs/TRANSLATION_GUIDE.md 删掉贯穿全文的 scripts/translate_auto.py
+   引用（该脚本从未存在于仓库，按文档操作必然失败）。Step 3½ 改为诚实说明
+   "不随仓库提供机器翻译脚本，请直接用 Qt Linguist / 外部工具"，删掉 Tip 行。
+
+【本轮未改、需用户确认方案的高风险项】
+- 问题二（空格变大）：追踪文件"setMarkdown→NBSP"机制经实测证伪（见上）。
+  真正差异是编辑态 QApplication::font()（带 fallback）vs 渲染态裸 QFont。
+  由于无法在用户机器复现、且 NBSP 假设不成立，本轮不改渲染路径，避免盲改引入回归。
+  需要用户提供具体复现步骤（哪个字体、哪段文本）再定点修。
+- 问题十/十一（图片资源回收 + WebDAV 复活）：追踪文件的方案需扩展同步 manifest
+  （加 images 引用计数）+ 新增 ImageLibraryDialog + undo 栈引用扫描 + soft-delete，
+  属于同步协议级变更。追踪文件亦承认"PDF library 内部契约未充分测试"。
+  贸然实现有误删在用图片/跨设备同步破裂的数据丢失风险，本轮不动核心逻辑。
+  建议作为独立专项，先补 manifest 契约测试再动手。
+- B1（同步 ETag/If-Match 冲突判断）同理，属于同步状态机改造，本轮未动。
+
+全量测试（offscreen，均通过）：
+  --test-sync ALL PASSED / --test-notebooklibrary PASSED
+  --test-sync-integration ALL PASSED / --test-actionbars 3 passed
+  --test-textboxobject PASSED / --test-linkobject PASSED
+  --test-launcher-list-mode 2 passed / --test-viewport-unit 53 passed
