@@ -1208,3 +1208,13 @@ manifest：publish-latest-json run 50062650279 自动把 public/main 的
 推送：合并提交推送到 public/main（fork 主线）。
 未纳入：pr/385、pr/386、pr/387、pr/397 是无关的遗留 PR 分支（10~12 月，
   不属于本轮工作），保持原样，未并入 main。
+```
+
+【本机下载安装 v33 —— 2026-12-17 深夜】
+用户要求"为我下载安装"。本机 Intel Mac（x86_64 / macOS 15.7.9）。
+- 从 v1.6.3-v33 release 下载 SpeedyNote_v1.6.3-v33_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 本地计算与 release 记录完全一致：
+  975c7b849bcad7e997c6963df4db9c83a04ed8b8abebaf8e4eaa6b4ab9ec5293。
+- 旧版 1.6.3 备份到 ~/Downloads/SpeedyNote-old-backup-1.6.3.app（未删除）。
+- 新版（98M，x86_64，adhoc 签名、无 quarantine）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过（open -a 后进程正常运行，随后结束测试进程）。DMG 已卸载。
