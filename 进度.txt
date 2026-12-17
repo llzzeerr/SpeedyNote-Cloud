@@ -1,6 +1,6 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 深夜（PDF 留白改为「设置当前页绝对值」+ 修复跨页撤销/重复插页；详见文末）
+最近更新：2026-12-17 深夜（v1.6.3-v33 发布完成：留白改为设置当前页绝对值 + 修复跨页撤销/重复插页；详见文末）
 分支：feat/pdf-canvas-margins（从 fix/text-font-paste-assets 切出；主干未动）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
 最新提交：4f6a3f9（列表折叠命中区 + 无预览行；字体 4360990；留白见文末）
@@ -1170,5 +1170,14 @@ manifest：publish-latest-json 自动 run 50052574890 已把 public/main 的
   0 failed（原 53）；全量 10 项 exit=0：sync / notebooklibrary /
   sync-integration / actionbars / textboxobject / linkobject /
   launcher-list-mode / viewport-unit / page / document。
-待发版：本轮改动在 feat/pdf-canvas-margins，尚未打 tag。
+【发布：v1.6.3-v33 已完成】
+Tag：v1.6.3-v33（打在 e0ee15d）
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v33
+标题：v1.6.3-v33 — 留白改为设置当前页 + 修复跨页撤销
+CI：五路全部 success（Windows 50060208878 / macOS 50060208833 /
+    iPadOS 50060208736 / Android 50060208652 / Linux 50060208532）。
+资产：11 个齐全；release body 已写入全部 11 个 SHA-256。
+manifest：publish-latest-json run 50062650279 自动把 public/main 的
+    docs/latest.json 更新为 v33（GitHub API 实测 tag=v1.6.3-v33，资产 11 个）。
+主干未动；发布记录提交在 e0ee15d 之后。
 ```
