@@ -188,8 +188,8 @@ QString TimelineListView::bundlePathForIndex(const QModelIndex& index) const
 
 bool TimelineListView::isOnMenuButton(const QModelIndex& index, const QPoint& pos) const
 {
-    if (!index.isValid() || isSectionHeader(index)) {
-        return false;  // Only notebook cards have menu buttons
+    if (!index.isValid() || isSectionHeader(index) || m_rowMode) {
+        return false;  // Only thumbnail cards have a 3-dot menu button
     }
     
     // In IconMode, visualRect returns the correct card rect

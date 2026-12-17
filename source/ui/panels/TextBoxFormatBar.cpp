@@ -14,6 +14,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QResizeEvent>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -27,14 +29,22 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     setAttribute(Qt::WA_StyledBackground, true);
     setFocusPolicy(Qt::NoFocus);
 
-    auto* layout = new QHBoxLayout(this);
-    layout->setSizeConstraint(QLayout::SetNoConstraint);
-    layout->setContentsMargins(6, 4, 6, 4);
-    layout->setSpacing(4);
+    m_rootLayout = new QVBoxLayout(this);
+    m_rootLayout->setSizeConstraint(QLayout::SetNoConstraint);
+    m_rootLayout->setContentsMargins(6, 4, 6, 4);
+    m_rootLayout->setSpacing(4);
+    m_primaryRow = new QHBoxLayout();
+    m_primaryRow->setContentsMargins(0, 0, 0, 0);
+    m_primaryRow->setSpacing(4);
+    m_secondaryRow = new QHBoxLayout();
+    m_secondaryRow->setContentsMargins(0, 0, 0, 0);
+    m_secondaryRow->setSpacing(4);
+    m_rootLayout->addLayout(m_primaryRow);
+    m_rootLayout->addLayout(m_secondaryRow);
 
-    auto* sizeLabel = new QLabel(tr("Size"), this);
-    sizeLabel->setAccessibleName(tr("Base font size label"));
-    layout->addWidget(sizeLabel);
+    m_sizeLabel = new QLabel(tr("Size"), this);
+    m_sizeLabel->setAccessibleName(tr("Base font size label"));
+    m_primaryRow->addWidget(m_sizeLabel);
 
     m_fontSize = new QDoubleSpinBox(this);
     m_fontSize->setRange(6.0, 144.0);
@@ -45,7 +55,7 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_fontSize->setToolTip(tr("Base font size"));
     m_fontSize->setAccessibleName(tr("Base font size"));
     m_fontSize->installEventFilter(this);
-    layout->addWidget(m_fontSize);
+    m_primaryRow->addWidget(m_fontSize);
 
     m_fontFamily = new QFontComboBox(this);
     // QFontComboBox reads the platform font database, so the list follows the
@@ -65,11 +75,11 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     // contract silently stops working while the user types a font name.
     if (QLineEdit* fontEdit = m_fontFamily->lineEdit())
         fontEdit->installEventFilter(this);
-    layout->addWidget(m_fontFamily);
+    m_primaryRow->addWidget(m_fontFamily);
 
     m_alignmentGroup = new QButtonGroup(this);
     m_alignmentGroup->setExclusive(true);
-    auto makeButton = [this, layout](const QString& tooltip) {
+    auto makeButton = [this](const QString& tooltip) {
         auto* button = new QToolButton(this);
         button->setCheckable(true);
         button->setFixedSize(34, 34);
@@ -77,7 +87,7 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
         button->setToolTip(tooltip);
         button->setAccessibleName(tooltip);
         button->installEventFilter(this);
-        layout->addWidget(button);
+        m_primaryRow->addWidget(button);
         return button;
     };
     m_alignLeft = makeButton(tr("Align left"));
@@ -94,7 +104,7 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_fontColor->setAccessibleName(tr("Text color"));
     m_fontColor->setFocusPolicy(Qt::StrongFocus);
     m_fontColor->installEventFilter(this);
-    layout->addWidget(m_fontColor);
+    m_secondaryRow->addWidget(m_fontColor);
 
     m_backgroundColor = new ColorPresetButton(this);
     m_backgroundColor->setButtonSize(34);
@@ -103,13 +113,13 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_backgroundColor->setAccessibleName(tr("Background color"));
     m_backgroundColor->setFocusPolicy(Qt::StrongFocus);
     m_backgroundColor->installEventFilter(this);
-    layout->addWidget(m_backgroundColor);
+    m_secondaryRow->addWidget(m_backgroundColor);
 
-    auto* opacityLabel = new QLabel(tr("Opacity"), this);
-    opacityLabel->setAccessibleName(tr("Background opacity label"));
-    opacityLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    opacityLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    layout->addWidget(opacityLabel, 0, Qt::AlignVCenter);
+    m_opacityLabel = new QLabel(tr("Opacity"), this);
+    m_opacityLabel->setAccessibleName(tr("Background opacity label"));
+    m_opacityLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_opacityLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_secondaryRow->addWidget(m_opacityLabel, 0, Qt::AlignVCenter);
 
     m_backgroundOpacity = new QSlider(Qt::Horizontal, this);
     m_backgroundOpacity->setRange(0, 255);
@@ -119,7 +129,7 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_backgroundOpacity->setToolTip(tr("Background opacity"));
     m_backgroundOpacity->setAccessibleName(tr("Background opacity"));
     m_backgroundOpacity->installEventFilter(this);
-    layout->addWidget(m_backgroundOpacity, 0, Qt::AlignVCenter);
+    m_secondaryRow->addWidget(m_backgroundOpacity, 0, Qt::AlignVCenter);
 
     m_border = new QToolButton(this);
     m_border->setCheckable(true);
@@ -127,7 +137,7 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_border->setToolTip(tr("Show border"));
     m_border->setAccessibleName(tr("Show border"));
     m_border->installEventFilter(this);
-    layout->addWidget(m_border);
+    m_secondaryRow->addWidget(m_border);
 
     QWidget::setTabOrder(m_fontSize, m_fontFamily);
     QWidget::setTabOrder(m_fontFamily, m_alignLeft);
@@ -221,8 +231,84 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
         finishInteraction(true);
     });
 
+    reflowControls();
     updateAlignmentIcons();
     setDarkMode(false);
+}
+
+void TextBoxFormatBar::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    reflowControls();
+}
+
+void TextBoxFormatBar::reflowControls()
+{
+    if (!m_primaryRow || !m_secondaryRow || !m_fontSize || !m_fontFamily)
+        return;
+
+    // A single row needs roughly 700 px. Below that it spills out of the
+    // floating bar and covers the text being edited, so split into two compact
+    // rows instead of letting the controls overlap the canvas. Measure the
+    // viewport, not our own width: placeFloatingBar() resizes us to our
+    // sizeHint, so using width() would lock us permanently in compact mode.
+    const int availableWidth = parentWidget() ? parentWidget()->width() : width();
+    const bool compact = availableWidth > 0 && availableWidth < 760;
+    if (m_layoutReady && compact == m_compactLayout)
+        return;
+    m_compactLayout = compact;
+    m_layoutReady = true;
+
+    auto clearRow = [](QHBoxLayout* row) {
+        while (QLayoutItem* item = row->takeAt(0)) {
+            delete item;  // widgets stay owned by this QWidget
+        }
+    };
+    clearRow(m_primaryRow);
+    clearRow(m_secondaryRow);
+
+    m_rootLayout->setSpacing(compact ? 2 : 4);
+    m_primaryRow->setSpacing(compact ? 2 : 4);
+    m_secondaryRow->setSpacing(compact ? 2 : 4);
+    m_sizeLabel->setVisible(!compact);
+    m_opacityLabel->setVisible(!compact);
+
+    m_fontSize->setFixedWidth(compact ? 74 : 96);
+    m_fontFamily->setMinimumWidth(compact ? 76 : 114);
+    m_fontFamily->setMaximumWidth(compact ? 112 : 190);
+    m_backgroundOpacity->setFixedWidth(compact ? 60 : 78);
+    m_fontColor->setButtonSize(compact ? 28 : 34);
+    m_backgroundColor->setButtonSize(compact ? 28 : 34);
+    for (QToolButton* button : {m_alignLeft, m_alignCenter, m_alignRight, m_border}) {
+        button->setFixedSize(compact ? QSize(28, 28) : QSize(34, 34));
+        button->setIconSize(compact ? QSize(16, 16) : QSize(19, 19));
+    }
+
+    if (!compact) {
+        m_primaryRow->addWidget(m_sizeLabel);
+        m_primaryRow->addWidget(m_fontSize);
+        m_primaryRow->addWidget(m_fontFamily);
+        m_primaryRow->addWidget(m_alignLeft);
+        m_primaryRow->addWidget(m_alignCenter);
+        m_primaryRow->addWidget(m_alignRight);
+        m_primaryRow->addWidget(m_fontColor);
+        m_primaryRow->addWidget(m_backgroundColor);
+        m_primaryRow->addWidget(m_opacityLabel, 0, Qt::AlignVCenter);
+        m_primaryRow->addWidget(m_backgroundOpacity, 0, Qt::AlignVCenter);
+        m_primaryRow->addWidget(m_border);
+        return;
+    }
+
+    m_primaryRow->addWidget(m_fontSize);
+    m_primaryRow->addWidget(m_fontFamily);
+    m_primaryRow->addWidget(m_alignLeft);
+    m_primaryRow->addWidget(m_alignCenter);
+    m_primaryRow->addWidget(m_alignRight);
+    m_primaryRow->addWidget(m_border);
+    m_secondaryRow->addWidget(m_fontColor);
+    m_secondaryRow->addWidget(m_backgroundColor);
+    m_secondaryRow->addWidget(m_opacityLabel, 0, Qt::AlignVCenter);
+    m_secondaryRow->addWidget(m_backgroundOpacity, 0, Qt::AlignVCenter);
 }
 
 TextBoxFormatBar::~TextBoxFormatBar()
@@ -262,6 +348,18 @@ void TextBoxFormatBar::setValues(const TextBoxState& state)
     m_backgroundOpacity->setValue(state.backgroundColor.alpha());
     m_border->setChecked(state.showBorder);
     updateSwatches();
+
+    // Remember what this box actually stores, not the fallback shown in the
+    // combo. state.fontFamily may be empty (platform font); the combo displays
+    // QApplication::font() in that case, and committing that display value
+    // would silently turn the application font into the global default.
+    m_baselineStyle.fontSize = state.fontSize;
+    m_baselineStyle.fontFamily = state.fontFamily.trimmed();
+    m_baselineStyle.fontColor = state.fontColor;
+    m_baselineStyle.backgroundColor = state.backgroundColor;
+    m_baselineStyle.backgroundOpacity = state.backgroundColor.alpha();
+    m_baselineStyle.showBorder = state.showBorder;
+    m_fontChoiceActivated = false;
     m_syncing = false;
 }
 
@@ -429,6 +527,45 @@ void TextBoxFormatBar::finishInteraction(bool accept)
     if (!m_interactionActive)
         return;
     m_interactionActive = false;
+
+    // Remember the accepted style for new boxes, but only for fields the user
+    // actually changed in this interaction. Starting from the saved defaults
+    // (instead of the current box) stops routine edits such as alignment or a
+    // border toggle from silently rewriting the remembered font.
+    if (accept && m_fontSize && m_fontFamily && m_backgroundOpacity) {
+        TextBoxObject::DefaultTextStyle style = TextBoxObject::loadDefaultStyle();
+
+        // Font size: commit only when it moved from the value this box loaded.
+        const qreal currentSize = m_fontSize->value();
+        if (qAbs(currentSize - m_baselineStyle.fontSize) > 0.01)
+            style.fontSize = currentSize;
+
+        // Font family: commit only when the user picked a family from the list.
+        // The combo shows QApplication::font() for an empty-family box; without
+        // m_fontChoiceActivated that fallback would be frozen as the default.
+        if (m_fontChoiceActivated) {
+            const QString chosen = m_fontFamily->currentFont().family().trimmed();
+            if (!chosen.isEmpty())
+                style.fontFamily = chosen;
+        }
+
+        if (m_currentFontColor.isValid()
+            && m_currentFontColor != m_baselineStyle.fontColor)
+            style.fontColor = m_currentFontColor;
+        if (m_currentBackgroundColor.isValid()
+            && m_currentBackgroundColor.name(QColor::HexArgb)
+                   != m_baselineStyle.backgroundColor.name(QColor::HexArgb))
+            style.backgroundColor = m_currentBackgroundColor;
+        const int opacity = m_backgroundOpacity->value();
+        if (opacity != m_baselineStyle.backgroundOpacity)
+            style.backgroundOpacity = opacity;
+        const bool border = m_border && m_border->isChecked();
+        if (border != m_baselineStyle.showBorder)
+            style.showBorder = border;
+
+        TextBoxObject::saveDefaultStyle(style);
+    }
+
     emit interactionFinished(accept);
 }
 

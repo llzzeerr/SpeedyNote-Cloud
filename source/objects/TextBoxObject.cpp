@@ -1,6 +1,7 @@
 #include "TextBoxObject.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QGuiApplication>
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QTextBlock>
@@ -12,9 +13,11 @@
 #include <QTextLayout>
 #include <QTextOption>
 #include <QPen>
+#include <QSettings>
 #include <QTransform>
 #include <QVector>
 #include <QtNumeric>
+#include <cmath>
 #include <qmath.h>
 
 namespace {
@@ -365,6 +368,104 @@ QColor TextBoxObject::defaultBackgroundColor(bool darkMode)
     return darkMode ? QColor(40, 40, 40, 180) : QColor(255, 255, 255, 180);
 }
 
+QString TextBoxObject::preferredFontFamily()
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    return settings.value(QStringLiteral("text/preferredFontFamily"))
+                   .toString()
+                   .trimmed();
+}
+
+qreal TextBoxObject::preferredFontSize()
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    const qreal size = settings.value(QStringLiteral("text/preferredFontSize"),
+                                      0.0).toDouble();
+    return std::isfinite(size) && size >= 6.0 && size <= 144.0 ? size : 0.0;
+}
+
+void TextBoxObject::setPreferredFont(const QString& family, qreal size)
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    settings.setValue(QStringLiteral("text/preferredFontFamily"),
+                      family.trimmed());
+    settings.setValue(QStringLiteral("text/preferredFontSize"),
+                      (std::isfinite(size) && size >= 6.0 && size <= 144.0)
+                          ? size : 0.0);
+    settings.sync();
+}
+
+QFont TextBoxObject::resolveFont(const QString& family, qreal pixelSize)
+{
+    // The inline editor and the renderer must arrive at byte-identical glyph
+    // metrics. Both start from the application font so the platform fallback
+    // chain (critical for mixed CJK/Latin runs and their space advances) is
+    // shared; an explicit family overrides only the primary name.
+    QFont font = QGuiApplication::font();
+    if (!family.trimmed().isEmpty())
+        font.setFamily(family.trimmed());
+    if (std::isfinite(pixelSize) && pixelSize > 0.0)
+        font.setPixelSize(qMax(1, qRound(pixelSize)));
+    return font;
+}
+
+TextBoxObject::DefaultTextStyle TextBoxObject::loadDefaultStyle()
+{
+    DefaultTextStyle style;
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    style.fontSize = settings.value(QStringLiteral("text/defaultFontSize"),
+                                    DEFAULT_BASE_FONT_SIZE).toDouble();
+    if (!std::isfinite(style.fontSize) || style.fontSize < 6.0
+        || style.fontSize > 144.0) {
+        style.fontSize = DEFAULT_BASE_FONT_SIZE;
+    }
+    style.fontFamily = settings.value(QStringLiteral("text/defaultFontFamily"))
+                           .toString();
+
+    // An explicit preference always wins over the "last used" style. This is
+    // the only font setting that routine format-bar edits cannot drift.
+    const QString preferredFamily = preferredFontFamily();
+    if (!preferredFamily.isEmpty())
+        style.fontFamily = preferredFamily;
+    const qreal preferredSize = preferredFontSize();
+    if (preferredSize > 0.0)
+        style.fontSize = preferredSize;
+
+    const QString fontColor = settings.value(QStringLiteral("text/defaultFontColor"))
+                                  .toString();
+    if (!fontColor.isEmpty()) {
+        style.fontColor = QColor(fontColor);
+    }
+    const QString background =
+        settings.value(QStringLiteral("text/defaultBackgroundColor")).toString();
+    if (!background.isEmpty()) {
+        style.backgroundColor = QColor(background);
+    }
+    style.backgroundOpacity = qBound(0,
+        settings.value(QStringLiteral("text/defaultBackgroundOpacity"), 160).toInt(), 255);
+    style.showBorder = settings.value(QStringLiteral("text/defaultShowBorder"), true).toBool();
+    return style;
+}
+
+void TextBoxObject::saveDefaultStyle(const DefaultTextStyle& style)
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    settings.setValue(QStringLiteral("text/defaultFontSize"), style.fontSize);
+    settings.setValue(QStringLiteral("text/defaultFontFamily"), style.fontFamily);
+    // HexArgb keeps the alpha channel; name()/HexRgb silently dropped it and
+    // made a translucent default font colour opaque again after a restart.
+    settings.setValue(QStringLiteral("text/defaultFontColor"),
+                      style.fontColor.isValid()
+                          ? style.fontColor.name(QColor::HexArgb) : QString());
+    settings.setValue(QStringLiteral("text/defaultBackgroundColor"),
+                      style.backgroundColor.isValid()
+                          ? style.backgroundColor.name(QColor::HexArgb)
+                          : QString());
+    settings.setValue(QStringLiteral("text/defaultBackgroundOpacity"),
+                      style.backgroundOpacity);
+    settings.setValue(QStringLiteral("text/defaultShowBorder"), style.showBorder);
+}
+
 QVector<QRectF> TextBoxLayoutResult::findTextRects(
     const QString& query, bool caseSensitive, bool wholeWord) const
 {
@@ -480,9 +581,9 @@ std::unique_ptr<TextBoxLayoutResult> TextBoxObject::buildLayout(
         result->versioned || isMarkdownText(input.text);
     result->markdownDocument = useMarkdown;
 
-    QFont baseFont;
-    if (!input.fontFamily.isEmpty())
-        baseFont.setFamily(input.fontFamily);
+    // Share the exact font factory with the inline editor so edit-mode and
+    // rendered glyph advances match (no more "space gets bigger" drift).
+    QFont baseFont = resolveFont(input.fontFamily, 0.0);
 
     qreal basePixelSize = input.fontSize;
     if (result->versioned && !validPositive(basePixelSize))
@@ -849,10 +950,7 @@ void TextBoxObject::renderInternal(QPainter& painter, qreal zoom,
         if (effectivePixelSize < 1.0)
             effectivePixelSize = 1.0;
 
-        QFont font;
-        if (!fontFamily.isEmpty())
-            font.setFamily(fontFamily);
-        font.setPixelSize(static_cast<int>(effectivePixelSize));
+        QFont font = resolveFont(fontFamily, effectivePixelSize);
 
         painter.setFont(font);
         painter.setPen(fontColor);
@@ -861,10 +959,7 @@ void TextBoxObject::renderInternal(QPainter& painter, qreal zoom,
         // Plain text with auto font size (fontSize == 0): single-line, shrink to fit
         qreal effectivePixelSize = size.height() * zoom * 0.75;
         if (effectivePixelSize > 1.0) {
-            QFont probe;
-            if (!fontFamily.isEmpty())
-                probe.setFamily(fontFamily);
-            probe.setPixelSize(static_cast<int>(effectivePixelSize));
+            QFont probe = resolveFont(fontFamily, effectivePixelSize);
             QFontMetricsF fm(probe);
             qreal textWidth = fm.horizontalAdvance(text);
             if (textWidth > textRect.width() && textWidth > 0.0) {
@@ -874,10 +969,7 @@ void TextBoxObject::renderInternal(QPainter& painter, qreal zoom,
         if (effectivePixelSize < 1.0)
             effectivePixelSize = 1.0;
 
-        QFont font;
-        if (!fontFamily.isEmpty())
-            font.setFamily(fontFamily);
-        font.setPixelSize(static_cast<int>(effectivePixelSize));
+        QFont font = resolveFont(fontFamily, effectivePixelSize);
 
         painter.setFont(font);
         painter.setPen(fontColor);

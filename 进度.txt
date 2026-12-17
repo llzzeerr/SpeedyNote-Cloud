@@ -1,9 +1,15 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-14 01:20（新增一键下载页，Pages 已部署）
-分支：feature/webdav-sync（上游：alpha-liu-01/SpeedyNote，Android/CI 构建仓库：llzzeerr/SpeedyNote-Cloud）
-最新提交：4a6cf02 "launcher: stop the folder tree from duplicating a dragged row"
-最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
+最近更新：2026-12-17 深夜（v1.6.3-v33 发布完成：留白改为设置当前页绝对值 + 修复跨页撤销/重复插页；详见文末）
+分支：feat/pdf-canvas-margins（从 fix/text-font-paste-assets 切出；主干未动）
+上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
+最新提交：4f6a3f9（列表折叠命中区 + 无预览行；字体 4360990；留白见文末）
+        更早：8564b15 fix（稳定默认字体 + Excel 文本优先粘贴 + MIME 测试）
+        v31 发布线在 fix/rightmost-file-manager-list 分支（tag v1.6.3-v31，11 资产齐全）
+        当前分支相对 public/main 累积提交见 git log；主干 main / public/main 未改动
+最新发布：v1.6.3-v32 —— 列表折叠/菜单命中修复 + 无预览简洁行 + 字体统一 + PDF 四边留白
+        更早：v1.6.3-v31 —— 列表模式首屏一次点击生效
+        更早：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
         更早：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
         更早：v1.6.3-v27 —— 修 Android/iPadOS 构建（v25/v26 移动端包缺失）
@@ -753,15 +759,15 @@ P0  下载速度实测（用户明确要求：**先不改下载逻辑**，等数
         单个 PDF = 一条 HTTP GET = 单条 TCP 流，无分段、无续传、无压缩收益；
         多文件时才用并发（kMaxParallelTransfers=4）；PDF 内容寻址，同设备只下一次。
 
-P1  [ ] 下载停滞保险（45s 无字节 → abort 并提示"下载停滞，将在下次同步重试"）
-        位置：WebDavClient::send() 的 Method::Get 分支，QTimer(reply)，readyRead/downloadProgress 重置
-P1  [ ] 删除 Text only 按钮，统一进 List 模式；迁移 QSettings launcher/text_only → launcher/list_mode
-P1  [ ] iPad / Android 窄屏控件文字被遮挡
+P1  [x] 下载停滞保险（45s 无字节 → abort 并提示"下载停滞，将在下次同步重试"）—— 2026-12-16
+        实现位置：WebDavClient::send() 的 Method::Get 分支，QTimer(reply)，readyRead/downloadProgress 重置
+P1  [x] 删除 Text only 按钮，统一进 List 模式；迁移 QSettings launcher/text_only → launcher/list_mode —— 2026-12-16
+P1  [~] iPad / Android 窄屏控件文字被遮挡（2026-12-16 修了文本格式栏；Launcher 工具栏待自适应）
         做法：工具栏按钮（Folders/Date/List/PDF library/+ Folder）图标优先或自适应宽度，
               文字一律 elidedText + tooltip；左树节点同样处理
         文件：Launcher.cpp（timelineTools 构建）、TimelineDelegate.cpp、NavigationBar.cpp
-P1  [ ] 最右侧内容区继续现代化：列头可点排序 + 行内 ⋯ 菜单 + 可选小缩略图
-        （List 模式已可用，但还缺文件管理器该有的这三样）
+P1  [~] 最右侧内容区继续现代化：列头可点排序 + 行内 ⋯ 菜单 + 可选小缩略图
+        （2026-12-16 已做列头可点排序；行内 ⋯ 菜单、可选小缩略图仍缺）
 
 P2  改名 + 版本体系（用户已批准，分三步，别一次做完）
     A [ ] 发布命名：tag/release/产物名 → speedynote-vN-YYYY-MM-DD（内部版本不动，低风险）
@@ -785,4 +791,393 @@ P2  [ ] 性能：libraryChanged → 全量 reload 改差量更新；
                        设备下行 → 应用实现。
 家宽自建服务器特别注意：数据要**从你家上传**才能给你下，家里上行 30~50 Mbit 就是天花板（4~6 MB/s）。
 结论复用：换线路/换提供商的收益远大于改客户端；除非 curl 明显快于应用，否则不引入 Range 分段。
+```
+
+### 2026-12-16 会话：按用户 12 条问题清单开工（进行中）
+```
+用户要求：每次干活都要写进本文件并维护 TODO，已照做。
+
+已完成（本地 cmake --build build-webdav 通过，仅历史 deprecated 警告）：
+
+1. WebDAV GET 停滞保险（原 TODO P1）
+   WebDavClient.cpp：每个 GET 挂 45s 单发 QTimer，readyRead/downloadProgress 重置；
+   45s 内一个字节都收不到就 abort，错误文案明确写"下次同步重试"。
+   这补上了 kTransferTimeoutMs=60s 只管整体、不管"连着但不吐数据"的缺口。
+
+2. PDF 下载后自动绑定（用户问题 1）
+   WebDavSyncEngine::downloadMissingPdfs() 原来在没有待下载 PDF 时直接 done()，
+   导致"文件已经在磁盘上但 document.json 仍指向别的设备路径"永远不会被 patch。
+   现在无论有没有 transfer，都会对全部本地 bundle 跑 patchPdfPaths()。
+
+3. 长 PDF 名进度不可读（用户问题 4）
+   SyncUiController::onProgress() 对 detail 做 ElideMiddle（按对话框宽度，最少 220px），
+   完整文本放到 tooltip（触屏长按可见），百分比在末尾保留。
+
+4. 字体/不透明度可持久化（用户问题 2）
+   TextBoxObject 新增 DefaultTextStyle + loadDefaultStyle/saveDefaultStyle，
+   落在 QSettings text/default* 键（字号/字体/文字色/背景色/背景不透明度/边框）。
+   DocumentViewport::createTextBoxAtRect() 用保存的样式代替硬编码 16 和固定 alpha；
+   背景色以保存值为准，未保存时跟随页面底色，再套保存的 alpha。
+   TextBoxFormatBar::finishInteraction(true) 记住最后一次接受的样式。
+
+5. 格式栏窄屏遮挡（用户问题 6）
+   TextBoxFormatBar 改成 QVBoxLayout + 两行 QHBoxLayout：
+   父窗口（viewport）宽度 < 760px 时隐藏 Size/Opacity 文字标签、缩小控件并拆成两行，
+   宽窗口仍是一行。DocumentViewport::resizeEvent() 主动触发 reflow，
+   避免 placeFloatingBar 按 sizeHint 改宽度造成"一旦紧凑就回不去"。
+
+6. 右侧笔记面板初始为空 / 点两次才出现（用户问题 3 的一部分）
+   Launcher 初始化只 setChecked(listMode)，没有把 QListView 切到 ListMode：
+   持久化 list_mode=true 时 delegate 画行、view 还是 icon grid，显示异常。
+   现在启动即套用 view/flow/wrapping/grid/spacing，并迁移旧的 text_only=true。
+   Text only 按钮删除，功能并入 List（工具栏少一个按钮，窄屏更宽）。
+   MainWindow：右侧面板可见状态持久化 ui/rightSidebarVisible；快捷键
+   view.right_sidebar 改为走完整 toggle 路径（恢复宽度 + refreshNotesOutline + 存状态）。
+
+待办 / 需要用户确认：
+   - 问题 3 的"中间页面管理器功能缺失"和问题 8"最右侧 UI 非常不完善"描述太笼统，
+     本轮只修了可复现的初始显示 bug；需要用户指出具体缺哪个功能/哪块 UI。
+   - 问题 5/9 的多线程分块下载：按老结论先测速（见 TODO 总表 P0），未改下载逻辑。
+   - 问题 7/10/11/12 仍是结论/方案，见下一节。
+   - 尚未跑 --test-sync / --test-sync-integration，尚未提交 git。
+```
+
+### 2026-12-16 续：列表排序、测速脚本与协议结论
+```
+7. 列表管理器"功能不完整"的第一块：列头可点排序
+   TimelineModel 新增 SortKey {Date, Name, Type} + setSortKey()/sortDescending()，
+   在各分组/日期 section 内稳定排序（Date=按访问时间，Name=按名称，Type=画布/PDF/普通）。
+   Launcher List 模式新增 [Name] [Type] [Modified] 表头，点击切换升/降序，
+   存 QSettings launcher/sort_key + launcher/sort_descending；表头只在 List 模式显示。
+   行内 ⋯ 菜单仍未做（见 TODO）。
+
+8. 单位电脑偶发 "HTTP/2 protocol error"
+   用户重启 WiFi 后恢复，判定为网络/代理侧问题，不是应用逻辑错误。
+   加了一个隐藏开关（不做 UI）：QSettings SpeedyNote/App 的 webdav/forceHttp1=true
+   会在每个请求上设置 QNetworkRequest::Http2AllowedAttribute=false，强制 HTTP/1.1。
+   只有该错误复现时才建议打开；默认不动。
+
+9. Koofr / 大 PDF 下载慢：先测速再决定（用户问题 7/9）
+   新增 tools/webdav_speedtest.py：读取 AppData/webdav_settings.json（含密码反混淆），
+   PROPFIND pdfs/ 找最大 PDF，用 curl 直接下到 /dev/null，输出 MiB/s 与 Mbit/s。
+   默认 macOS 路径；其他平台 --settings 指定，或 --url/-u/-p 手动传入。
+   判定规则（写死在脚本输出里）：curl ≈ 应用 → 服务端/上行带宽限制，不动客户端；
+   curl » 应用 → 才做 Range 分段并发（206 + ETag + If-Range，拼接后校验总大小）。
+   在此之前不改下载逻辑：单个 PDF 仍是一条 GET/一条 TCP 流，多文件之间才是 4 并发。
+
+10. 协议迁移（用户问题 11）
+    WebDAV 本身不是"只能单线程"：单文件慢是因为客户端一条 GET 对应一条 TCP 流；
+    多文件已并发（kMaxParallelTransfers=4）。换 SFTP/S3 需要服务端和鉴权都换，
+    不是换个 URL 就能完成；Koofr 的多线程私有 API 还要 OAuth 与单独适配。
+    结论：现阶段保留 WebDAV；若以后自建 SFTP/S3 后端，先把传输层抽象成接口，
+    再逐步迁移，不要为 Koofr 单独写死一条路径。等 infinicloud 支持再说。
+
+11. Markdown 表格（用户问题 12）
+    用户已自行判断：Markdown 表格性能不划算，继续用图片（10GB 足够）。
+    本轮不做 Markdown 表格支持。
+```
+
+### 2026-12-16 收工状态
+```
+本地提交（均未推送，等用户确认再 push / 发版）：
+  60e2591 sync: guard stalled GETs and rebind PDF paths without transfers
+  b4e9478 ui: persist text style, reflow format bar, add list sort headers
+  8a31b37 docs: record 2026-12-16 fixes and add WebDAV speed test helper
+  32a0b03 build: ignore Python bytecode from speed test helper
+验证：
+  cmake --build build-webdav --parallel 4 通过（只有历史 QMouseEvent deprecated 警告）
+  --test-sync           ALL PASSED
+  --test-notebooklibrary PASSED
+  --test-sync-integration PASSED（含新增用例：PDF 已在磁盘但 document.json 路径过期时，
+       本轮不下载任何 PDF 也能把路径修回托管副本）
+仍未解决 / 等用户输入：
+  - 用户问题 3："中间的页面管理器功能缺失"和"两个管理器是否合并"——
+    本轮修了启动即显示 List 的 bug 并加了可点排序表头；请指明具体缺哪个功能、
+    以及"中间/最右"分别指 Launcher、PagePanel 还是 MarkdownNotesSidebar。
+  - 用户问题 8："最右侧 UI 非常不完善"——请给出具体缺的控件或截图。
+  - 行内 ⋯ 菜单、可选小缩略图（TODO P1 剩余两项）未做。
+  - Range 分段并发下载未做：先跑 tools/webdav_speedtest.py 对照应用日志再决定。
+```
+
+### 2026-12-17 会话：修"最右侧文件管理器 List 要点两次才显示"（新分支）
+```
+用户要求：单独开分支干活、不碰主干；本会话后用户授权自行 push / 更新 release / 完善测试。
+新分支：fix/rightmost-file-manager-list（从 feature/webdav-sync 切出，基线 = public/main 3d3aa6b）。
+
+根因（关键）：
+  全局唯一的 "List" 按钮在 Launcher（splitter 右侧的 notebook 列表）。
+  持久化 launcher/list_mode=true 时，构造里只 setChecked(true) + delegate->setRowMode(true)，
+  但把 QListView 切到 ListMode 的启动分支里没有触发 model->reload()/doItemsLayout()，
+  delegate 的新尺寸（row 模式宽度 0/高度 ROW_HEIGHT）没被重新查询 → 首屏是空网格。
+  按钮却显示"已选中"，于是用户第一次点 List = 取消（看不出变化），第二次点 = 真正进列表。
+  切换路径（toggled）里有 reload 所以正常 —— 两条路径不一致就是 bug。
+
+修复（提交 2110cf8）：
+  新增 Launcher::applyListMode(bool) 作为唯一入口，同步 按钮 tooltip / delegate rowMode /
+  sort header 可见性 / view 的 viewMode+flow+wrapping+grid+spacing，并强制
+  doItemsLayout()+viewport()->update()+model->reload()；启动和 toggle 都走它。
+
+回归测试（提交 f46be1d）：
+  新增 source/ui/launcher/LauncherListModeTests.h + --test-launcher-list-mode。
+  QSettings 重定向到临时目录隔离，offscreen 构造真实 Launcher：
+   - 持久化 list_mode=true：启动即 ListMode / 不 wrap / TopToBottom（首屏可见，无需第二次点击）
+   - 单次 click 双向切换 IconMode <-> ListMode
+  结果 2 passed / 0 failed。
+
+代码总览：通读本轮全部改动（WebDAV 停滞定时器、PDF 重绑定、默认文本样式、格式栏两行
+  reflow、List 排序、右侧栏持久化、进度省略）——未发现需紧急修复的严重问题。
+
+全量测试（offscreen，均通过）：
+  --test-sync ALL PASSED
+  --test-notebooklibrary PASSED
+  --test-sync-integration ALL PASSED
+  --test-actionbars 3 passed
+  --test-textboxobject PASSED
+  --test-linkobject ALL PASSED
+  --test-launcher-list-mode 2 passed
+```
+
+### 2026-12-17 发布收尾：v1.6.3-v31 已发布
+```
+Tag：v1.6.3-v31（打在 987566d，分支 HEAD 在其上多 834705b「include 移入 debug guard」）
+推送：public 仓库 llzzeerr/SpeedyNote-Cloud，分支 fix/rightmost-file-manager-list 已同步。
+
+CI（5 平台，触发于 16:14Z）：
+  Android           success（arm32 + arm64 apk）
+  Windows Installer success（amd64 + arm64 exe）
+  Linux Packages    success（amd64 + arm64 deb + fc45 rpm）
+  iPadOS            success（ipa + iphoneos-arm64 deb）
+  macOS             x86_64 success（dmg）；arm64 job 首次因 GitHub runner 容量不足
+                    （"job was not acquired by Runner"）失败 —— 非代码问题。
+
+macOS arm64 重跑（17:07Z gh run rerun --failed）：17:15Z completed/success，
+  x86_64 + arm64 两个 job 均 success，补齐第 11 个资产 SpeedyNote_v1.6.3-v31_macOS_arm64.dmg。
+  后台脚本 /tmp/finalize_arm64.sh 自动把其 SHA-256
+  （3738c7bdcbd4f332bdde49cae098f468a9a0fe48670c1a037c870ec0371c9f00）补进 Release body，exit=0。
+
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v31
+  ✅ 最终 11 个资产全部齐全（5 平台全覆盖），含中文说明 + 全部 11 个资产 SHA-256 表格。
+  Publish download manifest（latest.json）success，Pages 部署已触发。
+  后台脚本 /tmp/finalize_v31_release.sh 在 CI 结束后自动补 body，exit=0。
+  核验：arm64 dmg digest 与 Release body 中记录的 SHA-256 一致（grep 命中）。
+  发布收尾完成，无遗留问题。
+```
+
+### 2026-12-17 晚间会话（新问题追踪.txt：字体/粘贴/图片资源）
+```
+用户带来 /Users/apple/Downloads/问题追踪.txt（12 个问题/附加 bug + 优化建议），要求继续修。
+新分支 fix/text-font-paste-assets（从 fix/rightmost-file-manager-list 切出，主干仍不动）。
+
+【重要实测纠正】问题二"setMarkdown 把空格转 NBSP 导致空格变大"——核心机制经实测【不成立】：
+  用 Qt 6.8.3 写最小探针实测：setMarkdown("A B")、(硬换行 "A B  \nC D")、空行场景，
+  fragment 里空格全是 0x20（普通空格），没有 0xA0；且 Arial/Helvetica/PingFang/Songti
+  各字体下 NBSP 与空格 advance 完全相同。追踪文件该结论标注为"推断未验证"，实测证伪。
+  真正差异在编辑态 QApplication::font()（带 fallback）vs 渲染态裸 QFont（无 fallback），
+  待后续单独处理；不按错误推断改 NBSP 逻辑。
+
+已完成（编译通过，仅历史 deprecated 警告）：
+1. 问题一：默认字体漂移 —— 治本解耦
+   TextBoxObject 新增独立稳定配置项 text/preferredFontFamily + text/preferredFontSize
+   （setPreferredFont/preferredFontFamily/preferredFontSize），loadDefaultStyle 优先读它；
+   只有专门设置动作才写，日常格式操作动不了。
+   TextBoxFormatBar：setValues() 捕获 baseline 样式 + 重置 m_fontChoiceActivated；
+   finishInteraction() 改为从 loadDefaultStyle() 出发，只覆盖本轮真正改动的字段，
+   fontFamily 仅在 m_fontChoiceActivated（用户主动从列表选中）时写——
+   杜绝"空字体名框显示 QApplication::font() 回退字体→被固化为全局默认"的污染链。
+2. bug5：saveDefaultStyle 颜色改 name(QColor::HexArgb)，带 alpha 的默认字色重启后不再失真。
+```
+3. 问题三 + bug4 + bug6：粘贴逻辑（提交 8564b15）
+   pasteSystemClipboard 重写：新增共享判定 pastePrefersText（图文并存默认文本优先，
+   可由 clipboard/textOverImage=false 翻回图片优先）+ firstReadableImagePath
+   （QImageReader::canRead 校验，非图片文件 URL 不再当图片、不再吞掉文本分支）。
+   文本分支提到图片之前，解决 Excel 单元格复制带位图被贴成图片的问题；纯截图无文本不受影响。
+   pasteForObjectSelect 的 Image 模式复用 firstReadableImagePath，统一两条路径的
+   "什么算图片文件"判断（bug6，保留 Image 模式图片优先的工具语义）。
+   helper 提升为 DocumentViewport public static 方法以便测试。
+
+4. bug8：补粘贴优先级回归测试 testPasteMimePriority（6 个场景：图文并存→文本、
+   纯图、纯文本、纯空白+图、image-first 设置翻转、非图片 URL 忽略/真图 URL 命中）。
+   顺带修 DocumentViewport 测试的环境污染：testTextBoxCreationAndWidthResize 与
+   testTextBoxThemeDefaults 在真实 QSettings（用户存了 fontSize=6/彩色 alpha 背景）
+   下会误失败；新增 ScopedCleanDefaultTextStyle RAII 隔离 default*/preferred* 键。
+   --test-viewport-unit：53 passed / 0 failed。
+5. bug7：控制面板缓存页从空壳改成真实功能（提交 3b86592）
+   NotebookLibrary 新增 public thumbnailCacheSizeBytes()/clearThumbnailCache()；
+   缓存页显示真实缩略图缓存大小 + 真实路径，按钮真正删除 *.png 缩略图并可重建，
+   反馈实际删除数量。不再显示 "0 MB" 或弹"cleanup disabled"骗用户。
+
+6. bug9：docs/TRANSLATION_GUIDE.md 删掉贯穿全文的 scripts/translate_auto.py
+   引用（该脚本从未存在于仓库，按文档操作必然失败）。Step 3½ 改为诚实说明
+   "不随仓库提供机器翻译脚本，请直接用 Qt Linguist / 外部工具"，删掉 Tip 行。
+
+【本轮未改、需用户确认方案的高风险项】
+- 问题二（空格变大）：追踪文件"setMarkdown→NBSP"机制经实测证伪（见上）。
+  真正差异是编辑态 QApplication::font()（带 fallback）vs 渲染态裸 QFont。
+  由于无法在用户机器复现、且 NBSP 假设不成立，本轮不改渲染路径，避免盲改引入回归。
+  需要用户提供具体复现步骤（哪个字体、哪段文本）再定点修。
+- 问题十/十一（图片资源回收 + WebDAV 复活）：追踪文件的方案需扩展同步 manifest
+  （加 images 引用计数）+ 新增 ImageLibraryDialog + undo 栈引用扫描 + soft-delete，
+  属于同步协议级变更。追踪文件亦承认"PDF library 内部契约未充分测试"。
+  贸然实现有误删在用图片/跨设备同步破裂的数据丢失风险，本轮不动核心逻辑。
+  建议作为独立专项，先补 manifest 契约测试再动手。
+- B1（同步 ETag/If-Match 冲突判断）同理，属于同步状态机改造，本轮未动。
+
+全量测试（offscreen，均通过）：
+  --test-sync ALL PASSED / --test-notebooklibrary PASSED
+  --test-sync-integration ALL PASSED / --test-actionbars 3 passed
+  --test-textboxobject PASSED / --test-linkobject PASSED
+  --test-launcher-list-mode 2 passed / --test-viewport-unit 53 passed
+
+### 2026-12-17 夜：字体机制实测纠正 + 统一；PDF 页面留白（新功能）
+```
+用户三问：1) 是否支持默认字体/固定可切换字体？2) 怎么改？3) 能否 PDF 不变+兼容旧笔记
+    的前提下，上下左右扩展留白，以及某高度插入留白？
+
+【字体问题：三次实测，纠正上一轮判断】
+上一轮说"编辑态 QApplication::font() vs 渲染态裸 QFont → fallback 链不同导致空格变大"。
+本轮用 Qt 6.8.3 写最小探针实测（含真实 macOS 字体栈），结论：这个机制【也不成立】：
+  - offscreen 下裸 QFont 与 QApplication::font() 都映射 Sans Serif，布局宽度 diff=0；
+  - 真实 macOS 下两者都映射 .AppleSystemUIFont，diff=0；
+  - 字体族非空（Arial/PingFang SC/Helvetica/Songti/Times）+ 中文混排 + 标题，diff 全为 0。
+真正分叉在【渲染机制】而非字体对象：
+  - 编辑态 QPlainTextEdit 忠实显示所有空格（含行尾、行首）；
+  - 渲染态 QTextDocument::setMarkdown() 会规范化空格：吞掉行尾双空格、行首空格，
+    &nbsp; 实体转普通空格。实测 "A B  " → "A B"，"   A B" → "A B"。
+  这才是"编辑时看到空格、渲染后变化"的机制。NBSP 假设(上上轮)与 fallback 假设(上轮)均证伪。
+
+字体改动（提交 4360990，在 fix/text-font-paste-assets 分支）：
+  1. 新增 TextBoxObject::resolveFont(family, pixelSize) 作为编辑/渲染唯一字体工厂，
+     以 QApplication::font() 为基底（平台 fallback 一致），family 非空时覆盖。
+     buildLayout / 三处纯文本 render / InlineTextBoxEditor::configure 全部改用它，
+     保证同一文本框编辑态与渲染态逐像素同字体。
+  2. 设置面板 Page 页新增 "Default Text Font" 区：字体下拉 + 字号 + "固定字体"勾选。
+     勾选写入 text/preferredFontFamily + preferredFontSize（底层 API 早有，之前无 UI）；
+     取消勾选清空偏好、回落到"记住上次样式"。新建文本框通过 loadDefaultStyle 生效。
+  编译通过；--test-viewport-unit 53/53、--test-textboxobject 全绿。
+
+【PDF 页面留白：新功能，提交在 feat/pdf-canvas-margins 分支】
+数据模型（Page.h/.cpp）：
+  Page 新增 QMarginsF pdfMargins（left/top/right/bottom，逻辑像素），仅 PDF 页有意义。
+  page->size 已含 margin；PDF 1:1 画在内缩矩形 pdfContentRect()；四边是净空白画布。
+  序列化键 "pdfMargins"，【仅在非零时写入】——旧笔记无此键 → 全 0 → 原样铺满，
+  逐像素兼容。fromJson 对缺键/负值/异常值安全回落 0。
+渲染：
+  DocumentViewport::renderPage 与 Page::renderBackground 的 PDF 分支：
+  margins 非零 → drawPixmap 到 pdfContentRect（不缩放）；为零 → 走原 stretch 分支不变。
+操作（DocumentViewport::addPdfCanvasMargins）：
+  - 仅对 paged 模式 PDF 页生效；参数 clamp 到 [0,4096]。
+  - 【一次性坐标迁移】所有 stroke 点 + boundingBox、所有 InsertedObject.position
+    平移 (left, top)，使已有笔迹/对象继续贴合 PDF；OCR 是派生缓存，标脏重算即可。
+  - 扩大 page->size（Document::setPageSize 同步布局元数据），失效布局缓存。
+  - 新 UndoAction::PageMarginsChange，带 before/after 整页 JSON 快照，
+    undo→restore(before)，redo→restore(after)，Ctrl+Z 可撤销。
+UI：
+  PagePanelActionBar 新增 "borders" 图标按钮 → MainWindow::addPdfCanvasMargins()
+  弹对话框输入四边 px，调用上面的操作。
+测试（--test-page 的 testPdfCanvasMargins）：
+  旧笔记无键→全 0 + contentRect 全页；非零 margin 往返一致 + contentRect 正确收缩；
+  零 margin 不写键。通过。
+
+【已知限制 / 未做】
+  - 用户要的"某个高度位置插入一条水平留白带"【未实现】：这需要把 PDF 切成两段绘制，
+    并对带以下所有内容做分段 y 映射，侵入笔迹渲染/命中/框选/PDF 链接/OCR 全部坐标
+    转换，风险远高于四边留白。四边留白已提供上下左右整圈空白供书写。
+    如确需中间插带，建议作为独立专项，先补坐标映射契约测试再做。
+  - markdown 空格规范化（行尾/行首空格被吞）是 Qt setMarkdown 的行为，属"图片优先"
+    方案的固有取舍；若要逐字符保留空格，需绕开 markdown 走纯文本渲染路径（性能/表格
+    权衡后用户已选图片方案，暂不改）。
+
+全量测试（offscreen，均 exit=0）：
+  --test-sync / --test-notebooklibrary / --test-sync-integration / --test-actionbars
+  --test-textboxobject / --test-linkobject / --test-launcher-list-mode
+  --test-viewport-unit 53 passed / --test-page ALL TESTS PASSED
+未发版：本轮含新功能与渲染路径改动，先请用户实测再决定是否打 tag。
+```
+
+### 2026-12-17 夜：列表模式交互收尾（准备发 v32）
+```
+用户确认发版节奏：每轮跑完无问题就发 release，tag 沿用 v1.6.3-vN 递增格式。
+发版前先处理用户举的两个例子：
+
+1. 用户要的“List 按下是简洁行、不是带预览的卡片”：
+   实现本来就是 NotebookCardDelegate::setRowMode(true) → paintNotebookRow()
+   不调用 drawThumbnail，sizeHint 固定 ROW_HEIGHT=56。补两条回归：
+   - 持久化 list_mode=true 首屏 delegate->isRowMode() 且行高 56（不带缩略图高度）。
+   - 单次 toggle 进出列表时 delegate/view 的 row mode 同步，关掉列表恢复卡片。
+2. 列表下折叠/菜单按钮“点了没反应”的根因：
+   TimelineDelegate::paintSectionHeader() 把 chevron 画在行右侧，folder mode 还画
+   右侧 3-dot；但 Launcher::headerTapped() 仍用旧硬编码 pos.x() <= 30 判断折叠、
+   pos.x() >= viewport.width()-60 判断菜单。两者几何不一致：点可见 chevron 要么
+   进入文件夹、要么弹菜单，看起来像折叠按钮失效。
+   修复：
+   - TimelineDelegate 新增共享几何/动作 API：headerFont / headerRowRect /
+     headerButtons / headerActionAt。绘制与命中判定用同一个矩形，chevron 与
+     3-dot 严格不重叠；Unfiled 不画、也不响应 3-dot 菜单。
+   - Launcher::headerTapped() 改为按共享 API 分派 ShowMenu / ToggleCollapse /
+     EnterFolder；visualRect(index) 替代 viewport 宽度硬编码。
+   - 列表行不画卡片 3-dot，TimelineListView 新增 setRowMode/isRowMode，
+     applyListMode() 同步切换；列表行的日期列不再命中隐形菜单热区。
+   - LauncherListModeTests 新增 testHeaderClickTargetsMatchPaintedButtons：
+     校验 chevron 命中折叠、3-dot 命中菜单、Unfiled 无菜单、标题进入文件夹。
+验证：
+  编译成功（仅历史 QMouseEvent deprecated 警告）；
+  --test-launcher-list-mode 3 passed / 0 failed（原 2 项）；
+  全量回归 9 项 exit=0：sync / notebooklibrary / sync-integration / actionbars
+  / textboxobject / linkobject / launcher-list-mode / viewport-unit 53 passed / page。
+范围：本轮只改 Launcher/TimelineDelegate/TimelineListView 与测试，未触碰同步核心；
+      高风险专项（图片资源回收+WebDAV 复活、ETag 冲突、markdown 空格、
+      PDF 中间插带、Pan 预加载统一）仍未混入本轮。
+
+【发布收尾：v1.6.3-v32 已完成】
+Tag：v1.6.3-v32（打在 4f6a3f9）
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v32
+标题：v1.6.3-v32 — 列表交互收尾 + 字体统一 + PDF 页面留白
+CI：五路全部 conclusion=success（Windows 50050138977 / Android 50050138938 /
+    iPadOS 50050138862 / macOS 50050138720 / Linux 50050138578）。
+资产：11 个齐全；release body 已写入全部 11 个 SHA-256。
+manifest：publish-latest-json 自动 run 50052574890 已把 public/main 的
+    docs/latest.json 更新为 v32（GitHub API 实测为 v32；raw.githubusercontent
+    曾短暂返回 v31 缓存，非清单错误）。后续 manual run 50052617093 确认无变化。
+
+【v32 后续：留白从「叠加」改为「设置当前页绝对值」】
+用户反馈：全局撤销栈是 LIFO，给页 A 加留白后去页 B 写字，再想撤销 A 的
+留白要先撤完 B 的笔记；且撤销留白不跳页，看起来像没反应。用户选择「把
+增加 margin 改成修改当前页 margin」——打开对话框直接显示当前值，改成
+目标值即可，把值全设 0 就是移除，彻底绕开全局撤销顺序。
+改动：
+1. DocumentViewport::addPdfCanvasMargins -> setPdfCanvasMargins，四边参数
+   语义由「增量」改为「绝对目标值」，clamp 到 [0,4096]；值未变则 no-op。
+   内框（PDF 1:1 绘制区）大小保持不变：newSize = inner + 新四边；笔迹/对象
+   按 (新左-旧左, 新上-旧上) 平移，增大/缩小/归零统一处理。全 0 时页面回到
+   原始尺寸、笔迹回到原位，且不写 pdfMargins JSON 键（旧笔记兼容）。
+2. MainWindow 对话框标题/文案改为「Set PDF Page Margins」，四个 spinbox
+   打开时预填 vp->pdfCanvasMargins() 当前值（范围 0-4096），新增「Remove
+   all margins」一键归零按钮；按钮 tooltip 同步改为 set 语义。
+3. 【修复 v32 遗留 bug】margin 的 undo/redo 之前复用 Document::
+   restorePageFromSnapshot()，该函数为「删页撤销」设计、无条件向
+   m_pageOrder.insert()，用在仍在场的页面上会重复插页。新增
+   Document::replacePageFromSnapshot()：就地替换 Page 对象、保持页序与
+   UUID 不变（undo 出来的旧 Page* 随之失效，调用方需重新取 page()）。
+   margin 的 undo/redo 改用它。
+4. margin 的 undo/redo 现在 emit pageStructureChangedByUndo(snap.pageIndex)，
+   自动跳到目标页，解决「撤销了但看不到」的问题。
+测试：
+  DocumentViewportTests 新增 testSetPdfCanvasMargins：覆盖绝对值设置、
+  缩小、no-op、归零移除、笔迹随 PDF 平移、undo/redo 且页总数不变（锁住
+  重复插页 bug）、不影响其它页、归零不写 JSON 键。
+验证：
+  编译成功（仅历史 QMouseEvent deprecated 警告）；viewport-unit 54 passed /
+  0 failed（原 53）；全量 10 项 exit=0：sync / notebooklibrary /
+  sync-integration / actionbars / textboxobject / linkobject /
+  launcher-list-mode / viewport-unit / page / document。
+【发布：v1.6.3-v33 已完成】
+Tag：v1.6.3-v33（打在 e0ee15d）
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v33
+标题：v1.6.3-v33 — 留白改为设置当前页 + 修复跨页撤销
+CI：五路全部 success（Windows 50060208878 / macOS 50060208833 /
+    iPadOS 50060208736 / Android 50060208652 / Linux 50060208532）。
+资产：11 个齐全；release body 已写入全部 11 个 SHA-256。
+manifest：publish-latest-json run 50062650279 自动把 public/main 的
+    docs/latest.json 更新为 v33（GitHub API 实测 tag=v1.6.3-v33，资产 11 个）。
+主干未动；发布记录提交在 e0ee15d 之后。
 ```

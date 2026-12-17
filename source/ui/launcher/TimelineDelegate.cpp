@@ -25,13 +25,67 @@ void TimelineDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
         const int count = index.data(TimelineModel::SectionItemCountRole).toInt();
         const bool collapsed =
             index.data(TimelineModel::IsSectionCollapsedRole).toBool();
+        const QString section = index.data(TimelineModel::SectionNameRole).toString();
         paintSectionHeader(painter, option.rect, title, collapsed,
                            index.data(TimelineModel::IsHoveredRowRole).toBool(),
-                           count);
+                           count, m_folderMode,
+                           !section.isEmpty() && section != QObject::tr("Unfiled"));
     }
     // Non-header items should be dispatched to NotebookCardDelegate by the composite
     
     painter->restore();
+}
+
+QFont TimelineDelegate::headerFont(const QFont& base)
+{
+    QFont font = base;
+    font.setPointSize(11);
+    font.setBold(true);
+    return font;
+}
+
+QRect TimelineDelegate::headerRowRect(const QRect& itemRect)
+{
+    return itemRect.adjusted(0, 3, 0, 3);
+}
+
+TimelineDelegate::HeaderButtons TimelineDelegate::headerButtons(
+    const QRect& itemRect, bool showOptions, const QFont& font)
+{
+    const QRect rowRect = headerRowRect(itemRect);
+    const QFontMetrics fm(headerFont(font));
+    const int optionsWidth = showOptions ? 26 : 0;
+    const int chevronWidth = fm.horizontalAdvance(QStringLiteral("\u25BC")) + 8;
+
+    HeaderButtons buttons;
+    buttons.chevron = QRect(rowRect.right() - 8 - optionsWidth - chevronWidth,
+                            rowRect.top(), chevronWidth, rowRect.height());
+    if (showOptions) {
+        buttons.options = QRect(rowRect.right() - 34, rowRect.center().y() - 13,
+                                26, 26);
+    }
+    return buttons;
+}
+
+TimelineDelegate::HeaderAction TimelineDelegate::headerActionAt(
+    const QRect& itemRect, const QPoint& pos, bool folderMode, bool realFolder,
+    const QFont& font)
+{
+    const bool showOptions = folderMode && realFolder;
+    const HeaderButtons buttons = headerButtons(itemRect, showOptions, font);
+    // If the row shows a 3-dot button, that tiny right-most zone is the only
+    // place that opens the folder menu. The chevron immediately to its left
+    // must always collapse/expand, in both grid and list mode.
+    if (showOptions && buttons.options.contains(pos)) {
+        return HeaderAction::ShowMenu;
+    }
+    if (buttons.chevron.contains(pos)) {
+        return HeaderAction::ToggleCollapse;
+    }
+    if (folderMode && realFolder) {
+        return HeaderAction::EnterFolder;
+    }
+    return HeaderAction::ToggleCollapse;
 }
 
 QSize TimelineDelegate::sizeHint(const QStyleOptionViewItem& option,
@@ -54,7 +108,8 @@ void TimelineDelegate::setDarkMode(bool dark)
 
 void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
                                           const QString& title, bool collapsed,
-                                          bool hovered, int itemCount) const
+                                          bool hovered, int itemCount,
+                                          bool folderMode, bool realFolder) const
 {
     // Reads like a list row, not like a decorated line: [folder] name  count …
     // The old "bar + chevron + name" order put two glyphs before the text and
@@ -63,7 +118,10 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
     QColor fill = surface;
     fill.setAlpha(hovered ? 32 : (collapsed ? 22 : 16));
 
-    const QRect rowRect = rect.adjusted(0, 3, 0, 3);
+    const QFont font = headerFont(painter->font());
+    const QRect rowRect = headerRowRect(rect);
+    const bool showOptions = folderMode && realFolder;
+    const HeaderButtons buttons = headerButtons(rect, showOptions, font);
     QPainterPath shape;
     shape.addRoundedRect(rowRect, 8, 8);
     painter->save();
@@ -71,9 +129,6 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
     painter->fillPath(shape, fill);
     painter->restore();
 
-    QFont font = painter->font();
-    font.setPointSize(11);
-    font.setBold(true);
     painter->setFont(font);
 
     int left = rowRect.left() + 12;
@@ -85,9 +140,7 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
     left += glyphWidth;
 
     // Chevron and options live on the right, where a file manager puts them.
-    const int optionsWidth = m_folderMode ? 26 : 0;
-    const int chevronWidth = painter->fontMetrics().horizontalAdvance(QStringLiteral("\u25BC")) + 8;
-    const int right = rowRect.right() - 8 - optionsWidth - chevronWidth;
+    const int right = buttons.chevron.left();
     const QString chevron = collapsed ? QStringLiteral("\u25B6") : QStringLiteral("\u25BC");
 
     QString countText;
@@ -127,22 +180,20 @@ void TimelineDelegate::paintSectionHeader(QPainter* painter, const QRect& rect,
     }
 
     painter->setPen(ThemeColors::textSecondary(m_darkMode));
-    painter->drawText(QRect(right, rowRect.top(), chevronWidth, rowRect.height()),
-                      Qt::AlignRight | Qt::AlignVCenter, chevron);
+    painter->drawText(buttons.chevron, Qt::AlignRight | Qt::AlignVCenter, chevron);
 
-    if (m_folderMode) {
-        QRect optionsRect(rowRect.right() - 34, rowRect.center().y() - 13, 26, 26);
+    if (showOptions) {
         if (hovered) {
             painter->save();
             painter->setRenderHint(QPainter::Antialiasing, true);
             QColor hoverFill = ThemeColors::textSecondary(m_darkMode);
             hoverFill.setAlpha(28);
             QPainterPath circle;
-            circle.addEllipse(optionsRect);
+            circle.addEllipse(buttons.options);
             painter->fillPath(circle, hoverFill);
             painter->restore();
         }
         painter->setPen(ThemeColors::textSecondary(m_darkMode));
-        painter->drawText(optionsRect, Qt::AlignCenter, QStringLiteral("\u22EF"));
+        painter->drawText(buttons.options, Qt::AlignCenter, QStringLiteral("\u22EF"));
     }
 }

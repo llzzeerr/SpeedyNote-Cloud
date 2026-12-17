@@ -10,8 +10,10 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSaveFile>
+#include <QSettings>
 #include <QSslError>
 #include <QSet>
+#include <QTimer>
 #include <QXmlStreamReader>
 
 #include <algorithm>
@@ -31,6 +33,12 @@ const char* kPropFindBody =
 
 constexpr int kMaxRedirects = 5;
 constexpr int kTransferTimeoutMs = 60000;
+/// A GET can stay "connected" while the server sends nothing at all. The
+/// request-wide transfer timeout covers slow-but-moving transfers, but a
+/// stalled connection otherwise hangs until the engine's 180s watchdog.
+/// Reset this timer whenever bytes arrive so big PDFs over a slow link are
+/// never killed just because one chunk took a while.
+constexpr int kDownloadStallTimeoutMs = 45000;
 /// A recursive listing issues one PROPFIND per directory. Walking the tree
 /// one RTT at a time dominates the start of every sync on a remote server, so
 /// several directories are listed at once. Kept small: more parallel requests
@@ -175,6 +183,15 @@ QNetworkRequest WebDavClient::makeRequest(const QUrl& url) const
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     request.setTransferTimeout(kTransferTimeoutMs);
 #endif
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+    // Some corporate/proxy networks negotiate HTTP/2 and then fail mid-stream.
+    // No UI yet: set this only when that error actually recurs:
+    //   QSettings SpeedyNote/App  webdav/forceHttp1 = true
+    if (QSettings(QStringLiteral("SpeedyNote"), QStringLiteral("App"))
+            .value(QStringLiteral("webdav/forceHttp1"), false).toBool()) {
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    }
+#endif
     return request;
 }
 
@@ -258,6 +275,29 @@ void WebDavClient::send(Method method, const QUrl& url, const QByteArray& body,
         return;
     }
 
+    // Stall guard for GETs. A reply whose peer stops sending bytes stays in
+    // "connected" state forever; transferTimeout() only fires when the whole
+    // request exceeds its budget. Abort on 45s of silence, but keep resetting
+    // the timer while data is flowing so large downloads over slow links work.
+    std::shared_ptr<QString> stallError;
+    if (method == Method::Get) {
+        stallError = std::make_shared<QString>();
+        auto* stallTimer = new QTimer(reply);
+        stallTimer->setSingleShot(true);
+        stallTimer->setInterval(kDownloadStallTimeoutMs);
+        connect(stallTimer, &QTimer::timeout, this,
+                [reply, stallError]() {
+                    *stallError = tr("Download stalled (no data for 45 seconds); "
+                                     "it will be retried on the next sync.");
+                    reply->abort();
+                });
+        connect(reply, &QNetworkReply::readyRead, this,
+                [stallTimer]() { stallTimer->start(); });
+        connect(reply, &QNetworkReply::downloadProgress, this,
+                [stallTimer](qint64, qint64) { stallTimer->start(); });
+        stallTimer->start();
+    }
+
     if (progress) {
         if (method == Method::Put) {
             connect(reply, &QNetworkReply::uploadProgress, this, progress);
@@ -273,7 +313,7 @@ void WebDavClient::send(Method method, const QUrl& url, const QByteArray& body,
 
     connect(reply, &QNetworkReply::finished, this,
             [this, reply, method, body, sourceFile, progress, onReadyRead, handler,
-             redirectsLeft, propfindDepth]() {
+             redirectsLeft, propfindDepth, stallError]() {
                 if (m_aborted) {
                     reply->deleteLater();
                     return;
@@ -307,6 +347,9 @@ void WebDavClient::send(Method method, const QUrl& url, const QByteArray& body,
                 QString error;
                 if (!ok) {
                     error = httpErrorText(reply, status);
+                    if (stallError && !stallError->isEmpty()) {
+                        error = *stallError;
+                    }
                 }
                 handler(reply, ok, error, status);
                 reply->deleteLater();

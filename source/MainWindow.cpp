@@ -1188,6 +1188,7 @@ void MainWindow::setupUi() {
         if (markdownNotesSidebar) {
             markdownNotesSidebar->setVisible(checked);
             markdownNotesSidebarVisible = checked;
+            QSettings("SpeedyNote", "App").setValue("ui/rightSidebarVisible", checked);
             
             // Load notes when sidebar becomes visible
             if (checked) {
@@ -1309,6 +1310,19 @@ void MainWindow::setupUi() {
     m_contentSplitter->setStretchFactor(0, 0);  // Left sidebar: fixed
     m_contentSplitter->setStretchFactor(1, 1);  // Canvas: stretches
     m_contentSplitter->setStretchFactor(2, 0);  // Right sidebar: fixed
+
+    // Restore whether the notes panel was open. The outline is refreshed when
+    // a document is loaded, so the panel is populated on first paint instead
+    // of looking empty until the user toggles it twice.
+    {
+        QSettings s("SpeedyNote", "App");
+        markdownNotesSidebarVisible =
+            s.value("ui/rightSidebarVisible", false).toBool();
+        markdownNotesSidebar->setVisible(markdownNotesSidebarVisible);
+        if (m_navigationBar) {
+            m_navigationBar->setRightSidebarChecked(markdownNotesSidebarVisible);
+        }
+    }
 
     // Restore persisted sidebar widths
     {
@@ -1787,12 +1801,9 @@ void MainWindow::wireQActionDispatchers()
         }
     });
     wire("view.right_sidebar", [](MainWindow* w){
-        if (w->markdownNotesSidebar && w->m_navigationBar) {
-            const bool newState = !w->markdownNotesSidebar->isVisible();
-            w->markdownNotesSidebar->setVisible(newState);
-            w->markdownNotesSidebarVisible = newState;
-            w->m_navigationBar->setRightSidebarChecked(newState);
-        }
+        // Reuse the full toggle path: besides visibility it restores the panel
+        // width, refreshes the note outline and persists the new state.
+        w->toggleMarkdownNotesSidebar();
     });
     wire("view.auto_layout", [](MainWindow* w){ w->toggleAutoLayout(); });
 
@@ -4873,6 +4884,76 @@ void MainWindow::addNewTab() {
     
     // Note: zoomToWidth() is called automatically by DocumentViewport::setDocument()
     // for new paged documents, which also handles horizontal centering.
+}
+
+void MainWindow::setPdfCanvasMargins()
+{
+    DocumentViewport* vp = currentViewport();
+    if (!vp || !vp->document()) {
+        QMessageBox::information(this, tr("PDF page margins"),
+            tr("Open a PDF document first."));
+        return;
+    }
+    const int pageIndex = vp->currentPageIndex();
+    const Page* page = vp->document()->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF) {
+        QMessageBox::information(this, tr("PDF page margins"),
+            tr("The current page is not a PDF page."));
+        return;
+    }
+
+    const QMarginsF current = vp->pdfCanvasMargins(pageIndex);
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Set PDF Page Margins"));
+    auto* root = new QVBoxLayout(&dlg);
+    auto* info = new QLabel(tr(
+        "Set the blank canvas on each side of this PDF page. The PDF stays "
+        "unchanged and existing notes move with it. Set every side to 0 to "
+        "remove the margins. Ctrl+Z undoes any change."), &dlg);
+    info->setWordWrap(true);
+    root->addWidget(info);
+
+    auto makeRow = [&root, &dlg](const QString& label, int initial, QSpinBox*& spin) {
+        auto* row = new QHBoxLayout();
+        auto* lbl = new QLabel(label, &dlg);
+        lbl->setMinimumWidth(90);
+        row->addWidget(lbl);
+        spin = new QSpinBox(&dlg);
+        spin->setRange(0, 4096);
+        spin->setSingleStep(50);
+        spin->setSuffix(tr(" px"));
+        spin->setValue(qBound(0, initial, 4096));
+        row->addWidget(spin, 1);
+        root->addLayout(row);
+    };
+    QSpinBox *left = nullptr, *top = nullptr, *right = nullptr, *bottom = nullptr;
+    makeRow(tr("Left:"), qRound(current.left()), left);
+    makeRow(tr("Top:"), qRound(current.top()), top);
+    makeRow(tr("Right:"), qRound(current.right()), right);
+    makeRow(tr("Bottom:"), qRound(current.bottom()), bottom);
+
+    auto* buttons = new QDialogButtonBox(&dlg);
+    auto* clearBtn = buttons->addButton(tr("Remove all margins"),
+                                        QDialogButtonBox::ActionRole);
+    buttons->addButton(QDialogButtonBox::Ok);
+    buttons->addButton(QDialogButtonBox::Cancel);
+    connect(clearBtn, &QPushButton::clicked, &dlg, [&]() {
+        left->setValue(0);
+        top->setValue(0);
+        right->setValue(0);
+        bottom->setValue(0);
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    root->addWidget(buttons);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    vp->setPdfCanvasMargins(pageIndex,
+                            left->value(), top->value(),
+                            right->value(), bottom->value());
 }
 
 void MainWindow::addNewEdgelessTab()
@@ -8128,6 +8209,9 @@ void MainWindow::setupPagePanelActionBar()
 
     connect(m_pagePanelActionBar, &PagePanelActionBar::addPdfPagesClicked,
             this, [this]() { addPagesFromPdf(); });
+
+    connect(m_pagePanelActionBar, &PagePanelActionBar::addPdfMarginsClicked,
+            this, &MainWindow::setPdfCanvasMargins);
     
     // Delete Page (first click): Store index, wait for confirmation
     // BUG-PG-002 FIX: Defer deletion until 5-second timer expires
@@ -9120,6 +9204,7 @@ void MainWindow::toggleMarkdownNotesSidebar() {
 
     markdownNotesSidebar->setVisible(makeVisible);
     markdownNotesSidebarVisible = makeVisible;
+    QSettings("SpeedyNote", "App").setValue("ui/rightSidebarVisible", makeVisible);
     
     // Sync NavigationBar button state when sidebar is toggled programmatically
     if (m_navigationBar) {

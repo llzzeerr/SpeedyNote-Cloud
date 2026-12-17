@@ -125,6 +125,43 @@ static bool isAnnotation(const InsertedObject* obj)
     return link && !link->region.isEmpty();
 }
 
+// When one clipboard carries BOTH an image and plain text (Excel/Word cells,
+// rich text copied from a browser), prefer text by default. A bare screenshot
+// carries no text, so it still pastes as an image. The choice is a setting so
+// users who routinely paste mixed image+text can flip it back to image-first.
+bool DocumentViewport::pastePrefersText(const QMimeData* mimeData)
+{
+    if (!mimeData || !mimeData->hasText()
+        || mimeData->text().trimmed().isEmpty())
+        return false;
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    const bool textOverImage =
+        settings.value(QStringLiteral("clipboard/textOverImage"), true).toBool();
+    if (!textOverImage && mimeData->hasImage())
+        return false;  // explicit "image first" preference
+    return true;
+}
+
+// First local file URL that Qt can actually decode as an image. Guards the
+// paste paths against copying a .txt/.docx/.xlsx file URL and silently
+// treating it as an image (and returning true, swallowing the text branch).
+QString DocumentViewport::firstReadableImagePath(const QMimeData* mimeData)
+{
+    if (!mimeData || !mimeData->hasUrls())
+        return QString();
+    for (const QUrl& url : mimeData->urls()) {
+        if (!url.isLocalFile())
+            continue;
+        const QString filePath = url.toLocalFile();
+        if (filePath.isEmpty() || !QFileInfo::exists(filePath))
+            continue;
+        QImageReader reader(filePath);
+        if (reader.canRead())
+            return filePath;
+    }
+    return QString();
+}
+
 // Note: eventMatchesAction() helper was removed - all keyboard shortcuts
 // are now handled by MainWindow's QShortcut system for focus-independent operation.
 
@@ -3725,7 +3762,14 @@ int DocumentViewport::dropInsertIndexAt(const QPointF& viewportPos, QLineF& outL
 void DocumentViewport::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    
+
+    // The floating text bar must switch between one and two rows when the
+    // window gets narrow; do this before the geometry update so it reports the
+    // right sizeHint to placeFloatingBar().
+    if (m_textBoxFormatBar) {
+        m_textBoxFormatBar->reflowControls();
+    }
+
     // End any gesture if active (cached frame size no longer matches)
     if (m_gesture.isActive()) {
         if (m_gesture.activeType == ViewportGestureState::Zoom) {
@@ -8694,33 +8738,21 @@ void DocumentViewport::pasteForObjectSelect()
     // ===== Image mode: System clipboard takes priority =====
     // Prefer local files because Explorer often advertises both a URL and a
     // decoded image; the URL preserves the original bytes and format.
-    if (mimeData->hasUrls()) {
-        QList<QUrl> urls = mimeData->urls();
+    // Same readability check as the system-clipboard paste path (bug 4/6):
+    // a copied .txt/.docx URL is not an image and must not be swallowed here.
+    const QString imagePath = firstReadableImagePath(mimeData);
+    if (!imagePath.isEmpty()) {
 #ifdef SPEEDYNOTE_DEBUG
-        qDebug() << "pasteForObjectSelect (Image mode): Clipboard has URLs:" << urls;
+        qDebug() << "pasteForObjectSelect (Image mode): Loading image from file:"
+                 << imagePath;
 #endif
-        
-        for (const QUrl& url : urls) {
-            if (url.isLocalFile()) {
-                QString filePath = url.toLocalFile();
+        insertImageFromFile(imagePath);
+        return;  // Only insert first image
+    }
 #ifdef SPEEDYNOTE_DEBUG
-                qDebug() << "pasteForObjectSelect (Image mode): Checking file:" << filePath;
-#endif
-                
-                QImageReader reader(filePath);
-                if (reader.canRead()) {
-#ifdef SPEEDYNOTE_DEBUG
-                    qDebug() << "pasteForObjectSelect (Image mode): Loading image from file:" << filePath;
-#endif
-                    insertImageFromFile(filePath);
-                    return;  // Only insert first image
-                }
-            }
-        }
-#ifdef SPEEDYNOTE_DEBUG
+    if (mimeData->hasUrls())
         qDebug() << "pasteForObjectSelect (Image mode): No valid image files in URLs";
 #endif
-    }
 
     // Fall back to raw image data for screenshots and application clipboards.
     if (mimeData->hasImage()) {
@@ -11416,16 +11448,27 @@ void DocumentViewport::createTextBoxAtRect(int pageIndex, const QRectF& rect, co
     if (!m_document) return;
     Q_UNUSED(viewportPos);
 
+    const TextBoxObject::DefaultTextStyle style = TextBoxObject::loadDefaultStyle();
+    auto applySavedBackground = [&style](TextBoxObject* obj, const QColor& pageBackdrop) {
+        QColor background = style.backgroundColor.isValid()
+            ? style.backgroundColor : pageBackdrop;
+        background.setAlpha(style.backgroundOpacity);
+        obj->backgroundColor = background;
+    };
+
     auto textObj = std::make_unique<TextBoxObject>();
     textObj->position = rect.topLeft();
     textObj->size = QSizeF(qMax<qreal>(1.0, rect.width()), 1.0);
     textObj->text = initialText;
-    textObj->fontSize = TextBoxObject::DEFAULT_BASE_FONT_SIZE;
+    textObj->fontSize = style.fontSize;
+    if (!style.fontFamily.isEmpty()) {
+        textObj->fontFamily = style.fontFamily;
+    }
     textObj->textLayoutVersion =
         TextBoxObject::CURRENT_TEXT_LAYOUT_VERSION;
-    textObj->showBorder = true;
+    textObj->showBorder = style.showBorder;
     textObj->visible = true;
-    textObj->fontColor = m_penColor;
+    textObj->fontColor = style.fontColor.isValid() ? style.fontColor : m_penColor;
     // reflowToWidth() derives the box height from the (pasted) text content.
     textObj->reflowToWidth(textObj->size.width());
 
@@ -11443,7 +11486,7 @@ void DocumentViewport::createTextBoxAtRect(int pageIndex, const QRectF& rect, co
         QPointF tileOrigin(coord.first * Document::EDGELESS_TILE_SIZE,
                            coord.second * Document::EDGELESS_TILE_SIZE);
         textObj->position = rect.topLeft() - tileOrigin;
-        textObj->backgroundColor = textBackdropForPage(targetTile);
+        applySavedBackground(textObj.get(), textBackdropForPage(targetTile));
 
         int activeLayer = m_edgelessActiveLayerIndex;
         int defaultAffinity = activeLayer - 1;
@@ -11457,7 +11500,7 @@ void DocumentViewport::createTextBoxAtRect(int pageIndex, const QRectF& rect, co
             qWarning() << "createTextBoxAtRect: No page at index" << pageIndex;
             return;
         }
-        textObj->backgroundColor = textBackdropForPage(page);
+        applySavedBackground(textObj.get(), textBackdropForPage(page));
 
         int activeLayer = page->activeLayerIndex;
         int defaultAffinity = activeLayer - 1;
@@ -14395,62 +14438,56 @@ bool DocumentViewport::pasteSystemClipboard()
     }
     const QMimeData* mimeData = clipboard->mimeData();
 
-    // Images first: screenshots and copied pictures are the most common
-    // non-stroke paste source. Image insertion is the ObjectSelect/Image
-    // tool's creation path, so select it before inserting. Select mode (not
-    // Create) so the follow-up empty-space tap dismisses the pasted image
-    // instead of opening the insert-image file dialog.
-    if (mimeData->hasImage()) {
+    const QString textPayload = mimeData->hasText() ? mimeData->text() : QString();
+    const bool hasTextContent = !textPayload.trimmed().isEmpty();
+    const bool preferText = pastePrefersText(mimeData);
+
+    // Helper: select mode so the follow-up empty-space tap dismisses the
+    // pasted object instead of starting a new drag / opening a file dialog.
+    auto prepareObjectTool = [this](ObjectInsertMode mode) {
         setObjectActionMode(ObjectActionMode::Select);
         if (m_currentTool != ToolType::ObjectSelect) {
-            setObjectInsertMode(ObjectInsertMode::Image);
+            setObjectInsertMode(mode);
             setCurrentTool(ToolType::ObjectSelect);
             m_hasPrePasteTool = true;  // setCurrentTool() cleared it
-        } else if (m_objectInsertMode != ObjectInsertMode::Image) {
-            setObjectInsertMode(ObjectInsertMode::Image);
+        } else if (m_objectInsertMode != mode) {
+            setObjectInsertMode(mode);
         }
+    };
+
+    // Text first when the clipboard carries usable text and the user prefers
+    // it (the default). Excel/Word place both a cell bitmap and text/plain on
+    // the clipboard; without this check the image branch won and cells pasted
+    // as a picture. A pure screenshot has no text, so it is unaffected.
+    if (preferText) {
+        prepareObjectTool(ObjectInsertMode::Text);
+        pasteTextAtPointer(textPayload);
+        return true;
+    }
+
+    // Images: screenshots and copied pictures are the common non-stroke paste
+    // source. Raw image data on the clipboard.
+    if (mimeData->hasImage()) {
+        prepareObjectTool(ObjectInsertMode::Image);
         insertImageFromClipboard();
         return true;
     }
 
-    // Local files (Explorer/Dolphin copies): insert the first existing file
-    // as an image object. Mirrors the URL handling in the ObjectSelect
-    // image-mode paste path.
-    if (mimeData->hasUrls()) {
-        for (const QUrl& url : mimeData->urls()) {
-            if (!url.isLocalFile()) {
-                continue;
-            }
-            const QString filePath = url.toLocalFile();
-            if (QFileInfo::exists(filePath)) {
-                setObjectActionMode(ObjectActionMode::Select);
-                if (m_currentTool != ToolType::ObjectSelect) {
-                    setObjectInsertMode(ObjectInsertMode::Image);
-                    setCurrentTool(ToolType::ObjectSelect);
-                    m_hasPrePasteTool = true;  // setCurrentTool() cleared it
-                } else if (m_objectInsertMode != ObjectInsertMode::Image) {
-                    setObjectInsertMode(ObjectInsertMode::Image);
-                }
-                insertImageFromFile(filePath);
-                return true;
-            }
-        }
+    // Local files (Explorer/Dolphin copies): insert the first file that is
+    // actually a readable image. A .txt/.docx/.xlsx URL is not an image and
+    // must fall through rather than be silently swallowed here.
+    const QString imagePath = firstReadableImagePath(mimeData);
+    if (!imagePath.isEmpty()) {
+        prepareObjectTool(ObjectInsertMode::Image);
+        insertImageFromFile(imagePath);
+        return true;
     }
 
-    // Text: the pasted box is the Text tool's object; its creation path
-    // (inline editor, formatting bar) is owned by ObjectSelect/Text. Select
-    // mode so the follow-up empty-space tap dismisses it instead of
-    // starting a new text-box drag.
-    if (mimeData->hasText() && !mimeData->text().trimmed().isEmpty()) {
-        setObjectActionMode(ObjectActionMode::Select);
-        if (m_currentTool != ToolType::ObjectSelect) {
-            setObjectInsertMode(ObjectInsertMode::Text);
-            setCurrentTool(ToolType::ObjectSelect);
-            m_hasPrePasteTool = true;  // setCurrentTool() cleared it
-        } else if (m_objectInsertMode != ObjectInsertMode::Text) {
-            setObjectInsertMode(ObjectInsertMode::Text);
-        }
-        pasteTextAtPointer(mimeData->text());
+    // Text fallback: reached when "image first" was chosen but no image was
+    // actually present, so the text still gets pasted rather than lost.
+    if (hasTextContent) {
+        prepareObjectTool(ObjectInsertMode::Text);
+        pasteTextAtPointer(textPayload);
         return true;
     }
 
@@ -18662,6 +18699,92 @@ void DocumentViewport::clearUndoStacksFrom(int pageIndex)
     m_ocrDirtyPages.erase(m_ocrDirtyPages.lower_bound(pageIndex), m_ocrDirtyPages.end());
 }
 
+QMarginsF DocumentViewport::pdfCanvasMargins(int pageIndex) const
+{
+    if (!m_document) return QMarginsF();
+    const Page* p = m_document->page(pageIndex);
+    return (p && p->backgroundType == Page::BackgroundType::PDF)
+        ? p->pdfMargins : QMarginsF();
+}
+
+bool DocumentViewport::setPdfCanvasMargins(int pageIndex, qreal left, qreal top,
+                                           qreal right, qreal bottom)
+{
+    if (!m_document) return false;
+    Page* page = m_document->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF) {
+        return false;
+    }
+    // Clamp to sane absolute values. The PDF inner rectangle must stay at
+    // least 1px on each axis (pdfContentRect already clamps like this).
+    auto clamp = [](qreal v) {
+        return (std::isfinite(v)) ? qBound<qreal>(0.0, v, 4096.0) : 0.0;
+    };
+    const QMarginsF target(clamp(left), clamp(top), clamp(right), clamp(bottom));
+    const QMarginsF old = page->pdfMargins;
+    if (target == old) {
+        return false;  // Nothing would change.
+    }
+    // Keep the inner rectangle (where the PDF is drawn 1:1) the same size.
+    // page->size already includes the margins, so recover the inner size from
+    // the old frame and add the new frame back on.
+    const QSizeF inner(
+        qMax<qreal>(1.0, page->size.width() - old.left() - old.right()),
+        qMax<qreal>(1.0, page->size.height() - old.top() - old.bottom()));
+    if (target.left() + target.right() + inner.width() < 1.0
+        || target.top() + target.bottom() + inner.height() < 1.0) {
+        return false;
+    }
+
+    // Snapshot the whole page for a clean single-step undo.
+    const QJsonObject before = page->toJson();
+
+    // 1. The PDF top-left moves from (old.left, old.top) to
+    //    (target.left, target.top). Translate ink and objects by that delta so
+    //    they stay glued to the PDF. This also works when shrinking / zeroing.
+    const QPointF offset(target.left() - old.left(),
+                         target.top() - old.top());
+    if (!offset.isNull()) {
+        for (auto& layer : page->vectorLayers) {
+            if (!layer) continue;
+            for (VectorStroke& stroke : layer->strokes()) {
+                for (StrokePoint& pt : stroke.points) {
+                    pt.pos += offset;
+                }
+                stroke.boundingBox.translate(offset);
+            }
+            layer->releaseStrokeCache();
+        }
+        for (auto& obj : page->objects) {
+            if (obj) obj->position += offset;
+        }
+    }
+
+    // 2. Record the new margin frame and resize the page around the inner rect.
+    page->pdfMargins = target;
+    const QSizeF newSize(
+        inner.width() + target.left() + target.right(),
+        inner.height() + target.top() + target.bottom());
+    m_document->setPageSize(pageIndex, newSize);
+
+    // OCR geometry is derived from strokes; force a recompute.
+    page->ocrDirty = true;
+    page->modified = true;
+    m_ocrDirtyPages.insert(pageIndex);
+    invalidatePageLayoutCache();
+
+    // 3. Push a single undo action carrying before/after snapshots.
+    UndoAction action;
+    action.type = UndoAction::PageMarginsChange;
+    action.pageMarginsChange.pageIndex = pageIndex;
+    action.pageMarginsChange.before = before;
+    action.pageMarginsChange.after = page->toJson();
+    pushUndoAction(action);
+
+    update();
+    return true;
+}
+
 bool DocumentViewport::deletePagesWithUndo(const QList<int>& indices)
 {
     if (!m_document || indices.isEmpty()) {
@@ -19064,6 +19187,23 @@ void DocumentViewport::undo()
         emit undoAvailableChanged(canUndo());
         emit redoAvailableChanged(canRedo());
         emit pageStructureChangedByUndo(qBound(0, action.focusPageIndex, m_document->pageCount() - 1));
+        return;
+    }
+
+    if (action.type == UndoAction::PageMarginsChange) {
+        const auto& snap = action.pageMarginsChange;
+        if (m_document->replacePageFromSnapshot(snap.pageIndex, snap.before)) {
+            invalidatePageLayoutCache();
+            m_ocrDirtyPages.insert(snap.pageIndex);
+        }
+        m_redoStack.push(action);
+        emit undoAvailableChanged(canUndo());
+        emit redoAvailableChanged(canRedo());
+        // Navigate to the affected page so the margin change is visible even
+        // if the user was on a different page when they pressed Ctrl+Z.
+        emit pageStructureChangedByUndo(
+            qBound(0, snap.pageIndex, m_document->pageCount() - 1));
+        update();
         return;
     }
 
@@ -19523,6 +19663,21 @@ void DocumentViewport::redo()
         emit redoAvailableChanged(canRedo());
         int focus = snaps.isEmpty() ? action.focusPageIndex : snaps.first().index;
         emit pageStructureChangedByUndo(qBound(0, focus, m_document->pageCount() - 1));
+        return;
+    }
+
+    if (action.type == UndoAction::PageMarginsChange) {
+        const auto& snap = action.pageMarginsChange;
+        if (m_document->replacePageFromSnapshot(snap.pageIndex, snap.after)) {
+            invalidatePageLayoutCache();
+            m_ocrDirtyPages.insert(snap.pageIndex);
+        }
+        m_undoStack.push(action);
+        emit undoAvailableChanged(canUndo());
+        emit redoAvailableChanged(canRedo());
+        emit pageStructureChangedByUndo(
+            qBound(0, snap.pageIndex, m_document->pageCount() - 1));
+        update();
         return;
     }
 
@@ -20400,8 +20555,21 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                         : getCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
                     
                     if (!pdfPixmap.isNull()) {
-                        // Scale pixmap to fit page rect
-                        painter.drawPixmap(pageRect.toRect(), pdfPixmap);
+                        if (page->hasPdfMargins()) {
+                            // Blank canvas: keep the PDF at its original size and
+                            // place it inside the margin frame. The surrounding
+                            // margin is plain paper for handwriting, so ink/Latin
+                            // glyphs never get resampled and objects keep their
+                            // page coordinates. When margins are zero the legacy
+                            // full-page stretch below is used unchanged.
+                            const QRectF target = page->pdfContentRect();
+                            painter.drawPixmap(target, pdfPixmap,
+                                               QRectF(0, 0, pdfPixmap.width(),
+                                                      pdfPixmap.height()));
+                        } else {
+                            // Legacy: stretch the PDF over the whole page rect.
+                            painter.drawPixmap(pageRect.toRect(), pdfPixmap);
+                        }
                     }
                 }
             }

@@ -307,7 +307,18 @@ public:
      * @param bundlePath Full path to the .snb bundle.
      */
     void invalidateThumbnail(const QString& bundlePath);
-    
+
+    /**
+     * @brief Total bytes held by the rebuildable thumbnail PNG cache.
+     */
+    qint64 thumbnailCacheSizeBytes() const;
+
+    /**
+     * @brief Delete every cached thumbnail PNG (they are regenerated on demand).
+     * @return Number of files removed.
+     */
+    int clearThumbnailCache();
+
     // === Persistence ===
     
     /**

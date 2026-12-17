@@ -578,6 +578,7 @@ static void applyAndroidFonts(QApplication& app)
 #include "objects/TextBoxObjectTests.h"
 #include "pdf/MuPdfExporterTests.h"
 #include "ui/actionbars/ActionBarContainerTests.h"
+#include "ui/launcher/LauncherListModeTests.h"
 #include "sync/SyncPlannerTests.h"
 #include "sync/SyncIntegrationTests.h"
 #include "sync/SyncSelfTest.h"
@@ -976,6 +977,8 @@ static int runTests(const QString& testType)
         success = MuPdfExporterTests::runAllTests();
     } else if (testType == "actionbars") {
         success = ActionBarContainerTests::runAllTests();
+    } else if (testType == "launcher-list-mode") {
+        success = LauncherListModeTests::runAllTests();
     } else if (testType == "ocr-raster") {
         success = OcrRasterTests::runAllTests();
     } else if (testType == "ocr-golden") {
@@ -1358,6 +1361,8 @@ int main(int argc, char* argv[])
             testToRun = "pdfexporter";
         } else if (arg == "--test-actionbars") {
             testToRun = "actionbars";
+        } else if (arg == "--test-launcher-list-mode") {
+            testToRun = "launcher-list-mode";
         } else if (arg == "--test-sync") {
             testToRun = "sync";
         } else if (arg == "--test-sync-integration") {

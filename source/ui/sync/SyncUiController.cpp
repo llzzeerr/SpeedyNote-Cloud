@@ -4,6 +4,7 @@
 #include "../../sync/WebDavSyncManager.h"
 
 #include <QApplication>
+#include <QFontMetrics>
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QWidget>
@@ -86,7 +87,16 @@ void SyncUiController::onProgress(const Sync::SyncProgress& progress)
     if (!progress.detail.isEmpty()) {
         text = progress.detail;
     }
-    m_progress->setLabelText(text);
+    // PDF names are content-addressed and can be very long. On a phone or in
+    // a narrow window QProgressDialog wraps the label into unreadable slices,
+    // which looks exactly like "no progress". Keep the beginning and the
+    // trailing percentage, elide the middle, and expose the full text in a
+    // tooltip (long-press on touch).
+    const int labelWidth = qMax(220, m_progress->width() - 48);
+    const QString shown = QFontMetrics(m_progress->font())
+                              .elidedText(text, Qt::ElideMiddle, labelWidth);
+    m_progress->setToolTip(text);
+    m_progress->setLabelText(shown);
 }
 
 void SyncUiController::onFinished(const Sync::SyncSummary& summary)

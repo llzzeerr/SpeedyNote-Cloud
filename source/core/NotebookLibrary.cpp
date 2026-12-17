@@ -818,6 +818,33 @@ void NotebookLibrary::cleanupThumbnailCache()
     }
 }
 
+qint64 NotebookLibrary::thumbnailCacheSizeBytes() const
+{
+    QDir cacheDir(m_thumbnailCachePath);
+    if (!cacheDir.exists())
+        return 0;
+    qint64 total = 0;
+    for (const QFileInfo& info
+         : cacheDir.entryInfoList({"*.png"}, QDir::Files)) {
+        total += info.size();
+    }
+    return total;
+}
+
+int NotebookLibrary::clearThumbnailCache()
+{
+    QDir cacheDir(m_thumbnailCachePath);
+    if (!cacheDir.exists())
+        return 0;
+    int removed = 0;
+    for (const QFileInfo& info
+         : cacheDir.entryInfoList({"*.png"}, QDir::Files)) {
+        if (QFile::remove(info.absoluteFilePath()))
+            ++removed;
+    }
+    return removed;
+}
+
 // === Persistence ===
 
 void NotebookLibrary::save()

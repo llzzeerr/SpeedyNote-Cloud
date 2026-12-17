@@ -11,10 +11,12 @@ class QButtonGroup;
 class QColorDialog;
 class QDoubleSpinBox;
 class QFontComboBox;
+class QHBoxLayout;
 class QLabel;
 class QSlider;
 class QToolButton;
 class QTimer;
+class QVBoxLayout;
 
 /**
  * Compact, viewport-owned controls for a selected user text box.
@@ -35,6 +37,8 @@ public:
     void closePopups(bool acceptPreview = false);
     bool hasOpenPopup() const;
     bool controlHasFocus() const;
+    /// Re-evaluate the one-row/two-row layout after the viewport was resized.
+    void reflowControls();
 
 signals:
     void interactionStarted();
@@ -58,6 +62,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     void ensureInteractionStarted();
@@ -66,6 +71,14 @@ private:
     void openColorDialog(bool background);
     void updateAlignmentIcons();
     void updateSwatches();
+
+    QVBoxLayout* m_rootLayout = nullptr;
+    QHBoxLayout* m_primaryRow = nullptr;
+    QHBoxLayout* m_secondaryRow = nullptr;
+    QLabel* m_sizeLabel = nullptr;
+    QLabel* m_opacityLabel = nullptr;
+    bool m_compactLayout = false;
+    bool m_layoutReady = false;
 
     QDoubleSpinBox* m_fontSize = nullptr;
     QFontComboBox* m_fontFamily = nullptr;
@@ -81,6 +94,10 @@ private:
     QPointer<QColorDialog> m_colorDialog;
     QColor m_currentFontColor;
     QColor m_currentBackgroundColor;
+    /// Style captured when setValues() loaded the current box. finishInteraction()
+    /// only writes fields the user actually changed, so merely opening the bar
+    /// or tweaking alignment cannot drift the remembered default style.
+    TextBoxObject::DefaultTextStyle m_baselineStyle;
     bool m_colorDialogIsBackground = false;
     bool m_darkMode = false;
     bool m_syncing = false;

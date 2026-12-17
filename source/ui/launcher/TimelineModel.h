@@ -67,11 +67,19 @@ public:
      * manages when the library grows.
      */
     enum class Grouping { Date, Folder };
+    /// Sort key used inside each group/section in List mode.
+    enum class SortKey { Date, Name, Type };
 
     explicit TimelineModel(QObject* parent = nullptr);
 
     void setGrouping(Grouping grouping);
     Grouping grouping() const { return m_grouping; }
+
+    /// Sort notebooks; Date sorts by last access, Name by display name,
+    /// Type groups canvas / PDF-based / regular notes.
+    void setSortKey(SortKey key, bool descending = true);
+    SortKey sortKey() const { return m_sortKey; }
+    bool sortDescending() const { return m_sortDescending; }
 
     /// Show only the notebooks of one folder (empty = everything).
     void setFolderFilter(const QString& folder);
@@ -167,6 +175,9 @@ private:
     void buildFolderTree();
     /// List the notebooks of m_folderFilter without section headers.
     void buildFilteredList();
+    /// Apply the current sort key/direction to a group of notebooks.
+    void sortNotebooks(QList<NotebookInfo>& notebooks) const;
+    static QString typeSortKey(const NotebookInfo& notebook);
     
     /**
      * @brief Schedule timer to fire at next midnight for date rollover refresh.
@@ -184,6 +195,8 @@ private:
     
     QList<DisplayItem> m_items;
     Grouping m_grouping = Grouping::Date;
+    SortKey m_sortKey = SortKey::Date;
+    bool m_sortDescending = true;
     QSet<QString> m_collapsedSections;
     int m_hoveredRow = -1;
     bool m_treeMode = false;

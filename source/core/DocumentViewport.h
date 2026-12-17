@@ -41,6 +41,7 @@ enum class TouchGestureMode {
 
 class QContextMenuEvent;
 class QMenu;
+class QMimeData;
 class ActionBarButton;
 class ImageObject;
 class InlineTextBoxEditor;
@@ -88,7 +89,10 @@ struct UndoAction {
         PageDelete,             ///< One or more whole pages removed; undo restores them
 
         // ===== Page-structure types (Plan B) =====
-        PageInsert              ///< One or more whole pages inserted (import); undo removes them
+        PageInsert,             ///< One or more whole pages inserted (import); undo removes them
+
+        // ===== Page canvas margin change =====
+        PageMarginsChange       ///< PDF canvas margins expanded; undo restores the before snapshot
     };
 
     /**
@@ -108,11 +112,24 @@ struct UndoAction {
         case OcrConvertToTextBox:
         case PageDelete:
         case PageInsert:
+        case PageMarginsChange:
             return true;
         default:
             return false;
         }
     }
+
+    /**
+     * @brief Before/after page snapshots for an undoable PDF-margin change.
+     * Both are full Page::toJson() captures so restoring is a single call to
+     * Document::restorePageFromSnapshot().
+     */
+    struct PageMarginsSnapshot {
+        int pageIndex = -1;
+        QJsonObject before;
+        QJsonObject after;
+    };
+    PageMarginsSnapshot pageMarginsChange;
 
     Type type = AddStroke;
     int layerIndex = 0;
@@ -926,6 +943,28 @@ public:
     bool deletePagesWithUndo(const QList<int>& indices);
 
     /**
+     * @brief Set the exact blank canvas margins of a PDF page (undoable).
+     *
+     * The four values are absolute target margins in logical px, not deltas.
+     * The PDF keeps its natural 1:1 size in the inner rectangle
+     * (page size minus margins); the page size is resized so that inner
+     * rectangle stays the same. Existing ink and objects are translated by
+     * (newLeft - oldLeft, newTop - oldTop) so they stay glued to the PDF.
+     * Setting a side to 0 removes that side's margin; all four 0 restores the
+     * original full-page layout (legacy-compatible). Only valid for PDF-backed
+     * pages in paged mode.
+     *
+     * @param pageIndex Target page.
+     * @param left/top/right/bottom Absolute blank margins (logical px) per side.
+     * @return True if the new margins differ and were applied.
+     */
+    bool setPdfCanvasMargins(int pageIndex, qreal left, qreal top,
+                             qreal right, qreal bottom);
+
+    /// Current PDF margins of a page (all-zero if none / non-PDF).
+    QMarginsF pdfCanvasMargins(int pageIndex) const;
+
+    /**
      * @brief Import (deep-copy) pages from another document as one undoable action (Plan B).
      *
      * Delegates the deep copy to Document::importPagesFrom, then pushes one
@@ -1608,7 +1647,20 @@ public:
      * are process-wide, like the internal clipboards they are compared with.
      */
     static void noteSystemClipboardChanged();
-    
+
+    /**
+     * @brief Whether pasting should turn the given clipboard into text.
+     *
+     * True when it carries non-empty text and the user prefers text over a
+     * co-present image (the default, so Excel/Word cells paste as text). A
+     * pure screenshot has no text and is never affected. Public + static so
+     * the MIME-priority policy can be regression-tested without a viewport.
+     */
+    static bool pastePrefersText(const QMimeData* mimeData);
+    /// First local file URL in the clipboard that Qt can decode as an image,
+    /// or an empty string. Non-image files (e.g. copied .docx) are ignored.
+    static QString firstReadableImagePath(const QMimeData* mimeData);
+
     // ===== Object Resize (Phase O3.1) =====
     
     /**

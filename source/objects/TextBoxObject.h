@@ -69,6 +69,37 @@ public:
     static constexpr qreal CONTENT_PADDING = 6.0;
     static constexpr qreal LEGACY_SCREEN_PADDING = 2.0;
 
+    /**
+     * Style remembered for newly created text boxes. Stored globally in
+     * QSettings so a device keeps the user's font/opacity choices across
+     * restarts and new notebooks.
+     */
+    struct DefaultTextStyle {
+        qreal fontSize = DEFAULT_BASE_FONT_SIZE;
+        QString fontFamily;              ///< empty = platform/application font
+        QColor fontColor;                ///< invalid = follow the current pen
+        QColor backgroundColor;          ///< invalid = follow the page backdrop
+        int backgroundOpacity = 160;
+        bool showBorder = true;
+    };
+    static DefaultTextStyle loadDefaultStyle();
+    static void saveDefaultStyle(const DefaultTextStyle& style);
+
+    /// An explicit, stable default font chosen by the user. Unlike the
+    /// "last used style" remembered by saveDefaultStyle(), this is only ever
+    /// written from a dedicated settings action, so routine format-bar edits
+    /// cannot drift it. Empty means "no explicit preference"; font size <= 0
+    /// means "no explicit preference".
+    static QString preferredFontFamily();
+    static qreal preferredFontSize();
+    static void setPreferredFont(const QString& family, qreal size);
+
+    /// The single font factory shared by the inline editor and the renderer.
+    /// Starting from the application font keeps the platform fallback chain
+    /// (and thus glyph advances for mixed CJK/Latin text) identical in edit
+    /// and view mode; an explicit family overrides it when present.
+    static QFont resolveFont(const QString& family, qreal pixelSize);
+
     QString text;
     QString fontFamily;
     /// Base size in document units. Version-1 boxes always carry a real value;

@@ -400,6 +400,70 @@ inline bool renderTestPageToPng(const QString& outputPath)
 }
 
 /**
+ * @brief PDF canvas margins: round-trip, content rect and legacy compatibility.
+ */
+inline bool testPdfCanvasMargins()
+{
+    qDebug() << "\n--- testPdfCanvasMargins ---";
+
+    // 1. Legacy page (no pdfMargins key) must keep all-zero margins.
+    {
+        QJsonObject legacy;
+        legacy["width"] = 816;
+        legacy["height"] = 1056;
+        legacy["backgroundType"] = static_cast<int>(Page::BackgroundType::PDF);
+        legacy["pdfPageNumber"] = 0;
+        auto page = Page::fromJson(legacy);
+        if (page->hasPdfMargins() || page->pdfMargins != QMarginsF()) {
+            qCritical() << "FAIL: legacy page without pdfMargins should have zero margins";
+            return false;
+        }
+        const QRectF content = page->pdfContentRect();
+        if (content != QRectF(0, 0, 816, 1056)) {
+            qCritical() << "FAIL: legacy content rect should be full page, got" << content;
+            return false;
+        }
+    }
+
+    // 2. Non-zero margins round-trip and shrink the content rect by the frame.
+    {
+        auto page = Page::createForPdf(QSizeF(1016, 1256), 0, QString());
+        // createForPdf uses the given size as the total page size; simulate an
+        // expanded canvas: PDF is 816x1056, margins add 100/100 left/right and
+        // 100/100 top/bottom.
+        page->pdfMargins = QMarginsF(100, 100, 100, 100);
+        const QJsonObject json = page->toJson();
+        if (!json.contains("pdfMargins")) {
+            qCritical() << "FAIL: pdfMargins should be serialized when non-zero";
+            return false;
+        }
+        auto restored = Page::fromJson(json);
+        if (restored->pdfMargins.left() != 100 || restored->pdfMargins.top() != 100
+            || restored->pdfMargins.right() != 100 || restored->pdfMargins.bottom() != 100) {
+            qCritical() << "FAIL: pdfMargins did not survive round-trip";
+            return false;
+        }
+        const QRectF content = restored->pdfContentRect();
+        if (content != QRectF(100, 100, 816, 1056)) {
+            qCritical() << "FAIL: content rect wrong:" << content;
+            return false;
+        }
+    }
+
+    // 3. A zero-margin page must NOT emit the key (byte compatibility).
+    {
+        auto page = Page::createDefault(QSizeF(816, 1056));
+        if (page->toJson().contains("pdfMargins")) {
+            qCritical() << "FAIL: zero-margin page should omit pdfMargins key";
+            return false;
+        }
+    }
+
+    qDebug() << "testPdfCanvasMargins PASSED";
+    return true;
+}
+
+/**
  * @brief Run all Page tests.
  * @return True if all tests pass.
  */
@@ -418,6 +482,9 @@ inline bool runAllTests()
     qDebug() << "";
     
     allPass &= testObjectManagement();
+    qDebug() << "";
+
+    allPass &= testPdfCanvasMargins();
     qDebug() << "";
     
     // Smoke test for Page::render(). Written to a temporary file and removed

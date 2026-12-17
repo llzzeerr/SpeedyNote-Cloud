@@ -20,6 +20,7 @@
 #include "../ocr/OcrTextBlock.h"
 
 #include <QSizeF>
+#include <QMarginsF>
 #include <QColor>
 #include <QPixmap>
 #include <QJsonObject>
@@ -62,6 +63,18 @@ public:
     BackgroundType backgroundType = BackgroundType::None;
     int pdfPageNumber = -1;             ///< PDF page index if BackgroundType::PDF
     QString pdfSourceId;                ///< PDF source id (empty = document's primary source)
+
+    /**
+     * @brief Blank canvas padding inserted around a PDF page, in logical px.
+     *
+     * Only meaningful when backgroundType == PDF. The page `size` already
+     * includes these margins: the PDF is drawn 1:1 into the inner rectangle
+     * (size minus margins), leaving blank paper on each side to write on.
+     * All-zero (the default) is byte-compatible with legacy notebooks: the
+     * PDF is drawn stretched over the whole page exactly as before.
+     */
+    QMarginsF pdfMargins;               ///< left/top/right/bottom blank margin around PDF
+
     QPixmap customBackground;           ///< Custom background image if BackgroundType::Custom
     QColor backgroundColor = Qt::white; ///< Background color (used by all types)
     QColor gridColor = QColor(200, 200, 200); ///< Grid/line color
@@ -480,7 +493,27 @@ public:
      * @return New page configured for PDF background.
      */
     static std::unique_ptr<Page> createForPdf(const QSizeF& pageSize, int pdfPage, const QString& sourceId = QString());
-    
+
+    // ===== PDF canvas margins (blank writing space around a PDF page) =====
+
+    /**
+     * @brief Rectangle where the PDF background is actually drawn, in page
+     *        coordinates. Equals the full page rect when there are no margins.
+     */
+    QRectF pdfContentRect() const
+    {
+        return QRectF(pdfMargins.left(), pdfMargins.top(),
+                      qMax<qreal>(1.0, size.width() - pdfMargins.left() - pdfMargins.right()),
+                      qMax<qreal>(1.0, size.height() - pdfMargins.top() - pdfMargins.bottom()));
+    }
+
+    /// True when this page carries any non-zero PDF margin.
+    bool hasPdfMargins() const
+    {
+        return pdfMargins.left() > 0.0 || pdfMargins.top() > 0.0
+            || pdfMargins.right() > 0.0 || pdfMargins.bottom() > 0.0;
+    }
+
     // ===== Utility =====
     
     /**

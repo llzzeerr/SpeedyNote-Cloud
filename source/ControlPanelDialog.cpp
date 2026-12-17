@@ -3,7 +3,10 @@
 #include "core/Page.h"
 #include "core/ShortcutManager.h"
 #include "core/DocumentViewport.h"
+#include "core/NotebookLibrary.h"
+#include "objects/TextBoxObject.h"
 
+#include <QFontComboBox>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -300,7 +303,30 @@ void ControlPanelDialog::loadSettings()
     
     gridSpacingSpin->setValue(settings.value("background/gridSpacing", 32).toInt());
     lineSpacingSpin->setValue(settings.value("background/lineSpacing", 32).toInt());
-    
+
+    // Load the fixed default text font. Checkbox off = no explicit preference;
+    // the combo/spin still show the effective values for discoverability.
+    const QString prefFamily = TextBoxObject::preferredFontFamily();
+    const qreal prefSize = TextBoxObject::preferredFontSize();
+    const bool hasFixedFont = !prefFamily.isEmpty() || prefSize > 0.0;
+    if (fixedFontCheck) {
+        fixedFontCheck->setChecked(hasFixedFont);
+    }
+    if (defaultFontCombo) {
+        const QString family = hasFixedFont && !prefFamily.isEmpty()
+            ? prefFamily : QApplication::font().family();
+        const int idx = defaultFontCombo->findText(family, Qt::MatchExactly);
+        if (idx >= 0)
+            defaultFontCombo->setCurrentIndex(idx);
+        else
+            defaultFontCombo->setCurrentFont(QFont(family));
+    }
+    if (defaultFontSizeSpin) {
+        defaultFontSizeSpin->setValue(
+            static_cast<int>(hasFixedFont && prefSize > 0.0
+                ? prefSize : TextBoxObject::DEFAULT_BASE_FONT_SIZE));
+    }
+
     // Load theme settings
     if (mainWindowRef) {
         useCustomAccentCheckbox->setChecked(mainWindowRef->isUsingCustomAccentColor());
@@ -348,7 +374,19 @@ void ControlPanelDialog::applyChanges()
     settings.setValue("background/gridColor", selectedGridColor.name());
     settings.setValue("background/gridSpacing", gridSpacingSpin->value());
     settings.setValue("background/lineSpacing", lineSpacingSpin->value());
-    
+
+    // Apply the fixed default text font. Unchecking clears the explicit
+    // preference so new boxes fall back to the remembered last-used style.
+    if (fixedFontCheck && defaultFontCombo && defaultFontSizeSpin) {
+        if (fixedFontCheck->isChecked()) {
+            TextBoxObject::setPreferredFont(
+                defaultFontCombo->currentFont().family(),
+                defaultFontSizeSpin->value());
+        } else {
+            TextBoxObject::setPreferredFont(QString(), 0.0);
+        }
+    }
+
     // Apply background settings to current document (if any)
     mainWindowRef->applyBackgroundSettings(
         static_cast<Page::BackgroundType>(bgTypeValue),
@@ -1092,7 +1130,46 @@ void ControlPanelDialog::createBackgroundTab() {
     noteLabel->setWordWrap(true);
     noteLabel->setStyleSheet("color: gray; font-size: 10px; margin-top: 15px;");
     layout->addWidget(noteLabel);
-    
+
+    layout->addSpacing(15);
+
+    // ========== DEFAULT TEXT FONT SECTION ==========
+    // A fixed default font makes every new text box (and its inline editor)
+    // use the same family/size, so what you type is what gets rendered.
+    QLabel *fontSectionLabel = new QLabel(tr("Default Text Font"), backgroundTab);
+    fontSectionLabel->setStyleSheet("font-weight: bold;");
+    layout->addWidget(fontSectionLabel);
+
+    QHBoxLayout *fontRow = new QHBoxLayout();
+    QLabel *fontLabel = new QLabel(tr("Font:"), backgroundTab);
+    fontLabel->setMinimumWidth(120);
+    fontRow->addWidget(fontLabel);
+    defaultFontCombo = new QFontComboBox(backgroundTab);
+    defaultFontCombo->setToolTip(tr("Default font family for new text boxes"));
+    fontRow->addWidget(defaultFontCombo, 1);
+    defaultFontSizeSpin = new QSpinBox(backgroundTab);
+    defaultFontSizeSpin->setRange(6, 144);
+    defaultFontSizeSpin->setSuffix(tr(" pt"));
+    defaultFontSizeSpin->setToolTip(tr("Default base font size"));
+    fontRow->addWidget(defaultFontSizeSpin);
+    layout->addLayout(fontRow);
+
+    fixedFontCheck = new QCheckBox(
+        tr("Fix this font for all new text boxes (ignore last-used style)"),
+        backgroundTab);
+    fixedFontCheck->setToolTip(tr(
+        "When enabled, every new text box uses this font regardless of the\n"
+        "font last used on an individual box. Editing a box's font still works."));
+    layout->addWidget(fixedFontCheck);
+
+    QLabel *fontNote = new QLabel(tr(
+        "Leave the font unchecked to keep using the app's system font. "
+        "A fixed font removes edit/render mismatches on devices where the "
+        "system fallback renders text differently."), backgroundTab);
+    fontNote->setWordWrap(true);
+    fontNote->setStyleSheet("color: gray; font-size: 10px; margin-top: 6px;");
+    layout->addWidget(fontNote);
+
     layout->addStretch();
     
     // Initialize colors
@@ -1892,11 +1969,16 @@ void ControlPanelDialog::createCacheTab() {
 
     layout->addSpacing(20);
 
-    // Show cache size
-    // Phase P.1: SpnPackageManager removed - cache management will be reimplemented in NotebookLibrary
-    qint64 cacheSize = 0;  // TODO: Implement with NotebookLibrary::getTempDirsTotalSize()
-    QString cacheSizeText = QString::number(cacheSize / 1024.0 / 1024.0, 'f', 2) + " MB";
-    QLabel *cacheSizeLabel = new QLabel(tr("Current cache size: %1").arg(cacheSizeText), cacheTab);
+    // Cache = the rebuildable thumbnail PNG directory owned by NotebookLibrary.
+    // It is safe to delete at any time: thumbnails are regenerated on demand and
+    // no notebook data lives here (bug 7: the old button was an empty shell).
+    NotebookLibrary* library = NotebookLibrary::instance();
+    auto sizeText = [](qint64 bytes) {
+        return QString::number(bytes / 1024.0 / 1024.0, 'f', 2) + " MB";
+    };
+    const qint64 cacheSize = library ? library->thumbnailCacheSizeBytes() : 0;
+    QLabel *cacheSizeLabel = new QLabel(
+        tr("Thumbnail cache: %1").arg(sizeText(cacheSize)), cacheTab);
     cacheSizeLabel->setAlignment(Qt::AlignCenter);
     cacheSizeLabel->setStyleSheet("font-size: 16px; font-weight: bold;");
     layout->addWidget(cacheSizeLabel);
@@ -1904,8 +1986,10 @@ void ControlPanelDialog::createCacheTab() {
     layout->addSpacing(5);
 
     // Location info
-    QString tempPath = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-    QLabel *locationLabel = new QLabel(tr("Location: %1").arg(tempPath), cacheTab);
+    const QString cachePath =
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+        + QStringLiteral("/thumbnails");
+    QLabel *locationLabel = new QLabel(tr("Location: %1").arg(cachePath), cacheTab);
     locationLabel->setAlignment(Qt::AlignCenter);
     locationLabel->setStyleSheet("font-size: 9px; color: #95a5a6; font-style: italic;");
     locationLabel->setWordWrap(true);
@@ -1914,34 +1998,27 @@ void ControlPanelDialog::createCacheTab() {
     layout->addSpacing(30);
 
     // Clear cache button
-    QPushButton *clearCacheButton = new QPushButton(tr("Clear Cache Now"), cacheTab);
+    QPushButton *clearCacheButton = new QPushButton(tr("Clear Thumbnail Cache"), cacheTab);
     clearCacheButton->setFixedSize(180, 40);
     clearCacheButton->setStyleSheet("font-size: 13px; font-weight: bold; padding: 8px;");
 
-    connect(clearCacheButton, &QPushButton::clicked, [this, cacheSizeLabel]() {
-        // ✅ DISK CLEANUP: Warn user to close notebooks first
+    connect(clearCacheButton, &QPushButton::clicked, [this, library, cacheSizeLabel, sizeText]() {
         QMessageBox::StandardButton reply = QMessageBox::question(
             this,
-            tr("Clear Cache?"),
-            tr("This will delete all temporary cache files.\n\n"
-               "⚠️ WARNING: Make sure all notebooks are closed before clearing cache, "
-               "otherwise you may lose unsaved changes!\n\n"
+            tr("Clear Thumbnail Cache?"),
+            tr("This deletes cached notebook thumbnails. They will be regenerated "
+               "the next time they are needed; your notes are not affected.\n\n"
                "Continue?"),
             QMessageBox::Yes | QMessageBox::No
         );
 
         if (reply == QMessageBox::Yes) {
-            // Phase P.1: SpnPackageManager removed - cache cleanup will be reimplemented
-            // TODO: Implement with NotebookLibrary::cleanupOrphanedTempDirs()
-            
-            // Update cache size display (currently disabled)
-            qint64 newCacheSize = 0;  // TODO: Implement with NotebookLibrary
-            QString newCacheSizeText = QString::number(newCacheSize / 1024.0 / 1024.0, 'f', 2) + " MB";
-            cacheSizeLabel->setText(tr("Current cache size: %1").arg(newCacheSizeText));
-
-            // Show feedback message
-            QMessageBox::information(this, tr("Cache Cleared"), 
-                tr("Cache cleanup is temporarily disabled during architecture migration."));
+            const int removed = library ? library->clearThumbnailCache() : 0;
+            const qint64 newSize = library ? library->thumbnailCacheSizeBytes() : 0;
+            cacheSizeLabel->setText(
+                tr("Thumbnail cache: %1").arg(sizeText(newSize)));
+            QMessageBox::information(this, tr("Cache Cleared"),
+                tr("Removed %1 cached thumbnail(s).").arg(removed));
         }
     });
 

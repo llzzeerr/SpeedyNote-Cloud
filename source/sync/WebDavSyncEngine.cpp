@@ -1110,19 +1110,29 @@ void WebDavSyncEngine::downloadMissingPdfs(std::function<void()> done)
         }
     }
 
-    if (transfers.isEmpty()) {
-        done();
-        return;
-    }
-
-    runStepsConcurrent(pdfDownloadSteps(transfers), [this, bundles, done](bool ok) {
-        Q_UNUSED(ok);
+    // Always rebind, even when there is nothing to download. A PDF can be on
+    // disk already (manual copy, previous interrupted run, or a download that
+    // succeeded but whose document.json write was interrupted) while the
+    // notebook still points at a path from another device. Without this pass
+    // preparePdfDownloads() sees the file, queues no transfer, and the user
+    // has to re-attach the PDF by hand.
+    auto rebindAll = [this, bundles, done]() {
         for (const QString& bundlePath : bundles) {
             if (QDir(bundlePath).exists()) {
                 patchPdfPaths(bundlePath);
             }
         }
         done();
+    };
+
+    if (transfers.isEmpty()) {
+        rebindAll();
+        return;
+    }
+
+    runStepsConcurrent(pdfDownloadSteps(transfers), [rebindAll](bool ok) {
+        Q_UNUSED(ok);
+        rebindAll();
     });
 }
 

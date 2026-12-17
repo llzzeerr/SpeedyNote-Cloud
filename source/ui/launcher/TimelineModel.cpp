@@ -192,6 +192,51 @@ void TimelineModel::setGrouping(Grouping grouping)
     reload();
 }
 
+void TimelineModel::setSortKey(SortKey key, bool descending)
+{
+    if (m_sortKey == key && m_sortDescending == descending) {
+        return;
+    }
+    m_sortKey = key;
+    m_sortDescending = descending;
+    reload();
+}
+
+QString TimelineModel::typeSortKey(const NotebookInfo& notebook)
+{
+    if (notebook.isPdfBased) {
+        return QStringLiteral("c-pdf");
+    }
+    if (notebook.isEdgeless) {
+        return QStringLiteral("b-canvas");
+    }
+    return QStringLiteral("a-pages");
+}
+
+void TimelineModel::sortNotebooks(QList<NotebookInfo>& notebooks) const
+{
+    std::stable_sort(notebooks.begin(), notebooks.end(),
+                     [this](const NotebookInfo& a, const NotebookInfo& b) {
+        int compare = 0;
+        switch (m_sortKey) {
+        case SortKey::Name:
+            compare = a.displayName().localeAwareCompare(b.displayName());
+            break;
+        case SortKey::Type:
+            compare = typeSortKey(a).compare(typeSortKey(b));
+            if (compare == 0) {
+                compare = a.displayName().localeAwareCompare(b.displayName());
+            }
+            break;
+        case SortKey::Date:
+            compare = a.lastAccessed.msecsTo(b.lastAccessed) < 0 ? -1
+                    : (a.lastAccessed == b.lastAccessed ? 0 : 1);
+            break;
+        }
+        return m_sortDescending ? compare > 0 : compare < 0;
+    });
+}
+
 void TimelineModel::setFolderFilter(const QString& folder)
 {
     if (m_folderFilter == folder) {
@@ -307,39 +352,46 @@ void TimelineModel::buildDisplayList()
     if (notebooks.isEmpty()) {
         return;
     }
-    
-    QString currentSection;
-    
+
+    // Keep the time-based section order, but sort the notebooks inside each
+    // section. That way choosing "Name" or "Type" behaves like a file manager
+    // without destroying the Today/Yesterday grouping.
+    QStringList sectionOrder;
+    QHash<QString, QList<NotebookInfo>> grouped;
     for (const NotebookInfo& notebook : notebooks) {
-        // Determine section based on lastAccessed
-        QString section = sectionForDate(notebook.lastAccessed);
-        
-        // Insert section header if this is a new section
-        if (section != currentSection) {
-            DisplayItem header;
-            header.isHeader = true;
-            header.sectionName = section;
-            m_items.append(header);
-            currentSection = section;
+        const QString section = sectionForDate(notebook.lastAccessed);
+        if (!grouped.contains(section)) {
+            sectionOrder.append(section);
         }
+        grouped[section].append(notebook);
+    }
+
+    for (const QString& section : sectionOrder) {
+        DisplayItem header;
+        header.isHeader = true;
+        header.sectionName = section;
+        m_items.append(header);
 
         if (m_collapsedSections.contains(section)) {
             continue;
         }
-        
-        // Add notebook item
-        DisplayItem item;
-        item.isHeader = false;
-        item.sectionName = section;
-        item.notebook = notebook;
-        m_items.append(item);
+        QList<NotebookInfo> sectionItems = grouped.value(section);
+        sortNotebooks(sectionItems);
+        for (const NotebookInfo& notebook : sectionItems) {
+            DisplayItem item;
+            item.isHeader = false;
+            item.sectionName = section;
+            item.notebook = notebook;
+            m_items.append(item);
+        }
     }
 }
 
 void TimelineModel::buildFilteredList()
 {
-    for (const NotebookInfo& notebook
-         : NotebookLibrary::instance()->recentNotebooks()) {
+    QList<NotebookInfo> notebooks = NotebookLibrary::instance()->recentNotebooks();
+    sortNotebooks(notebooks);
+    for (const NotebookInfo& notebook : notebooks) {
         if (notebook.starredFolder != m_folderFilter) {
             continue;
         }
@@ -403,7 +455,9 @@ void TimelineModel::buildFolderList()
         if (m_collapsedSections.contains(title)) {
             return;
         }
-        for (const NotebookInfo& notebook : items) {
+        QList<NotebookInfo> sortedItems = items;
+        sortNotebooks(sortedItems);
+        for (const NotebookInfo& notebook : sortedItems) {
             DisplayItem item;
             item.isHeader = false;
             item.sectionName = title;
@@ -471,7 +525,9 @@ void TimelineModel::buildFolderTree()
         if (m_collapsedSections.contains(path)) {
             continue;
         }
-        for (const NotebookInfo& notebook : items) {
+        QList<NotebookInfo> sortedItems = items;
+        sortNotebooks(sortedItems);
+        for (const NotebookInfo& notebook : sortedItems) {
             DisplayItem item;
             item.isHeader = false;
             item.sectionName = path;

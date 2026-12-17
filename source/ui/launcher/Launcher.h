@@ -126,6 +126,10 @@ private:
     void setupUi();
     void setupNavigation();
     void setupTimeline();
+    /// Single source of truth for synchronising the List button state with the
+    /// delegate, the QListView layout, the sort header and the tooltip. Called
+    /// both at startup and on toggle so the two paths can never drift apart.
+    void applyListMode(bool listMode);
     void setupStarred();
     void setupSearch();
     void setupFAB();
@@ -217,8 +221,17 @@ private:
     QToolButton* m_newFolderBtn = nullptr;
     QToolButton* m_pdfLibraryBtn = nullptr;
     QToolButton* m_listModeBtn = nullptr;
+    /// Persisted list mode must be applied after m_timelineList exists; the
+    /// toolbar is built earlier in the constructor.
+    bool m_listModeAtStartup = false;
+
+    // List-mode column header (clickable sort keys).
+    QWidget* m_listSortHeader = nullptr;
+    QToolButton* m_sortNameBtn = nullptr;
+    QToolButton* m_sortTypeBtn = nullptr;
+    QToolButton* m_sortDateBtn = nullptr;
+    void updateListSortHeader();
     QToolButton* m_groupByDateBtn = nullptr;
-    QToolButton* m_textOnlyBtn = nullptr;
     NotebookCardDelegate* m_cardDelegate = nullptr;
     /// Sync status shown inside the content area: the sidebar label is hidden
     /// when the window is narrow (tablet portrait), which hid all progress.
