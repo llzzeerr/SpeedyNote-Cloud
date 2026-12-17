@@ -1,6 +1,6 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 夜（v1.6.3-v32 发布完成；详见文末）
+最近更新：2026-12-17 深夜（PDF 留白改为「设置当前页绝对值」+ 修复跨页撤销/重复插页；详见文末）
 分支：feat/pdf-canvas-margins（从 fix/text-font-paste-assets 切出；主干未动）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
 最新提交：4f6a3f9（列表折叠命中区 + 无预览行；字体 4360990；留白见文末）
@@ -1138,4 +1138,37 @@ CI：五路全部 conclusion=success（Windows 50050138977 / Android 50050138938
 manifest：publish-latest-json 自动 run 50052574890 已把 public/main 的
     docs/latest.json 更新为 v32（GitHub API 实测为 v32；raw.githubusercontent
     曾短暂返回 v31 缓存，非清单错误）。后续 manual run 50052617093 确认无变化。
+
+【v32 后续：留白从「叠加」改为「设置当前页绝对值」】
+用户反馈：全局撤销栈是 LIFO，给页 A 加留白后去页 B 写字，再想撤销 A 的
+留白要先撤完 B 的笔记；且撤销留白不跳页，看起来像没反应。用户选择「把
+增加 margin 改成修改当前页 margin」——打开对话框直接显示当前值，改成
+目标值即可，把值全设 0 就是移除，彻底绕开全局撤销顺序。
+改动：
+1. DocumentViewport::addPdfCanvasMargins -> setPdfCanvasMargins，四边参数
+   语义由「增量」改为「绝对目标值」，clamp 到 [0,4096]；值未变则 no-op。
+   内框（PDF 1:1 绘制区）大小保持不变：newSize = inner + 新四边；笔迹/对象
+   按 (新左-旧左, 新上-旧上) 平移，增大/缩小/归零统一处理。全 0 时页面回到
+   原始尺寸、笔迹回到原位，且不写 pdfMargins JSON 键（旧笔记兼容）。
+2. MainWindow 对话框标题/文案改为「Set PDF Page Margins」，四个 spinbox
+   打开时预填 vp->pdfCanvasMargins() 当前值（范围 0-4096），新增「Remove
+   all margins」一键归零按钮；按钮 tooltip 同步改为 set 语义。
+3. 【修复 v32 遗留 bug】margin 的 undo/redo 之前复用 Document::
+   restorePageFromSnapshot()，该函数为「删页撤销」设计、无条件向
+   m_pageOrder.insert()，用在仍在场的页面上会重复插页。新增
+   Document::replacePageFromSnapshot()：就地替换 Page 对象、保持页序与
+   UUID 不变（undo 出来的旧 Page* 随之失效，调用方需重新取 page()）。
+   margin 的 undo/redo 改用它。
+4. margin 的 undo/redo 现在 emit pageStructureChangedByUndo(snap.pageIndex)，
+   自动跳到目标页，解决「撤销了但看不到」的问题。
+测试：
+  DocumentViewportTests 新增 testSetPdfCanvasMargins：覆盖绝对值设置、
+  缩小、no-op、归零移除、笔迹随 PDF 平移、undo/redo 且页总数不变（锁住
+  重复插页 bug）、不影响其它页、归零不写 JSON 键。
+验证：
+  编译成功（仅历史 QMouseEvent deprecated 警告）；viewport-unit 54 passed /
+  0 failed（原 53）；全量 10 项 exit=0：sync / notebooklibrary /
+  sync-integration / actionbars / textboxobject / linkobject /
+  launcher-list-mode / viewport-unit / page / document。
+待发版：本轮改动在 feat/pdf-canvas-margins，尚未打 tag。
 ```

@@ -479,7 +479,7 @@ private slots:
     void openPdfDocument(const QString &filePath = QString());       // doc-1.4: Open PDF file (Ctrl+Shift+O)
     void addPagesFromPdf(const QString& filePath = QString(),
                          DocumentViewport* targetViewport = nullptr);
-    void addPdfCanvasMargins();   ///< Add blank writing margins around current PDF page
+    void setPdfCanvasMargins();   ///< Set exact writing margins of current PDF page
     bool isDarkMode();
 
     // MAC.6: promoted from private: to private slots: so MacMenuBar can

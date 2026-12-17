@@ -5881,6 +5881,129 @@ public:
      * leak across test runs).
      */
     /**
+     * @brief PDF margins are set by absolute value, can shrink / be removed,
+     *        keep ink glued to the PDF, are undoable, and never touch another
+     *        page. This is the "edit current page's margin" model that avoids
+     *        relying on global undo ordering across pages.
+     */
+    static bool testSetPdfCanvasMargins() {
+        printf("  testSetPdfCanvasMargins... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("PDF margins set");
+        Page* p0 = doc->page(0);
+        Page* p1 = doc->addPage();
+
+        // Make both pages PDF-backed (no real PDF needed for geometry tests).
+        p0->backgroundType = Page::BackgroundType::PDF;
+        p0->pdfPageNumber = 0;
+        p0->size = QSizeF(816, 1056);
+        p1->backgroundType = Page::BackgroundType::PDF;
+        p1->pdfPageNumber = 1;
+        p1->size = QSizeF(816, 1056);
+
+        // Ink on page 0 at a known point; a bystander stroke on page 1.
+        VectorStroke ink;
+        StrokePoint a; a.pos = QPointF(400, 500);
+        StrokePoint b; b.pos = QPointF(600, 500);
+        ink.points << a << b;
+        ink.updateBoundingBox();
+        p0->activeLayer()->addStroke(ink);
+        VectorStroke other;
+        StrokePoint c; c.pos = QPointF(400, 500);
+        other.points << c;
+        other.updateBoundingBox();
+        p1->activeLayer()->addStroke(other);
+        const QPointF p1Before = p1->layer(0)->strokes().first().points.first().pos;
+
+        DocumentViewport vp;
+        vp.setDocument(doc.get());
+
+        // 1. Set absolute margins from zero -> (100, 50, 80, 60).
+        if (!vp.setPdfCanvasMargins(0, 100, 50, 80, 60))
+            return fail("setting margins from zero should succeed");
+        if (vp.pdfCanvasMargins(0) != QMarginsF(100, 50, 80, 60))
+            return fail("margins did not store the exact absolute values");
+        // Page size = inner (816x1056) + frame.
+        if (!qFuzzyCompare(p0->size.width(), 816.0 + 100 + 80)
+            || !qFuzzyCompare(p0->size.height(), 1056.0 + 50 + 60))
+            return fail("page size not resized around a fixed inner rectangle");
+        // Content rect (the PDF) keeps its original size but moves to (100, 50).
+        const QRectF content = p0->pdfContentRect();
+        if (!qFuzzyCompare(content.width(), 816.0)
+            || !qFuzzyCompare(content.height(), 1056.0)
+            || !qFuzzyCompare(content.left(), 100.0)
+            || !qFuzzyCompare(content.top(), 50.0))
+            return fail("PDF inner rectangle changed size or position");
+        // Ink translated by (newLeft, newTop) = (100, 50), glued to the PDF.
+        const QPointF moved = p0->layer(0)->strokes().first().points.first().pos;
+        if (!qFuzzyCompare(moved.x(), 500.0) || !qFuzzyCompare(moved.y(), 550.0))
+            return fail("ink was not translated with the PDF");
+        // Page 1 is untouched.
+        if (vp.pdfCanvasMargins(1) != QMarginsF()
+            || p1->layer(0)->strokes().first().points.first().pos != p1Before)
+            return fail("a different page was modified");
+
+        // 2. Re-set to a smaller absolute value -> shrink, ink moves back.
+        if (!vp.setPdfCanvasMargins(0, 20, 10, 30, 40))
+            return fail("shrinking margins should succeed");
+        if (vp.pdfCanvasMargins(0) != QMarginsF(20, 10, 30, 40))
+            return fail("shrunk margins wrong");
+        if (!qFuzzyCompare(p0->size.width(), 816.0 + 20 + 30)
+            || !qFuzzyCompare(p0->size.height(), 1056.0 + 10 + 40))
+            return fail("page size wrong after shrink");
+        const QPointF shrunk = p0->layer(0)->strokes().first().points.first().pos;
+        // Original ink (400,500) shifted by (20,10) relative to zero-margin origin.
+        if (!qFuzzyCompare(shrunk.x(), 420.0) || !qFuzzyCompare(shrunk.y(), 510.0))
+            return fail("ink not translated correctly after shrink");
+
+        // 3. No-op when the value is unchanged.
+        if (vp.setPdfCanvasMargins(0, 20, 10, 30, 40))
+            return fail("setting identical margins must be a no-op");
+
+        // 4. Undo -> back to (100,50,80,60), then redo -> (20,10,30,40).
+        //    Undo/redo replace the Page object in place, so re-fetch pointers.
+        if (!vp.canUndo())
+            return fail("margin changes left no undo entry");
+        vp.undo();
+        if (doc->pageCount() != 2)
+            return fail("margin undo duplicated or removed a page");
+        if (vp.pdfCanvasMargins(0) != QMarginsF(100, 50, 80, 60))
+            return fail("undo did not restore the previous margins");
+        Page* afterUndo = doc->page(0);
+        if (!qFuzzyCompare(afterUndo->layer(0)->strokes().first().points.first().pos.x(), 500.0))
+            return fail("undo did not restore ink position");
+        vp.redo();
+        if (doc->pageCount() != 2)
+            return fail("margin redo duplicated or removed a page");
+        if (vp.pdfCanvasMargins(0) != QMarginsF(20, 10, 30, 40))
+            return fail("redo did not reapply margins");
+
+        // 5. Remove all margins -> all zero, page returns to original size,
+        //    ink returns to its original (400,500) position.
+        if (!vp.setPdfCanvasMargins(0, 0, 0, 0, 0))
+            return fail("removing all margins should succeed");
+        Page* cleared = doc->page(0);
+        if (vp.pdfCanvasMargins(0) != QMarginsF() || cleared->hasPdfMargins())
+            return fail("margins not fully removed");
+        if (!qFuzzyCompare(cleared->size.width(), 816.0)
+            || !qFuzzyCompare(cleared->size.height(), 1056.0))
+            return fail("page size not restored after removing margins");
+        if (!qFuzzyCompare(cleared->layer(0)->strokes().first().points.first().pos.x(), 400.0)
+            || !qFuzzyCompare(cleared->layer(0)->strokes().first().points.first().pos.y(), 500.0))
+            return fail("ink not restored after removing margins");
+        // Removing margins must not emit the pdfMargins JSON key.
+        if (cleared->toJson().contains("pdfMargins"))
+            return fail("zero-margin page still serializes pdfMargins key");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief MIME priority for system paste: Excel-style text+image must paste
      * as text, a bare screenshot as an image, and non-image file URLs ignored.
      */
@@ -7692,6 +7815,7 @@ public:
         runTest(testRectangleLasso, "testRectangleLasso");
         runTest(testUniversalPasteArbitration, "testUniversalPasteArbitration");
         runTest(testPasteMimePriority, "testPasteMimePriority");
+        runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
         runTest(testPasteSelectionState, "testPasteSelectionState");
         runTest(testObjectCopyClipboardSemantics, "testObjectCopyClipboardSemantics");
         

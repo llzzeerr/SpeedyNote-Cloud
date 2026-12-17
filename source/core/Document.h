@@ -1692,6 +1692,20 @@ public:
     bool restorePageFromSnapshot(int index, const QJsonObject& pageJson);
 
     /**
+     * @brief Replace an existing page's contents from a JSON snapshot in place.
+     * @param index Notebook index of the page to replace.
+     * @param pageJson A Page::toJson() snapshot of that same page.
+     * @return True if the page was replaced.
+     *
+     * Unlike restorePageFromSnapshot(), this does NOT touch page order or UUIDs.
+     * It rebuilds the Page object at @p index from the snapshot and keeps the
+     * slot, so it is safe for undo of in-place edits (e.g. PDF canvas margins)
+     * where the page still exists. Note that any raw Page* into this slot is
+     * invalidated, because the Page object is replaced.
+     */
+    bool replacePageFromSnapshot(int index, const QJsonObject& pageJson);
+
+    /**
      * @brief Deep-copy pages from another open document into this one (Plan B).
      * @param srcDoc The source document to copy pages from (must differ from this).
      * @param srcPageUuids UUIDs of the source pages to copy, in the desired order.

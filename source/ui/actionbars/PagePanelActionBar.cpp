@@ -84,7 +84,7 @@ void PagePanelActionBar::setupUI()
     // PDF writing margin button (adds blank canvas around the current PDF page)
     m_pdfMarginsButton = new ActionBarButton(this);
     m_pdfMarginsButton->setIconName("borders");
-    m_pdfMarginsButton->setToolTip(tr("Add blank writing margins around this PDF page"));
+    m_pdfMarginsButton->setToolTip(tr("Set the blank writing margins around this PDF page"));
     addButton(m_pdfMarginsButton);
     
     // Delete Page button (with undo support)

@@ -943,19 +943,22 @@ public:
     bool deletePagesWithUndo(const QList<int>& indices);
 
     /**
-     * @brief Add blank canvas margins around a PDF page (undoable).
+     * @brief Set the exact blank canvas margins of a PDF page (undoable).
      *
-     * Expands the page by the requested margins, keeps the PDF at its natural
-     * 1:1 size inside the inner rectangle, and translates all existing ink and
-     * objects by (left, top) so they stay aligned with the PDF. Only valid for
-     * PDF-backed pages in paged mode. Adding margins is cumulative: calling it
-     * again adds to the current margins.
+     * The four values are absolute target margins in logical px, not deltas.
+     * The PDF keeps its natural 1:1 size in the inner rectangle
+     * (page size minus margins); the page size is resized so that inner
+     * rectangle stays the same. Existing ink and objects are translated by
+     * (newLeft - oldLeft, newTop - oldTop) so they stay glued to the PDF.
+     * Setting a side to 0 removes that side's margin; all four 0 restores the
+     * original full-page layout (legacy-compatible). Only valid for PDF-backed
+     * pages in paged mode.
      *
      * @param pageIndex Target page.
-     * @param left/top/right/bottom Blank space (logical px) to add on each side.
-     * @return True if margins were applied.
+     * @param left/top/right/bottom Absolute blank margins (logical px) per side.
+     * @return True if the new margins differ and were applied.
      */
-    bool addPdfCanvasMargins(int pageIndex, qreal left, qreal top,
+    bool setPdfCanvasMargins(int pageIndex, qreal left, qreal top,
                              qreal right, qreal bottom);
 
     /// Current PDF margins of a page (all-zero if none / non-PDF).

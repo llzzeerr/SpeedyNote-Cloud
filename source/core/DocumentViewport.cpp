@@ -18707,7 +18707,7 @@ QMarginsF DocumentViewport::pdfCanvasMargins(int pageIndex) const
         ? p->pdfMargins : QMarginsF();
 }
 
-bool DocumentViewport::addPdfCanvasMargins(int pageIndex, qreal left, qreal top,
+bool DocumentViewport::setPdfCanvasMargins(int pageIndex, qreal left, qreal top,
                                            qreal right, qreal bottom)
 {
     if (!m_document) return false;
@@ -18715,46 +18715,56 @@ bool DocumentViewport::addPdfCanvasMargins(int pageIndex, qreal left, qreal top,
     if (!page || page->backgroundType != Page::BackgroundType::PDF) {
         return false;
     }
-    // Clamp to sane values; reject if nothing would change.
+    // Clamp to sane absolute values. The PDF inner rectangle must stay at
+    // least 1px on each axis (pdfContentRect already clamps like this).
     auto clamp = [](qreal v) {
-        return (std::isfinite(v) && v > 0.0) ? qMin(v, 4096.0) : 0.0;
+        return (std::isfinite(v)) ? qBound<qreal>(0.0, v, 4096.0) : 0.0;
     };
-    const QPointF delta(clamp(left), clamp(top));
-    const qreal addR = clamp(right), addB = clamp(bottom);
-    if (delta.isNull() && addR == 0.0 && addB == 0.0) {
+    const QMarginsF target(clamp(left), clamp(top), clamp(right), clamp(bottom));
+    const QMarginsF old = page->pdfMargins;
+    if (target == old) {
+        return false;  // Nothing would change.
+    }
+    // Keep the inner rectangle (where the PDF is drawn 1:1) the same size.
+    // page->size already includes the margins, so recover the inner size from
+    // the old frame and add the new frame back on.
+    const QSizeF inner(
+        qMax<qreal>(1.0, page->size.width() - old.left() - old.right()),
+        qMax<qreal>(1.0, page->size.height() - old.top() - old.bottom()));
+    if (target.left() + target.right() + inner.width() < 1.0
+        || target.top() + target.bottom() + inner.height() < 1.0) {
         return false;
     }
 
     // Snapshot the whole page for a clean single-step undo.
     const QJsonObject before = page->toJson();
 
-    // 1. Translate existing ink and objects so they stay glued to the PDF,
-    //    which is about to move to (left, top).
-    const QPointF offset = delta;
-    for (auto& layer : page->vectorLayers) {
-        if (!layer) continue;
-        for (VectorStroke& stroke : layer->strokes()) {
-            for (StrokePoint& pt : stroke.points) {
-                pt.pos += offset;
+    // 1. The PDF top-left moves from (old.left, old.top) to
+    //    (target.left, target.top). Translate ink and objects by that delta so
+    //    they stay glued to the PDF. This also works when shrinking / zeroing.
+    const QPointF offset(target.left() - old.left(),
+                         target.top() - old.top());
+    if (!offset.isNull()) {
+        for (auto& layer : page->vectorLayers) {
+            if (!layer) continue;
+            for (VectorStroke& stroke : layer->strokes()) {
+                for (StrokePoint& pt : stroke.points) {
+                    pt.pos += offset;
+                }
+                stroke.boundingBox.translate(offset);
             }
-            stroke.boundingBox.translate(offset);
+            layer->releaseStrokeCache();
         }
-        layer->releaseStrokeCache();
-    }
-    for (auto& obj : page->objects) {
-        if (obj) obj->position += offset;
+        for (auto& obj : page->objects) {
+            if (obj) obj->position += offset;
+        }
     }
 
-    // 2. Expand the page and record the new margin frame.
-    const QMarginsF newMargins(
-        page->pdfMargins.left() + offset.x(),
-        page->pdfMargins.top() + offset.y(),
-        page->pdfMargins.right() + addR,
-        page->pdfMargins.bottom() + addB);
-    page->pdfMargins = newMargins;
+    // 2. Record the new margin frame and resize the page around the inner rect.
+    page->pdfMargins = target;
     const QSizeF newSize(
-        page->size.width() + offset.x() + addR,
-        page->size.height() + offset.y() + addB);
+        inner.width() + target.left() + target.right(),
+        inner.height() + target.top() + target.bottom());
     m_document->setPageSize(pageIndex, newSize);
 
     // OCR geometry is derived from strokes; force a recompute.
@@ -19182,13 +19192,17 @@ void DocumentViewport::undo()
 
     if (action.type == UndoAction::PageMarginsChange) {
         const auto& snap = action.pageMarginsChange;
-        if (m_document->restorePageFromSnapshot(snap.pageIndex, snap.before)) {
+        if (m_document->replacePageFromSnapshot(snap.pageIndex, snap.before)) {
             invalidatePageLayoutCache();
             m_ocrDirtyPages.insert(snap.pageIndex);
         }
         m_redoStack.push(action);
         emit undoAvailableChanged(canUndo());
         emit redoAvailableChanged(canRedo());
+        // Navigate to the affected page so the margin change is visible even
+        // if the user was on a different page when they pressed Ctrl+Z.
+        emit pageStructureChangedByUndo(
+            qBound(0, snap.pageIndex, m_document->pageCount() - 1));
         update();
         return;
     }
@@ -19654,13 +19668,15 @@ void DocumentViewport::redo()
 
     if (action.type == UndoAction::PageMarginsChange) {
         const auto& snap = action.pageMarginsChange;
-        if (m_document->restorePageFromSnapshot(snap.pageIndex, snap.after)) {
+        if (m_document->replacePageFromSnapshot(snap.pageIndex, snap.after)) {
             invalidatePageLayoutCache();
             m_ocrDirtyPages.insert(snap.pageIndex);
         }
         m_undoStack.push(action);
         emit undoAvailableChanged(canUndo());
         emit redoAvailableChanged(canRedo());
+        emit pageStructureChangedByUndo(
+            qBound(0, snap.pageIndex, m_document->pageCount() - 1));
         update();
         return;
     }

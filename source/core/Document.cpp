@@ -2097,6 +2097,51 @@ bool Document::restorePageFromSnapshot(int index, const QJsonObject& pageJson)
     return true;
 }
 
+bool Document::replacePageFromSnapshot(int index, const QJsonObject& pageJson)
+{
+    // In-place content replacement: keep the slot and its UUID, swap the Page
+    // object. Used by undo of edits that do not change page structure (PDF
+    // canvas margins), where restorePageFromSnapshot() would wrongly insert a
+    // duplicate page entry into m_pageOrder.
+    if (index < 0 || index >= static_cast<int>(m_pageOrder.size())) {
+        return false;
+    }
+    auto page = Page::fromJson(pageJson);
+    if (!page) {
+        return false;
+    }
+
+    const QString uuid = m_pageOrder.at(index);
+    // Keep the slot's identity: the snapshot is of this same page, so its UUID
+    // should match. Guard against a mismatched snapshot rather than silently
+    // creating a second identity for the slot.
+    if (page->uuid != uuid) {
+        qWarning() << "replacePageFromSnapshot: snapshot uuid" << page->uuid
+                   << "does not match slot uuid" << uuid;
+        return false;
+    }
+
+    m_pageMetadata[uuid] = page->size;
+    if (page->pdfPageNumber >= 0) {
+        m_pagePdfIndex[uuid] = page->pdfPageNumber;
+        if (!page->pdfSourceId.isEmpty()) {
+            m_pagePdfSource[uuid] = page->pdfSourceId;
+        }
+    }
+    if (!m_bundlePath.isEmpty()) {
+        page->loadImages(m_bundlePath);
+    }
+    m_loadedPages[uuid] = std::move(page);
+    m_dirtyPages.insert(uuid);
+    invalidateUuidCache();
+
+    if (m_linkOutlineCacheReady) {
+        refreshLinkOutlineFor(index);
+    }
+    markModified();
+    return true;
+}
+
 // =========================================================================
 // Cross-document page import (Plan B)
 // =========================================================================
