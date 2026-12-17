@@ -1,13 +1,15 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 夜（列表模式折叠命中区 + 无预览行测试；详见文末）
+最近更新：2026-12-17 夜（v1.6.3-v32 发布完成；详见文末）
 分支：feat/pdf-canvas-margins（从 fix/text-font-paste-assets 切出；主干未动）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
-最新提交：（本会话列表折叠命中区修复在本分支最新提交；字体 4360990；留白见文末）
+最新提交：4f6a3f9（列表折叠命中区 + 无预览行；字体 4360990；留白见文末）
         更早：8564b15 fix（稳定默认字体 + Excel 文本优先粘贴 + MIME 测试）
         v31 发布线在 fix/rightmost-file-manager-list 分支（tag v1.6.3-v31，11 资产齐全）
         当前分支相对 public/main 累积提交见 git log；主干 main / public/main 未改动
-最新发布：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
+最新发布：v1.6.3-v32 —— 列表折叠/菜单命中修复 + 无预览简洁行 + 字体统一 + PDF 四边留白
+        更早：v1.6.3-v31 —— 列表模式首屏一次点击生效
+        更早：v1.6.3-v30 —— 修云端 PDF 变 0 字节且"同步说一切正常"
         更早：v1.6.3-v29 —— 修左树拖拽"一拖变两个同名文件夹"
         更早：v1.6.3-v28 —— 列表模式（文件管理式行）+ v27 的移动端构建修复
         更早：v1.6.3-v27 —— 修 Android/iPadOS 构建（v25/v26 移动端包缺失）
@@ -1125,4 +1127,15 @@ UI：
 范围：本轮只改 Launcher/TimelineDelegate/TimelineListView 与测试，未触碰同步核心；
       高风险专项（图片资源回收+WebDAV 复活、ETag 冲突、markdown 空格、
       PDF 中间插带、Pan 预加载统一）仍未混入本轮。
+
+【发布收尾：v1.6.3-v32 已完成】
+Tag：v1.6.3-v32（打在 4f6a3f9）
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v32
+标题：v1.6.3-v32 — 列表交互收尾 + 字体统一 + PDF 页面留白
+CI：五路全部 conclusion=success（Windows 50050138977 / Android 50050138938 /
+    iPadOS 50050138862 / macOS 50050138720 / Linux 50050138578）。
+资产：11 个齐全；release body 已写入全部 11 个 SHA-256。
+manifest：publish-latest-json 自动 run 50052574890 已把 public/main 的
+    docs/latest.json 更新为 v32（GitHub API 实测为 v32；raw.githubusercontent
+    曾短暂返回 v31 缓存，非清单错误）。后续 manual run 50052617093 确认无变化。
 ```
