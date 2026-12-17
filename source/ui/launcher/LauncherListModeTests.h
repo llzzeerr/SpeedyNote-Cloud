@@ -12,14 +12,17 @@
 // ============================================================================
 
 #include "Launcher.h"
+#include "TimelineDelegate.h"
 #include "TimelineListView.h"
 #include "NotebookCardDelegate.h"
 
 #include <QAbstractItemView>
 #include <QDebug>
 #include <QDir>
+#include <QFont>
 #include <QListView>
 #include <QSettings>
+#include <QStyleOptionViewItem>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QWidget>
@@ -63,6 +66,44 @@ inline QListView* findTimelineList(Launcher& launcher)
     return launcher.findChild<QListView*>(QStringLiteral("TimelineList"));
 }
 
+inline NotebookCardDelegate* findCardDelegate(Launcher& launcher)
+{
+    return launcher.findChild<NotebookCardDelegate*>();
+}
+
+inline bool testHeaderClickTargetsMatchPaintedButtons()
+{
+    const QRect itemRect(0, 0, 600, 44);
+    const QFont font;
+    const auto buttons = TimelineDelegate::headerButtons(itemRect, true, font);
+
+    bool ok = true;
+    ok &= check(buttons.chevron.right() < buttons.options.left(),
+                QStringLiteral("chevron and 3-dot button must not overlap"));
+    ok &= check(buttons.options.right() < itemRect.right(),
+                QStringLiteral("folder menu button must stay inside the row"));
+
+    const QPoint chevronPos = buttons.chevron.center();
+    ok &= check(TimelineDelegate::headerActionAt(itemRect, chevronPos, true, true, font)
+                    == TimelineDelegate::HeaderAction::ToggleCollapse,
+                QStringLiteral("clicking the painted chevron must collapse/expand"));
+    ok &= check(TimelineDelegate::headerActionAt(itemRect, chevronPos, false, false, font)
+                    == TimelineDelegate::HeaderAction::ToggleCollapse,
+                QStringLiteral("date sections must still collapse from the chevron"));
+
+    const QPoint menuPos = buttons.options.center();
+    ok &= check(TimelineDelegate::headerActionAt(itemRect, menuPos, true, true, font)
+                    == TimelineDelegate::HeaderAction::ShowMenu,
+                QStringLiteral("clicking the painted 3-dot button must open the folder menu"));
+    ok &= check(TimelineDelegate::headerActionAt(itemRect, menuPos, true, false, font)
+                    == TimelineDelegate::HeaderAction::ToggleCollapse,
+                QStringLiteral("Unfiled has no folder menu, even when the row is wide"));
+    ok &= check(TimelineDelegate::headerActionAt(itemRect, QPoint(120, 22), true, true, font)
+                    == TimelineDelegate::HeaderAction::EnterFolder,
+                QStringLiteral("clicking a folder title still enters that folder"));
+    return ok;
+}
+
 inline bool testPersistedListModeShowsImmediately()
 {
     QTemporaryDir dir;
@@ -86,6 +127,7 @@ inline bool testPersistedListModeShowsImmediately()
         return false;
     }
 
+    NotebookCardDelegate* delegate = findCardDelegate(launcher);
     bool ok = true;
     ok &= check(button->isChecked(),
                 QStringLiteral("persisted list_mode=true should check the List button"));
@@ -96,6 +138,13 @@ inline bool testPersistedListModeShowsImmediately()
                 QStringLiteral("list mode must not wrap"));
     ok &= check(view->flow() == QListView::TopToBottom,
                 QStringLiteral("list mode flow must be TopToBottom"));
+    ok &= check(delegate != nullptr && delegate->isRowMode(),
+                QStringLiteral("List mode must use compact rows, never thumbnail cards"));
+    if (delegate) {
+        ok &= check(delegate->sizeHint(QStyleOptionViewItem(), QModelIndex()).height()
+                        == NotebookCardDelegate::ROW_HEIGHT,
+                    QStringLiteral("List rows must stay one compact row high (no preview)"));
+    }
     return ok;
 }
 
@@ -131,11 +180,24 @@ inline bool testSingleToggleSwitchesBothWays()
     ok &= check(view->viewMode() == QListView::ListMode,
                 QStringLiteral("one click must enter ListMode (not require a second)"));
 
+    NotebookCardDelegate* delegate = findCardDelegate(launcher);
+    auto* timeline = qobject_cast<TimelineListView*>(view);
+    ok &= check(delegate != nullptr && delegate->isRowMode(),
+                QStringLiteral("one click must switch the delegate to compact rows"));
+    ok &= check(timeline != nullptr && timeline->isRowMode(),
+                QStringLiteral("list mode must disable the card-only 3-dot hit zone"));
+    ok &= check(delegate != nullptr && !delegate->isTextOnly(),
+                QStringLiteral("rows omit thumbnails via row mode; textOnly stays a grid option"));
+
     // And one click is enough to leave it again.
     button->click();
     ok &= check(!button->isChecked(), QStringLiteral("second click unchecks List"));
     ok &= check(view->viewMode() == QListView::IconMode,
                 QStringLiteral("unchecking List must return to the icon grid"));
+    ok &= check(delegate != nullptr && !delegate->isRowMode(),
+                QStringLiteral("unchecking List must restore thumbnail cards"));
+    ok &= check(timeline != nullptr && !timeline->isRowMode(),
+                QStringLiteral("grid mode must restore the card 3-dot hit zone"));
     return ok;
 }
 
@@ -154,6 +216,7 @@ inline bool runAllTests()
         qDebug() << "";
     };
 
+    run(testHeaderClickTargetsMatchPaintedButtons());
     run(testPersistedListModeShowsImmediately());
     run(testSingleToggleSwitchesBothWays());
 

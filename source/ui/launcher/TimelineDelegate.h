@@ -3,6 +3,11 @@
 
 #include <QStyledItemDelegate>
 
+#include <QFont>
+#include <QFontMetrics>
+#include <QPoint>
+#include <QRect>
+
 /**
  * @brief Custom delegate for rendering Timeline section headers.
  * 
@@ -21,14 +26,38 @@ class TimelineDelegate : public QStyledItemDelegate {
     Q_OBJECT
 
 public:
+    enum class HeaderAction {
+        None,
+        ToggleCollapse,
+        EnterFolder,
+        ShowMenu,
+    };
+
+    /// Shared geometry for a section header's affordances. The delegate paints
+    /// from this and the view hit-tests from the same function, so a visible
+    /// chevron can never be wired to a different action (the old bug: painted
+    /// on the right, hit-tested as x <= 30).
+    struct HeaderButtons {
+        QRect chevron;
+        QRect options;
+    };
+
     explicit TimelineDelegate(QObject* parent = nullptr);
-    
+
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
                const QModelIndex& index) const override;
-               
+
     QSize sizeHint(const QStyleOptionViewItem& option,
                    const QModelIndex& index) const override;
-    
+
+    static QFont headerFont(const QFont& base);
+    static QRect headerRowRect(const QRect& itemRect);
+    static HeaderButtons headerButtons(const QRect& itemRect, bool showOptions,
+                                       const QFont& font);
+    static HeaderAction headerActionAt(const QRect& itemRect, const QPoint& pos,
+                                       bool folderMode, bool realFolder,
+                                       const QFont& font);
+
     /**
      * @brief Set dark mode for theming.
      * @param dark True for dark theme colors.
@@ -48,7 +77,7 @@ private:
      */
     void paintSectionHeader(QPainter* painter, const QRect& rect,
                             const QString& title, bool collapsed, bool hovered,
-                            int itemCount) const;
+                            int itemCount, bool folderMode, bool realFolder) const;
     
     bool m_darkMode = false;
     bool m_folderMode = false;

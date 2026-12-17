@@ -848,25 +848,29 @@ void Launcher::setupTimeline()
         if (section.isEmpty()) {
             return;
         }
-        const bool folderModeNow = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
-        if (folderModeNow && section != tr("Unfiled")
-            && pos.x() >= m_timelineList->viewport()->width() - 60) {
+        const bool folderMode = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
+        const bool realFolder = folderMode && section != tr("Unfiled");
+        // Use the same geometry the delegate painted. The old hardcoded
+        // x <= 30 / x >= width - 60 checks did not match the visible chevron
+        // or 3-dot button, so list-mode clicks often hit the wrong action.
+        const TimelineDelegate::HeaderAction action =
+            TimelineDelegate::headerActionAt(
+                m_timelineList->visualRect(index), pos, folderMode, realFolder,
+                m_timelineList->font());
+        switch (action) {
+        case TimelineDelegate::HeaderAction::ShowMenu:
             showFolderContextMenu(section,
                                   m_timelineList->viewport()->mapToGlobal(pos));
-            return;
-        }
-        if (pos.x() <= 30) {
-            // Chevron area: collapse or expand.
+            break;
+        case TimelineDelegate::HeaderAction::ToggleCollapse:
             m_timelineModel->setSectionCollapsed(
                 section, !m_timelineModel->isSectionCollapsed(section));
-            return;
-        }
-        const bool folderMode = m_groupByFolderBtn && m_groupByFolderBtn->isChecked();
-        if (folderMode && section != tr("Unfiled")) {
+            break;
+        case TimelineDelegate::HeaderAction::EnterFolder:
             setFolderFilter(section);
-        } else {
-            m_timelineModel->setSectionCollapsed(
-                section, !m_timelineModel->isSectionCollapsed(section));
+            break;
+        case TimelineDelegate::HeaderAction::None:
+            break;
         }
     });
 
@@ -1007,6 +1011,7 @@ void Launcher::applyListMode(bool listMode)
         m_listSortHeader->setVisible(listMode);
     }
     if (m_timelineList) {
+        m_timelineList->setRowMode(listMode);
         m_timelineList->setViewMode(listMode ? QListView::ListMode
                                              : QListView::IconMode);
         m_timelineList->setFlow(listMode ? QListView::TopToBottom

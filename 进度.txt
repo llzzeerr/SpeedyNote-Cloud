@@ -1,9 +1,9 @@
 SpeedyNote WebDAV 同步 —— 进度记录
 =====================================
-最近更新：2026-12-17 夜（字体机制实测+统一、PDF 页面留白功能，详见文末）
+最近更新：2026-12-17 夜（列表模式折叠命中区 + 无预览行测试；详见文末）
 分支：feat/pdf-canvas-margins（从 fix/text-font-paste-assets 切出；主干未动）
 上游：alpha-liu-01/SpeedyNote（origin，只读）；Android/CI 构建与发版仓库：llzzeerr/SpeedyNote-Cloud（public）
-最新提交：（本会话字体提交在 fix/text-font-paste-assets：4360990；留白提交见文末）
+最新提交：（本会话列表折叠命中区修复在本分支最新提交；字体 4360990；留白见文末）
         更早：8564b15 fix（稳定默认字体 + Excel 文本优先粘贴 + MIME 测试）
         v31 发布线在 fix/rightmost-file-manager-list 分支（tag v1.6.3-v31，11 资产齐全）
         当前分支相对 public/main 累积提交见 git log；主干 main / public/main 未改动
@@ -1090,4 +1090,39 @@ UI：
   --test-textboxobject / --test-linkobject / --test-launcher-list-mode
   --test-viewport-unit 53 passed / --test-page ALL TESTS PASSED
 未发版：本轮含新功能与渲染路径改动，先请用户实测再决定是否打 tag。
+```
+
+### 2026-12-17 夜：列表模式交互收尾（准备发 v32）
+```
+用户确认发版节奏：每轮跑完无问题就发 release，tag 沿用 v1.6.3-vN 递增格式。
+发版前先处理用户举的两个例子：
+
+1. 用户要的“List 按下是简洁行、不是带预览的卡片”：
+   实现本来就是 NotebookCardDelegate::setRowMode(true) → paintNotebookRow()
+   不调用 drawThumbnail，sizeHint 固定 ROW_HEIGHT=56。补两条回归：
+   - 持久化 list_mode=true 首屏 delegate->isRowMode() 且行高 56（不带缩略图高度）。
+   - 单次 toggle 进出列表时 delegate/view 的 row mode 同步，关掉列表恢复卡片。
+2. 列表下折叠/菜单按钮“点了没反应”的根因：
+   TimelineDelegate::paintSectionHeader() 把 chevron 画在行右侧，folder mode 还画
+   右侧 3-dot；但 Launcher::headerTapped() 仍用旧硬编码 pos.x() <= 30 判断折叠、
+   pos.x() >= viewport.width()-60 判断菜单。两者几何不一致：点可见 chevron 要么
+   进入文件夹、要么弹菜单，看起来像折叠按钮失效。
+   修复：
+   - TimelineDelegate 新增共享几何/动作 API：headerFont / headerRowRect /
+     headerButtons / headerActionAt。绘制与命中判定用同一个矩形，chevron 与
+     3-dot 严格不重叠；Unfiled 不画、也不响应 3-dot 菜单。
+   - Launcher::headerTapped() 改为按共享 API 分派 ShowMenu / ToggleCollapse /
+     EnterFolder；visualRect(index) 替代 viewport 宽度硬编码。
+   - 列表行不画卡片 3-dot，TimelineListView 新增 setRowMode/isRowMode，
+     applyListMode() 同步切换；列表行的日期列不再命中隐形菜单热区。
+   - LauncherListModeTests 新增 testHeaderClickTargetsMatchPaintedButtons：
+     校验 chevron 命中折叠、3-dot 命中菜单、Unfiled 无菜单、标题进入文件夹。
+验证：
+  编译成功（仅历史 QMouseEvent deprecated 警告）；
+  --test-launcher-list-mode 3 passed / 0 failed（原 2 项）；
+  全量回归 9 项 exit=0：sync / notebooklibrary / sync-integration / actionbars
+  / textboxobject / linkobject / launcher-list-mode / viewport-unit 53 passed / page。
+范围：本轮只改 Launcher/TimelineDelegate/TimelineListView 与测试，未触碰同步核心；
+      高风险专项（图片资源回收+WebDAV 复活、ETag 冲突、markdown 空格、
+      PDF 中间插带、Pan 预加载统一）仍未混入本轮。
 ```

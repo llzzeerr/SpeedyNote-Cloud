@@ -27,6 +27,11 @@ public:
      * Needed for select mode state synchronization.
      */
     void setTimelineModel(TimelineModel* model);
+
+    /// List mode paints compact rows without the card 3-dot button, so the
+    /// card-only hit zone must be disabled as well.
+    void setRowMode(bool rowMode) { m_rowMode = rowMode; }
+    bool isRowMode() const { return m_rowMode; }
     
     // -------------------------------------------------------------------------
     // Batch Select Mode (L-007)
@@ -137,7 +142,8 @@ private:
     bool isOnMenuButton(const QModelIndex& index, const QPoint& pos) const;
     
     TimelineModel* m_timelineModel = nullptr;
-    
+    bool m_rowMode = false;
+
     // Batch select mode state (L-007)
     bool m_selectMode = false;
     QSet<QString> m_selectedBundlePaths;
