@@ -1411,3 +1411,23 @@ manifest：publish-latest-json run 50468217048 success；GitHub API 实测
 - 启动验证通过：open -a 后进程 PID 62757（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
   进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
 - 本机现已回到 v35 的固定 300px 弹窗行为（字体名可完整显示，无拖动交互）。
+
+【完整 slider 支持 + 宽度可拖动 + 首次输入预热 —— 2026-12-19 17:17】
+用户要求：1) 做完整的 slider（滚动条）支持 + 宽度可拖动；2) 查明"首次输入文本
+时格式栏出现慢、第 2/3 次快"的原因再改；3) GitHub Actions → release → 更新本机。
+- 根因 1（拖动无效）：v36 把 grip 判在 viewport 最右 14px，但字体列表长时右侧
+  垂直滚动条正好占据最右边缘，鼠标事件被滚动条吃掉；且拖动中 popup 尺寸变化会
+  让基于局部坐标的 delta 错乱。
+- 根因 2（首次输入慢）：TextBoxFormatBar 与 InlineTextBoxEditor 都是懒创建，
+  第一次输入文本时同步 new。其中 TextBoxFormatBar 构造里的 QFontComboBox 要枚举
+  整个平台字体库，是主要耗时；后续复用已创建对象所以快。
+- 修复 1（TextBoxFormatBar.h/.cpp）：字体弹窗 Show 时按"保存值 or auto-fit 最长
+  字体名"应用宽度（220~1400px）；拖动 grip 移到滚动条左侧 14px，改用全局坐标
+  计算 delta（resize 中坐标稳定）；松手保存宽度，0=auto。clamp/drag/持久化抽成
+  静态纯函数便于单测。view 与 viewport 都装事件过滤器。
+- 修复 2（DocumentViewport.h/.cpp）：构造末尾用 QTimer::singleShot(0) 在首个空闲
+  事件轮回调用 prewarmTextBoxControls()，提前创建（隐藏的）格式栏与内联编辑器；
+  抽出 ensureInlineTextBoxEditor() 供预热与 startInlineTextEdit 复用。首次输入不再
+  承担字体枚举开销，但不延迟构造函数本身。
+- 测试：testTextBoxFormattingBar 加 clamp/drag/持久化往返断言；ScopedClean 隔离
+  text/fontPopupWidth。待 GitHub Actions 验证后发 v1.6.3-v38 并更新本机。

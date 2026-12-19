@@ -1322,7 +1322,9 @@ public:
             "text/styleMode", "text/activeStylePreset",
             "text/stylePreset0/fontSize", "text/stylePreset0/fontFamily",
             "text/stylePreset0/fontColor", "text/stylePreset0/backgroundColor",
-            "text/stylePreset0/backgroundOpacity", "text/stylePreset0/showBorder" };
+            "text/stylePreset0/backgroundOpacity", "text/stylePreset0/showBorder",
+            // Font dropdown popup width override must not leak between tests.
+            "text/fontPopupWidth" };
         QList<bool> m_had;
         QList<QVariant> m_values;
     };
@@ -1973,6 +1975,7 @@ public:
             printf("FAILED: %s\n", message);
             return false;
         };
+        ScopedCleanDefaultTextStyle cleanDefaults;
         auto doc = Document::createNew("Text formatting");
         DocumentViewport viewport;
         viewport.resize(1100, 820);
@@ -2016,6 +2019,25 @@ public:
             return fail("compact reflow reset font dropdown popup width");
         viewport.resize(1100, 820);
         viewport.m_textBoxFormatBar->reflowControls();
+
+        // Popup width drag logic: clamp bounds, drag delta, and the saved
+        // override round-trip. 0 means "auto" and must survive untouched.
+        using FTB = TextBoxFormatBar;
+        if (FTB::clampFontPopupWidth(-100) != 220
+            || FTB::clampFontPopupWidth(99999) != 1400
+            || FTB::clampFontPopupWidth(640) != 640)
+            return fail("font popup width clamp bounds invalid");
+        if (FTB::fontPopupWidthFromDrag(400, 120) != 520
+            || FTB::fontPopupWidthFromDrag(400, -1200) != 220
+            || FTB::fontPopupWidthFromDrag(1390, 100) != 1400)
+            return fail("font popup width drag delta invalid");
+        FTB::saveFontPopupWidth(0);
+        if (FTB::loadFontPopupWidth() != 0)
+            return fail("font popup auto width (0) did not persist");
+        FTB::saveFontPopupWidth(560);
+        if (FTB::loadFontPopupWidth() != 560)
+            return fail("font popup width override did not persist");
+        FTB::saveFontPopupWidth(0);
         int alternateFontIndex = -1;
         for (int i = 0; i < fontControl->count(); ++i) {
             if (fontControl->itemText(i).compare(

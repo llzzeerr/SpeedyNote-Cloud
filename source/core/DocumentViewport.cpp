@@ -374,6 +374,14 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     
     // Initialize PDF cache capacity based on default layout mode
     updatePdfCacheCapacity();
+
+    // Build the text-format bar and inline editor on the first idle event-loop
+    // turn. Both are otherwise created lazily on the very first text input,
+    // and TextBoxFormatBar's QFontComboBox enumerates the whole platform font
+    // database on construction — that one-off cost made the first text box
+    // noticeably slower than later ones. Prebuilding off the input path keeps
+    // first input as fast as subsequent ones without delaying this constructor.
+    QTimer::singleShot(0, this, &DocumentViewport::prewarmTextBoxControls);
 }
 
 DocumentViewport::~DocumentViewport()
@@ -10349,6 +10357,28 @@ void DocumentViewport::ensureTextBoxFormatBar()
             this, &DocumentViewport::commitInlineTextEdit);
 }
 
+void DocumentViewport::ensureInlineTextBoxEditor()
+{
+    if (m_inlineTextBoxEditor)
+        return;
+    m_inlineTextBoxEditor = new InlineTextBoxEditor(this);
+    connect(m_inlineTextBoxEditor,
+            &InlineTextBoxEditor::sourceChanged,
+            this, &DocumentViewport::handleInlineTextSourceChanged);
+    connect(m_inlineTextBoxEditor,
+            &InlineTextBoxEditor::commitRequested,
+            this, &DocumentViewport::commitInlineTextEdit);
+    connect(m_inlineTextBoxEditor,
+            &InlineTextBoxEditor::cancelRequested,
+            this, &DocumentViewport::cancelInlineTextEdit);
+}
+
+void DocumentViewport::prewarmTextBoxControls()
+{
+    ensureTextBoxFormatBar();
+    ensureInlineTextBoxEditor();
+}
+
 void DocumentViewport::syncTextBoxFormatBar()
 {
     TextBoxObject* textBox = selectedTextBoxForFormatting();
@@ -11107,18 +11137,7 @@ void DocumentViewport::startInlineTextEdit(TextBoxObject* textBox,
     m_inlineEditSession = session;
     syncTextBoxFormatBar();
 
-    if (!m_inlineTextBoxEditor) {
-        m_inlineTextBoxEditor = new InlineTextBoxEditor(this);
-        connect(m_inlineTextBoxEditor,
-                &InlineTextBoxEditor::sourceChanged,
-                this, &DocumentViewport::handleInlineTextSourceChanged);
-        connect(m_inlineTextBoxEditor,
-                &InlineTextBoxEditor::commitRequested,
-                this, &DocumentViewport::commitInlineTextEdit);
-        connect(m_inlineTextBoxEditor,
-                &InlineTextBoxEditor::cancelRequested,
-                this, &DocumentViewport::cancelInlineTextEdit);
-    }
+    ensureInlineTextBoxEditor();
 
     m_inlineTextBoxEditor->configure(
         session.lastAcceptedState, m_zoomLevel, m_isDarkMode);

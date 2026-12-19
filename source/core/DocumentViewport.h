@@ -2291,6 +2291,11 @@ public:
     bool locateTextBoxObject(TextBoxObject* textBox, int& pageIndex,
                              Document::TileCoord& tileCoord) const;
     void ensureTextBoxFormatBar();
+    void ensureInlineTextBoxEditor();
+    /// Create the text-format bar and inline editor on the first idle event-loop
+    /// turn so the first text input does not pay the one-off QFontComboBox
+    /// platform-font enumeration cost.
+    void prewarmTextBoxControls();
     void syncTextBoxFormatBar();
     /**
      * @brief Whether a viewport point belongs to one of the child widgets the
