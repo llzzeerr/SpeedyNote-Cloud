@@ -1561,3 +1561,13 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   在 DocumentViewport.cpp 顶部类外定义。未在本地跑测试，重新推送让 CI 重建。
 - CI run 50508129359（5d4f538）Build 失败：Qt 6.9 的 QElapsedTimer::msecsSinceReference()
   不是静态函数，不能这样调用。改用 QDateTime::currentMSecsSinceEpoch()（3 处）。
+
+【发布与本机更新 v1.6.3-v41 —— 2026-12-20 00:24】
+- CI run 50508563928 success（10 套 suite 全过，viewport-unit 57/0，含新增 testLaserPointerLogic）。
+- 五平台构建全部 success，11 资产齐全；tag v1.6.3-v41 已推送 fork public。
+- release body 已补写（功能/可选项/实现要点/验证 + 11 资产 SHA-256，用 GitHub API assets[].digest）。
+- publish-latest-json.yml run 50510333235 success，public/main 的 docs/latest.json 指向 v41。
+- 本机 Intel x86_64 更新：代理恢复且变快（~680KB/s），DMG 16 秒下完 58,178,502 字节，
+  SHA-256 f43ecff0c72b503f203663d62ebb996f9e509ffd193712fd6bc99650f53e06d5 与 API digest 一致。
+  关闭旧进程 → 备份 v40 到 /Applications/SpeedyNote-v40-backup.app → 覆盖安装 → 去 quarantine，
+  架构 x86_64 正确；open -a 启动验证成功（PID 35636 运行中）。本机现为 v41。
