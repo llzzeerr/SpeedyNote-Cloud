@@ -1385,4 +1385,17 @@ manifest：publish-latest-json run 50461501091 success；GitHub API 实测
 - 处理：将 TextBoxFormatBar.h/.cpp 与 DocumentViewportTests.h 回退到 v1.6.3-v35 状态，
   恢复固定 300px 弹窗宽度（setMinimumWidth(300)），移除全部拖动/持久化逻辑。
   进度.txt 保留历史，仅追加本条回退记录。
-- 待 CI 验证后发 v1.6.3-v37 并更新本机。严格只用 GitHub Actions 跑测试。
+- CI run 50466729094（35c5712）：success；10 套 suite 全过，viewport-unit 55/0，
+  testTextBoxFormattingBar PASSED。严格只用 GitHub Actions，未在用户本地跑测试。
+- 按用户约定发版 v1.6.3-v37（tag 打在 35c5712）。
+
+【发布：v1.6.3-v37 已完成】
+Tag：v1.6.3-v37（35c5712）。Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v37
+标题：v1.6.3-v37 — 回退字体弹窗拖动宽度
+CI：单测 run 50466729094 success（10 套 suite 全过，viewport-unit 55/0）；
+  五平台构建全部 success：iPadOS 50467080866 / Android 50467080800 /
+  Linux 50467080776 / Windows 50467080769 / macOS 50467080762。
+资产：11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
+manifest：publish-latest-json run 50468217048 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v37、assets=11；docs/latest.json 指向 v37。
+待更新本机。
