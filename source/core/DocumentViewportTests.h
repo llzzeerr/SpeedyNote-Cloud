@@ -1892,6 +1892,11 @@ public:
         box = dynamic_cast<TextBoxObject*>(page->objectById(boxId));
         if (!box || !box->text.endsWith(QStringLiteral(" draft")))
             return fail("delete undo lost accepted draft state");
+        // The overflow-rejection subtest above deliberately parked this box at
+        // the page bottom. Move it back into safe space before testing tool
+        // changes; otherwise a reflow that grows the box is rejected by the
+        // page-overflow guard and this test stops measuring tool switching.
+        box->position = QPointF(40.0, 40.0);
 
         viewport.setCurrentTool(ToolType::ObjectSelect);
         viewport.startInlineTextEdit(box, false);

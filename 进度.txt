@@ -1253,4 +1253,12 @@ CI 状态：
 - run 50445107484（877f3d1）：textboxobject 已修好；viewport-unit 54 passed / 1 failed：
   testInlineTextBoxEditing — "tool change did not commit active edit"。
 - 目前尚未发版；继续排查中，修复后只通过 GitHub Actions 验证。
+- 诊断 runs：50446074669 / 50446652876（仅加测试输出，不改产品逻辑）：
+  - 第一次：stillEditing=0 textCommitted=0 undoTopType=11，文本里没有 " tool"。
+  - 第二次：editStarted=1 stillEditing=0 editorBefore/editorAfter 完全相同，
+    editorKeptTool=0 —— inline editor 的插入被同步回滚，不是 setCurrentTool 没提交。
+  - 根因：同一测试前面为了验证“页面溢出拒绝”把文本框放到页底；后面的“工具切换提交”
+    子用例继续用这个位置，新增文字触发 reflow 时被溢出保护回滚，才误报提交失败。
+  - 修复：工具切换子用例开始前把文本框移回安全位置 (40,40)；保留详细失败输出便于
+    以后定位。此修复只改测试，不改产品代码。
 ```
