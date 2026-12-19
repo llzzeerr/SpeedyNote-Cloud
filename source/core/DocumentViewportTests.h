@@ -1308,10 +1308,21 @@ public:
     private:
         QSettings m_settings;
         QList<QByteArray> m_keys {
+            // Legacy flat keys (pre-presets) still need clearing for users
+            // upgrading from an older build.
             "text/defaultFontSize", "text/defaultFontFamily",
             "text/defaultFontColor", "text/defaultBackgroundColor",
             "text/defaultBackgroundOpacity", "text/defaultShowBorder",
-            "text/preferredFontFamily", "text/preferredFontSize" };
+            // Grouped keys used by the current Auto style.
+            "text/default/fontSize", "text/default/fontFamily",
+            "text/default/fontColor", "text/default/backgroundColor",
+            "text/default/backgroundOpacity", "text/default/showBorder",
+            "text/preferredFontFamily", "text/preferredFontSize",
+            // Fixed-mode preset state must not leak into style tests either.
+            "text/styleMode", "text/activeStylePreset",
+            "text/stylePreset0/fontSize", "text/stylePreset0/fontFamily",
+            "text/stylePreset0/fontColor", "text/stylePreset0/backgroundColor",
+            "text/stylePreset0/backgroundOpacity", "text/stylePreset0/showBorder" };
         QList<bool> m_had;
         QList<QVariant> m_values;
     };

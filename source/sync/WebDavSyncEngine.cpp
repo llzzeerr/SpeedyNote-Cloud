@@ -607,7 +607,9 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         return qMakePair(folders, assignments);
     };
 
-    m_client->downloadFile(QStringLiteral("folders.json"), tempPath, nullptr,
+    m_client->downloadFile(QStringLiteral("folders.json"), tempPath,
+                           byteProgress(QStringLiteral("list"),
+                                        tr("Reading folder layout...")),
                            [this, tempDir, tempPath, done, localAndLocalAssignments](
                                bool ok, const QString&, int status) {
         QJsonArray folders;
@@ -828,7 +830,9 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         }
         out.write(QJsonDocument(merged).toJson(QJsonDocument::Indented));
         out.close();
-        m_client->uploadFile(QStringLiteral("folders.json"), tempPath, nullptr,
+        m_client->uploadFile(QStringLiteral("folders.json"), tempPath,
+                             byteProgress(QStringLiteral("upload"),
+                                          tr("Saving folder layout...")),
                              [this, done, handledDeletions, handledRevivals](
                                  bool ok, const QString& error, int) {
             if (ok) {
@@ -2719,7 +2723,15 @@ WebDavClient::ProgressFn WebDavSyncEngine::byteProgress(const QString& stage,
     return [this, stage, label, lastPercent, lastEmit](qint64 received, qint64 total) {
         touchActivity();
         if (total <= 0) {
-            emitProgress(stage, label);
+            // Unknown length: still report the bytes received so a small JSON
+            // file that is slow to answer does not look like a frozen sync.
+            if (received > 0 && lastEmit->elapsed() >= 1000) {
+                lastEmit->restart();
+                emitProgress(stage, tr("%1 (%2 KB)").arg(label)
+                                        .arg(received / 1024));
+            } else if (received <= 0) {
+                emitProgress(stage, label);
+            }
             return;
         }
         const int percent = static_cast<int>((received * 100) / total);
@@ -2728,7 +2740,11 @@ WebDavClient::ProgressFn WebDavSyncEngine::byteProgress(const QString& stage,
         }
         *lastPercent = percent;
         lastEmit->restart();
-        emitProgress(stage, tr("%1 (%2%)").arg(label).arg(percent));
+        // Percent plus byte count: makes progress visible on both tiny JSON
+        // files and large PDFs without adding a per-packet rate calculation.
+        emitProgress(stage, tr("%1 (%2%, %3/%4 KB)")
+                                .arg(label).arg(percent)
+                                .arg(received / 1024).arg(total / 1024));
     };
 }
 
