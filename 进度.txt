@@ -1362,3 +1362,16 @@ CI：单测 run 50459854891 success（10 套 suite 全过，viewport-unit 55/0�
 资产：11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
 manifest：publish-latest-json run 50461501091 success；GitHub API 实测
   releases/latest tag=v1.6.3-v36、assets=11；docs/latest.json 指向 v36。
+
+【本机下载安装 v36 —— 2026-12-19 16:40】
+用户要求"github action 再更新我的电脑的"。本机 Intel Mac（x86_64）。
+- 更新前检测到 SpeedyNote 正在运行（PID 42578），经用户确认无未保存内容后结束进程。
+- 从 v1.6.3-v36 release 下载 SpeedyNote_v1.6.3-v36_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 本地计算与 release 记录完全一致：
+  401ddef40d1bdf88023794ea39fa9df902ee8d67a22fa474a68e083c69ea2139。
+- 下载包无 quarantine 属性（gh 命令行下载），安装后无需去系统设置放行。
+- 旧版 v35 备份到 ~/Downloads/SpeedyNote-old-backup-v35.app（98M，未删除）。
+- 用 /usr/bin/trash 将 /Applications/SpeedyNote.app 旧版移入废纸篓（可恢复），
+  再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过：open -a 后进程 PID 58361（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
+  进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
