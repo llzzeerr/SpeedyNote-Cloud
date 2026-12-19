@@ -5,7 +5,7 @@
 #include <QPen>
 #include <QBrush>
 #include <QRadialGradient>
-#include <QElapsedTimer>
+#include <QDateTime>
 #include <QtMath>
 
 LaserOverlay::Config LaserOverlay::s_appConfig = LaserOverlay::Config();
@@ -169,7 +169,7 @@ void LaserOverlay::endStroke()
         m_beams.remove(m_activeIndex);
     } else {
         // Trail mode starts its fade countdown from now.
-        beam.bornMs = QElapsedTimer::msecsSinceReference();
+        beam.bornMs = QDateTime::currentMSecsSinceEpoch();
         beam.fading = true;
     }
     m_drawing = false;
@@ -190,7 +190,7 @@ void LaserOverlay::clearAll()
 
 void LaserOverlay::onFadeTick()
 {
-    const qint64 now = QElapsedTimer::msecsSinceReference();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     bool changed = false;
     for (int i = m_beams.size() - 1; i >= 0; --i) {
         Beam& beam = m_beams[i];
@@ -237,7 +237,7 @@ void LaserOverlay::paintEvent(QPaintEvent* event)
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const qint64 now = QElapsedTimer::msecsSinceReference();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
 
     for (const Beam& beam : m_beams) {
         const qreal a = beamAlpha(beam.bornMs, now, beam.fadeMs, beam.fading);

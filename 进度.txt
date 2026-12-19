@@ -1559,3 +1559,5 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   不能在宿主类 DocumentViewport 定义体内用 `static inline LaserConfig s_laserConfig = LaserConfig()`
   实例化（宿主类不完整）。改为类内只声明 `static LaserConfig s_laserConfig;`，
   在 DocumentViewport.cpp 顶部类外定义。未在本地跑测试，重新推送让 CI 重建。
+- CI run 50508129359（5d4f538）Build 失败：Qt 6.9 的 QElapsedTimer::msecsSinceReference()
+  不是静态函数，不能这样调用。改用 QDateTime::currentMSecsSinceEpoch()（3 处）。
