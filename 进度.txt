@@ -1345,3 +1345,6 @@ manifest：publish-latest-json run 50448961550 success；GitHub API 实测
   - 测试隔离列表加入 text/fontPopupWidth；testTextBoxFormattingBar 断言 clamp、drag、
     持久化往返，并加 ScopedCleanDefaultTextStyle 隔离。
 - 用户要求：GitHub Actions 跑测试 → 发版 → 再更新本机。未在用户本地跑测试。
+- CI run 50459418886（20b8c56）：viewport-unit 54/1，失败
+  "font popup auto width did not persist"。原因：saveFontPopupWidth(0) 被 clamp 成 220，
+  读回不是 0。修复：save 时 0 保持为 0（表示 auto），只有正覆盖值才 clamp。

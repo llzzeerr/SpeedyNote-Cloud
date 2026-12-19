@@ -829,8 +829,10 @@ int TextBoxFormatBar::loadFontPopupWidth()
 void TextBoxFormatBar::saveFontPopupWidth(int width)
 {
     QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    // 0 means "auto"; only clamp a real override so it cannot collapse or
+    // span the screen.
     settings.setValue(QLatin1String(kFontPopupWidthKey),
-                      clampFontPopupWidth(width));
+                      width > 0 ? clampFontPopupWidth(width) : 0);
     settings.sync();
 }
 
