@@ -1348,3 +1348,17 @@ manifest：publish-latest-json run 50448961550 success；GitHub API 实测
 - CI run 50459418886（20b8c56）：viewport-unit 54/1，失败
   "font popup auto width did not persist"。原因：saveFontPopupWidth(0) 被 clamp 成 220，
   读回不是 0。修复：save 时 0 保持为 0（表示 auto），只有正覆盖值才 clamp。
+- CI run 50459854891（63bdc06）：success；10 套 suite 全过，viewport-unit 55/0，
+  testTextBoxFormattingBar PASSED。严格只用 GitHub Actions，未在用户本地跑测试。
+- 按用户要求发版 v1.6.3-v36（tag 打在 63bdc06）。
+
+【发布：v1.6.3-v36 已完成】
+Tag：v1.6.3-v36（打在 63bdc06，分支 feat/ui-font-and-text-modes）。
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v36
+标题：v1.6.3-v36 — 字体下拉弹窗宽度可拖动调整
+CI：单测 run 50459854891 success（10 套 suite 全过，viewport-unit 55/0）；
+  五平台构建全部 success：Windows 50460488576 / Android 50460488574 /
+  macOS 50460488597 / iPadOS 50460488570 / Linux 50460488532。
+资产：11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
+manifest：publish-latest-json run 50461501091 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v36、assets=11；docs/latest.json 指向 v36。
