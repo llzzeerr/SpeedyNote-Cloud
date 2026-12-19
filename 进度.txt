@@ -1263,5 +1263,18 @@ CI 状态：
     以后定位。此修复只改测试，不改产品代码。
 - CI run 50447276500（2dc474c）：success；10 套 suite 全过，viewport-unit
   55 passed / 0 failed，testInlineTextBoxEditing PASSED。
-- 按用户长期要求，准备发布 v1.6.3-v34（tag 沿用 v1.6.3-vN 递增格式）。
+- 按用户长期要求，发布 v1.6.3-v34（tag 沿用 v1.6.3-vN 递增格式）。
+
+【发布：v1.6.3-v34 已完成】
+Tag：v1.6.3-v34（打在 9d16c26，分支 feat/ui-font-and-text-modes）。
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v34
+标题：v1.6.3-v34 — 固定行视图 + 字体三预设 + 文字智能切换 + WebDAV 进度
+CI：
+- 单测 run 50447276500 success（macOS offscreen，10 套 suite 全过；viewport-unit 55/0）。
+- 五平台构建全部 conclusion=success：Windows 50447944478 / Android 50447944491 /
+  macOS 50447944501 / iPadOS 50447944521 / Linux 50447944528。
+资产：11 个齐全；release body 已写入全部 11 个 SHA-256。
+manifest：publish-latest-json run 50448961550 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v34、assets=11；docs/latest.json 已指向 v34。
+注意：本次未合并到 public/main（用户本轮未要求）；feature 分支与 tag 均已推送。
 ```
