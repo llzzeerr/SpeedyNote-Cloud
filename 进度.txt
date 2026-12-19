@@ -1509,3 +1509,12 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   快路径帧归入 PanZoom bucket。用户可在同一文档上按 Ctrl+Alt+P 对比两种模式的 fps/耗时。
 - 测试：新增 testPanRenderPath()（full-render 立即改真实 offset 且不进手势态；legacy 中途不改
   offset、松开才应用），注册进 runUnitTests()。严格只用 GitHub Actions 跑测试。
+
+【发布 v1.6.3-v40 —— 2026-12-19 22:45】
+- CI run 50498438225 success（10 套 suite 全过，viewport-unit 56/0，含新增 testPanRenderPath）。
+- 五平台构建全部 success，11 资产齐全；tag v1.6.3-v40 已推送 fork public。
+- release body 已补写（背景/改动/A-B 用法/验证 + 11 资产 SHA-256，用 GitHub API assets[].digest）。
+- publish-latest-json.yml run 50500164040 success，public/main 的 docs/latest.json 已指向 v40。
+- 本机更新待办：代理 127.0.0.1:55312 此刻不稳定（CONNECT 502 / 直连超时），v40 x86_64 DMG
+  下载停在 233KB（预期 58,168,739 字节）。等代理恢复后继续：下载→校验 SHA-256
+  37a1f3838322e88dc7dde9eee166637795848f4dfcdca9e9959ee10c224aaab4→备份 v39→安装→启动验证。
