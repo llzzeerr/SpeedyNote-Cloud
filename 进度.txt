@@ -1290,3 +1290,14 @@ manifest：publish-latest-json run 50448961550 success；GitHub API 实测
   再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
 - 启动验证通过：open -a 后进程 PID 25830（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
   注意进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+
+### 字体下拉弹窗宽度修复（2026-12-19 下午，进行中）
+用户反馈：在字体选择控件里切换字体时，字体名称显示不全、宽度不足。
+- 定位：TextBoxFormatBar 的字体下拉框控件被 setMinimumWidth/setMaximumWidth 限死
+  （普通 114~190px，紧凑 76~112px）；Qt 的 QComboBox 弹窗宽度跟随控件与 view 的
+  sizeHint，长字体名（如 PingFang SC / Helvetica Neue）被省略号截断。与文字渲染无关。
+- 修复：只把 m_fontFamily->view()->setMinimumWidth(300) 撑开弹窗视图，闭合控件仍保持
+  窄宽以维持浮动栏布局；reflowControls 不会重置该视图宽度。
+- 回归测试：testTextBoxFormattingBar 内断言弹窗 view minimumWidth >= 260，且 resize 到
+  紧凑布局再 reflow 后仍 >= 260。
+- 用户要求测试只走 GitHub Actions，不用本地电脑跑。改完推送后由 CI 验证。

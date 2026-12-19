@@ -69,6 +69,12 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_fontFamily->setToolTip(tr("Font family"));
     m_fontFamily->setAccessibleName(tr("Font family"));
     m_fontFamily->installEventFilter(this);
+    // The combo itself stays narrow to fit the floating bar (see
+    // reflowControls), but Qt sizes the drop-down popup from this view's
+    // sizeHint. Give the popup its own minimum width so long family names
+    // ("PingFang SC", "Helvetica Neue", ...) are not elided, without widening
+    // the closed control.
+    m_fontFamily->view()->setMinimumWidth(300);
     m_fontFamily->view()->installEventFilter(this);
     // QFontComboBox is editable, so keystrokes land on its internal line edit
     // rather than the combo. Without this the bar's Escape and Ctrl+Enter

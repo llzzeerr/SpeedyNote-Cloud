@@ -2005,6 +2005,17 @@ public:
             || fontControl->currentFont().family().isEmpty()
             || !box->fontFamily.isEmpty())
             return fail("platform font list/default fallback was invalid");
+        // Font dropdown popup must be wide enough to show full family names,
+        // independent of the closed combo's capped width in compact layout.
+        if (!fontControl->view()
+            || fontControl->view()->minimumWidth() < 260)
+            return fail("font dropdown popup too narrow for family names");
+        viewport.resize(600, 820);
+        viewport.m_textBoxFormatBar->reflowControls();
+        if (fontControl->view()->minimumWidth() < 260)
+            return fail("compact reflow reset font dropdown popup width");
+        viewport.resize(1100, 820);
+        viewport.m_textBoxFormatBar->reflowControls();
         int alternateFontIndex = -1;
         for (int i = 0; i < fontControl->count(); ++i) {
             if (fontControl->itemText(i).compare(
