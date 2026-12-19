@@ -1332,3 +1332,16 @@ manifest：publish-latest-json run 50448961550 success；GitHub API 实测
   再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
 - 启动验证通过：open -a 后进程 PID 39013（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
   进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+
+### 字体弹窗宽度改为可手动拖动（2026-12-19 下午，进行中）
+用户反馈 v35 固定 300px 仍显示不全，要求改成可手动调整宽度。
+- 新方案（TextBoxFormatBar）：
+  - 弹窗 Show 时 applyFontPopupWidth()：默认按 QFontMetrics 遍历所有字体名取最大宽度
+    + padding 自动撑开；若 QSettings 有保存值则用它。
+  - 弹窗 viewport 右边缘 14px 内左键拖动调整宽度，松手保存到 QSettings
+    key text/fontPopupWidth；下次打开沿用。clamp 220~1400。
+  - 新增可测试纯函数 clampFontPopupWidth / fontPopupWidthFromDrag /
+    loadFontPopupWidth / saveFontPopupWidth（static）。
+  - 测试隔离列表加入 text/fontPopupWidth；testTextBoxFormattingBar 断言 clamp、drag、
+    持久化往返，并加 ScopedCleanDefaultTextStyle 隔离。
+- 用户要求：GitHub Actions 跑测试 → 发版 → 再更新本机。未在用户本地跑测试。

@@ -40,6 +40,14 @@ public:
     /// Re-evaluate the one-row/two-row layout after the viewport was resized.
     void reflowControls();
 
+    // Font drop-down popup width. 0 means "auto" (fit the longest family name).
+    // Exposed as statics so the clamp / drag / persistence logic is unit-testable
+    // without synthesising a real popup on a headless runner.
+    static int clampFontPopupWidth(int width);
+    static int fontPopupWidthFromDrag(int startWidth, int deltaX);
+    static int loadFontPopupWidth();
+    static void saveFontPopupWidth(int width);
+
 signals:
     void interactionStarted();
     void fontSizePreviewRequested(qreal size);
@@ -75,6 +83,8 @@ private:
     void updatePresetControls();
     /// Build a DefaultTextStyle from the current control values.
     TextBoxObject::DefaultTextStyle currentStyleFromControls() const;
+    /// Size the font drop-down popup to the saved (or auto) width.
+    void applyFontPopupWidth();
 
     QVBoxLayout* m_rootLayout = nullptr;
     QHBoxLayout* m_primaryRow = nullptr;
@@ -113,6 +123,10 @@ private:
     /// Set only when the user activates an entry in the font list. Arrow-key
     /// browsing previews live, so a popup dismissed without this must revert.
     bool m_fontChoiceActivated = false;
+    /// Right-edge drag on the font popup to resize it interactively.
+    bool m_fontPopupResizing = false;
+    int m_fontPopupDragStartX = 0;
+    int m_fontPopupDragStartWidth = 0;
 };
 
 #endif // TEXTBOXFORMATBAR_H
