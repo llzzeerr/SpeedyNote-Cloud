@@ -1555,3 +1555,7 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
 - Main.cpp 启动从 QSettings 加载 laser 配置。
 - 测试：DocumentViewportTests.h 加 testLaserPointerLogic（clamp/映射/淡出/QSettings 往返），
   注册进 runUnitTests()。严格只用 GitHub Actions 跑测试。
+- CI run 50507932579（c50d32a）Build 失败：嵌套 struct LaserConfig 带默认成员初始化器，
+  不能在宿主类 DocumentViewport 定义体内用 `static inline LaserConfig s_laserConfig = LaserConfig()`
+  实例化（宿主类不完整）。改为类内只声明 `static LaserConfig s_laserConfig;`，
+  在 DocumentViewport.cpp 顶部类外定义。未在本地跑测试，重新推送让 CI 重建。

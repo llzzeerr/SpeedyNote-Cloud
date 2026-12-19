@@ -3316,7 +3316,9 @@ private:
     static inline bool s_panUsesFullRender = true;  ///< true: normal re-composite while dragging; false: legacy cached-frame fast path
 
     // ----- Laser Pointer -----
-    static inline LaserConfig s_laserConfig = LaserConfig();  ///< App-wide laser preference (from QSettings)
+    // Declared here, defined in the .cpp: a nested struct with default member
+    // initializers cannot be instantiated inside the enclosing class body.
+    static LaserConfig s_laserConfig;  ///< App-wide laser preference (from QSettings)
 
     // ----- Tool Defaults -----
     // These are initial values; MainWindow will set them from user preferences.

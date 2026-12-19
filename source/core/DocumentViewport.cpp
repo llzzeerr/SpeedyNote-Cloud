@@ -23,6 +23,10 @@
 #include "../ui/panels/TextBoxFormatBar.h"
 #include "../ui/panels/LaserOverlay.h"
 #include "../ui/widgets/ActionBarButton.h"
+
+// App-wide laser preference (defined out of line: nested struct with default
+// member initializers cannot be instantiated inside the enclosing class body).
+DocumentViewport::LaserConfig DocumentViewport::s_laserConfig;
 #include "../../markdown/qmarkdowntextedit.h"
 
 #include <QPainter>
