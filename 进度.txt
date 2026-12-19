@@ -1475,3 +1475,6 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   已有旧名笔记本，另一设备改名上传，本端同步后断言 document.json 与 library 显示名都
   更新为新名。注册进 runAllTests()。
 - 严格只用 GitHub Actions 跑测试，未在用户本地跑测试。
+- CI run 50488677282（b3b40e2）Build 失败：最外层 runSteps(collections, ...) 的 lambda
+  捕获列表漏了 downloads，内层两处引用它导致编译错误（cannot be implicitly captured）。
+  已在最外层 lambda 捕获列表补上 downloads。未在本地跑测试，重新推送让 CI 重建。

@@ -1477,7 +1477,7 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
         }
         transfers += pdfUploads;
 
-        runSteps(collections, [this, plan, bundlePath, transfers, finishAndContinue](bool ok) {
+        runSteps(collections, [this, plan, bundlePath, transfers, downloads, finishAndContinue](bool ok) {
             if (!ok) {
                 addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
                 finishAndContinue(false);
