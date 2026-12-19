@@ -1261,4 +1261,7 @@ CI 状态：
     子用例继续用这个位置，新增文字触发 reflow 时被溢出保护回滚，才误报提交失败。
   - 修复：工具切换子用例开始前把文本框移回安全位置 (40,40)；保留详细失败输出便于
     以后定位。此修复只改测试，不改产品代码。
+- CI run 50447276500（2dc474c）：success；10 套 suite 全过，viewport-unit
+  55 passed / 0 failed，testInlineTextBoxEditing PASSED。
+- 按用户长期要求，准备发布 v1.6.3-v34（tag 沿用 v1.6.3-vN 递增格式）。
 ```
