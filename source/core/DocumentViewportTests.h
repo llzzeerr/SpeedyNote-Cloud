@@ -1895,10 +1895,12 @@ public:
 
         viewport.setCurrentTool(ToolType::ObjectSelect);
         viewport.startInlineTextEdit(box, false);
-        viewport.m_inlineTextBoxEditor->editor()->moveCursor(
-            QTextCursor::End);
-        viewport.m_inlineTextBoxEditor->editor()->insertPlainText(
-            QStringLiteral(" tool"));
+        const bool editStarted = viewport.hasActiveInlineTextEdit();
+        auto* toolEditor = viewport.m_inlineTextBoxEditor->editor();
+        toolEditor->moveCursor(QTextCursor::End);
+        const QString editorBefore = toolEditor->toPlainText();
+        toolEditor->insertPlainText(QStringLiteral(" tool"));
+        const QString editorAfter = toolEditor->toPlainText();
         viewport.setCurrentTool(ToolType::Pen);
         const bool stillEditing = viewport.hasActiveInlineTextEdit();
         const bool textCommitted = box
@@ -1908,10 +1910,14 @@ public:
         if (stillEditing || !textCommitted
             || undoTopType != static_cast<int>(UndoAction::ObjectTextEdit)) {
             printf("FAILED: tool change did not commit active edit "
-                   "(stillEditing=%d textCommitted=%d undoTopType=%d "
-                   "text=%s)\n",
-                   stillEditing ? 1 : 0, textCommitted ? 1 : 0,
-                   undoTopType,
+                   "(editStarted=%d stillEditing=%d textCommitted=%d "
+                   "undoTopType=%d editorBefore=%s editorAfter=%s "
+                   "editorKeptTool=%d text=%s)\n",
+                   editStarted ? 1 : 0, stillEditing ? 1 : 0,
+                   textCommitted ? 1 : 0, undoTopType,
+                   editorBefore.toUtf8().constData(),
+                   editorAfter.toUtf8().constData(),
+                   editorAfter.endsWith(QStringLiteral(" tool")) ? 1 : 0,
                    box ? box->text.toUtf8().constData() : "<null>");
             return false;
         }
