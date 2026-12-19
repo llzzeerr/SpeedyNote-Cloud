@@ -1661,6 +1661,33 @@ public:
     /// or an empty string. Non-image files (e.g. copied .docx) are ignored.
     static QString firstReadableImagePath(const QMimeData* mimeData);
 
+    /**
+     * @brief Smart text tool: decide whether a press in Text create mode
+     * should edit the text box under the cursor instead of starting a new one.
+     *
+     * The text button leaves the ObjectSelect tool in Text insert mode. Users
+     * frequently forget to switch back to the select tool before clicking a
+     * box they want to edit, and end up stacking an empty box on top. This
+     * policy makes a plain left click on an existing text box edit it.
+     *
+     * A right click or Ctrl+click is the deliberate "force new box" escape
+     * hatch for the rare stacking case. Stylus presses never carry a right
+     * button, so they follow the plain left-click rule.
+     *
+     * @param insertMode Active object insertion mode.
+     * @param hitExistingTextBox Whether a text box exists under the pointer.
+     * @param button Mouse button for the press (NoButton for stylus).
+     * @param source Pointer source (mouse vs stylus).
+     * @param modifiers Keyboard modifiers held during the press.
+     * @return True if the press should edit the hit box instead of creating.
+     */
+    static bool textPressEditsExistingBox(
+        ObjectInsertMode insertMode,
+        bool hitExistingTextBox,
+        Qt::MouseButton button,
+        PointerEvent::Source source,
+        Qt::KeyboardModifiers modifiers);
+
     // ===== Object Resize (Phase O3.1) =====
     
     /**

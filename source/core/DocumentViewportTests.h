@@ -6004,6 +6004,53 @@ public:
     }
 
     /**
+     * @brief Smart text tool policy: a plain left click on an existing text
+     * box edits it; right click / Ctrl+click force a new box; non-text modes
+     * and clicks on empty canvas never edit.
+     */
+    static bool testTextPressEditsExistingBox() {
+        printf("  testTextPressEditsExistingBox... ");
+        using Mode = DocumentViewport::ObjectInsertMode;
+        using Src = PointerEvent::Source;
+        auto policy = DocumentViewport::textPressEditsExistingBox;
+
+        // Plain left click on an existing box in Text mode -> edit.
+        if (!policy(Mode::Text, true, Qt::LeftButton, Src::Mouse, Qt::NoModifier)) {
+            printf("FAILED: plain click on a text box must edit it\n");
+            return false;
+        }
+        // Stylus tap on an existing box -> edit (stylus has no right button).
+        if (!policy(Mode::Text, true, Qt::NoButton, Src::Stylus, Qt::NoModifier)) {
+            printf("FAILED: stylus tap on a text box must edit it\n");
+            return false;
+        }
+        // Right click forces a new box (stacking escape hatch).
+        if (policy(Mode::Text, true, Qt::RightButton, Src::Mouse, Qt::NoModifier)) {
+            printf("FAILED: right click must force a new box\n");
+            return false;
+        }
+        // Ctrl+click forces a new box.
+        if (policy(Mode::Text, true, Qt::LeftButton, Src::Mouse, Qt::ControlModifier)) {
+            printf("FAILED: Ctrl+click must force a new box\n");
+            return false;
+        }
+        // Clicking empty canvas never edits, even without modifiers.
+        if (policy(Mode::Text, false, Qt::LeftButton, Src::Mouse, Qt::NoModifier)) {
+            printf("FAILED: empty canvas must not be treated as editing\n");
+            return false;
+        }
+        // Image / Link modes are unaffected.
+        if (policy(Mode::Image, true, Qt::LeftButton, Src::Mouse, Qt::NoModifier)
+            || policy(Mode::Link, true, Qt::LeftButton, Src::Mouse, Qt::NoModifier)) {
+            printf("FAILED: non-text insert modes must not edit text boxes\n");
+            return false;
+        }
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief MIME priority for system paste: Excel-style text+image must paste
      * as text, a bare screenshot as an image, and non-image file URLs ignored.
      */
@@ -7815,6 +7862,7 @@ public:
         runTest(testRectangleLasso, "testRectangleLasso");
         runTest(testUniversalPasteArbitration, "testUniversalPasteArbitration");
         runTest(testPasteMimePriority, "testPasteMimePriority");
+        runTest(testTextPressEditsExistingBox, "testTextPressEditsExistingBox");
         runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
         runTest(testPasteSelectionState, "testPasteSelectionState");
         runTest(testObjectCopyClipboardSemantics, "testObjectCopyClipboardSemantics");

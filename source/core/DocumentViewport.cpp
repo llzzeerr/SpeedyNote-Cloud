@@ -162,6 +162,28 @@ QString DocumentViewport::firstReadableImagePath(const QMimeData* mimeData)
     return QString();
 }
 
+bool DocumentViewport::textPressEditsExistingBox(
+    ObjectInsertMode insertMode,
+    bool hitExistingTextBox,
+    Qt::MouseButton button,
+    PointerEvent::Source source,
+    Qt::KeyboardModifiers modifiers)
+{
+    // Only the Text insertion mode participates; Image/Link keep their
+    // create-on-click behaviour untouched.
+    if (insertMode != ObjectInsertMode::Text)
+        return false;
+    if (!hitExistingTextBox)
+        return false;
+    // Deliberate stacking escape hatch: right click or Ctrl+click forces a
+    // new box even on top of an existing one.
+    if (modifiers & Qt::ControlModifier)
+        return false;
+    if (source == PointerEvent::Mouse && button == Qt::RightButton)
+        return false;
+    return true;
+}
+
 // Note: eventMatchesAction() helper was removed - all keyboard shortcuts
 // are now handled by MainWindow's QShortcut system for focus-independent operation.
 
@@ -7592,6 +7614,28 @@ void DocumentViewport::handlePointerPress_ObjectSelect(const PointerEvent& pe)
         ? objectAtPoint(viewportToDocument(pe.viewportPos))
         : nullptr;
     m_contextMenuObjectId = alternateTarget ? alternateTarget->id : QString();
+
+    // Smart text tool: a plain left click on an existing text box edits it
+    // instead of stacking a new empty box on top. This is the common case of
+    // forgetting to switch back to the select tool. Right click / Ctrl+click
+    // remain the deliberate "force new box" escape hatch (see the policy
+    // helper). Only applies when the persistent mode is Create with Text as
+    // the insert type; every other tool/mode is untouched.
+    if (m_objectGestureActionMode == ObjectActionMode::Create
+        && m_objectInsertMode == ObjectInsertMode::Text) {
+        InsertedObject* hitText = objectAtPoint(viewportToDocument(pe.viewportPos));
+        const bool isTextBox = hitText
+            && hitText->type() == QLatin1String("textbox");
+        if (textPressEditsExistingBox(m_objectInsertMode, isTextBox,
+                                      m_objectGestureButton, pe.source,
+                                      pe.modifiers)) {
+            cancelObjectPointerGesture();
+            deselectAllObjects();
+            selectObject(hitText, false);
+            startInlineTextEdit(static_cast<TextBoxObject*>(hitText), false);
+            return;
+        }
+    }
 
     // The right mouse button temporarily uses the opposite action mode without
     // changing the persistent action-bar state.

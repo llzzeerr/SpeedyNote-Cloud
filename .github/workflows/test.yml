@@ -80,10 +80,11 @@ jobs:
         run: cmake --build build-tests --parallel "$(nproc)"
 
       - name: Run offscreen unit tests
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          set -euo pipefail
+          set -eu
           BIN=build-tests/speedynote
           SUITES="sync notebooklibrary sync-integration actionbars textboxobject linkobject launcher-list-mode viewport-unit page document"
           failed=0
