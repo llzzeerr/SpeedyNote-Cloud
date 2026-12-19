@@ -14,6 +14,9 @@
 #include <QMouseEvent>
 #include <QPalette>
 #include <QPainter>
+#include <QPixmap>
+#include <QIcon>
+#include <QColor>
 #include <QResizeEvent>
 #include <QtMath>
 
@@ -148,6 +151,30 @@ void Toolbar::setupUi()
     m_toolGroup->addButton(m_panButton);
     mainLayout->addWidget(m_panButton);
 
+    // --- Laser (no subtoolbar, self-drawn icon) ---
+    // Drawn in code rather than shipped as a PNG: avoids adding two resources
+    // (light/dark) to every platform bundle for a single small glyph.
+    m_laserButton = new ToolButton(this);
+    {
+        QPixmap pix(24, 24);
+        pix.fill(Qt::transparent);
+        QPainter p(&pix);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xd9, 0x30, 0x25, 90));
+        p.drawEllipse(QPointF(12, 12), 10, 10);
+        p.setBrush(QColor(0xd9, 0x30, 0x25, 200));
+        p.drawEllipse(QPointF(12, 12), 6.5, 6.5);
+        p.setBrush(QColor(0xff, 0xff, 0xff, 230));
+        p.drawEllipse(QPointF(12, 12), 2.5, 2.5);
+        p.end();
+        m_laserButton->setIcon(QIcon(pix));
+        m_laserButton->setIconSize(QSize(24, 24));
+    }
+    m_laserButton->setToolTip(tr("Laser Pointer (temporary, not saved)"));
+    m_toolGroup->addButton(m_laserButton);
+    mainLayout->addWidget(m_laserButton);
+
     // Real widgets rather than addSpacing(): a QSpacerItem cannot be hidden,
     // so the gaps would survive on page 1 as a hole where this group was.
     QWidget* undoGap = createGapWidget(16);
@@ -174,7 +201,7 @@ void Toolbar::setupUi()
     mainLayout->addWidget(m_touchGestureButton);
 
     m_page2Widgets = {
-        m_ocrExpandable, m_panButton, undoGap,
+        m_ocrExpandable, m_panButton, m_laserButton, undoGap,
         m_undoButton, m_redoButton, touchGap, m_touchGestureButton
     };
 
@@ -243,6 +270,10 @@ void Toolbar::connectSignals()
     connect(m_panButton, &QPushButton::clicked, this, [this]() {
         expandToolButton(ToolType::Pan);
         emit toolSelected(ToolType::Pan);
+    });
+    connect(m_laserButton, &QPushButton::clicked, this, [this]() {
+        expandToolButton(ToolType::Laser);
+        emit toolSelected(ToolType::Laser);
     });
 
     connect(m_straightLineButton, &ToggleButton::toggled,
@@ -356,6 +387,9 @@ void Toolbar::setCurrentTool(ToolType tool)
     } else if (tool == ToolType::Pan) {
         m_panButton->setChecked(true);
         selected = m_panButton;
+    } else if (tool == ToolType::Laser) {
+        m_laserButton->setChecked(true);
+        selected = m_laserButton;
     }
 
     m_toolGroup->blockSignals(false);
@@ -439,6 +473,7 @@ void Toolbar::updateTheme(bool darkMode)
     m_objectLinkButton->setDarkMode(darkMode);
     m_objectTextButton->setDarkMode(darkMode);
     m_panButton->setDarkMode(darkMode);
+    m_laserButton->setDarkMode(darkMode);
     m_undoButton->setDarkMode(darkMode);
     m_redoButton->setDarkMode(darkMode);
     m_touchGestureButton->setDarkMode(darkMode);

@@ -434,6 +434,23 @@ void ControlPanelDialog::applyChanges()
                           : DocumentViewport::EraserUndoGrouping::PerGesture);
     }
 
+    // Laser pointer preferences (persisted + applied to every viewport).
+    if (laserModeCombo && laserColorCombo && laserWidthSpin
+        && laserFadeCombo && laserClearOnNextCheck) {
+        DocumentViewport::LaserConfig laser;
+        laser.mode = laserModeCombo->currentIndex() == 1 ? 1 : 0;
+        laser.colorIndex = qBound(0, laserColorCombo->currentIndex(), 3);
+        laser.width = qBound(2, laserWidthSpin->value(), 18);
+        laser.fadeSeconds = laserFadeCombo->currentData().toInt();
+        laser.clearOnNextStroke = laserClearOnNextCheck->isChecked();
+        DocumentViewport::setLaserConfig(laser);
+        settings.setValue("laser/mode", laser.mode == 1 ? "dot" : "trail");
+        settings.setValue("laser/colorIndex", laser.colorIndex);
+        settings.setValue("laser/width", laser.width);
+        settings.setValue("laser/fadeSeconds", laser.fadeSeconds);
+        settings.setValue("laser/clearOnNextStroke", laser.clearOnNextStroke);
+    }
+
     if (ocrCjkGridModeCheck)
         settings.setValue("ocrCjkGridMode", ocrCjkGridModeCheck->isChecked());
 
@@ -1236,6 +1253,65 @@ void ControlPanelDialog::createToolsTab()
     panLayout->addRow(offPagePanHint);
 
     layout->addWidget(panGroup);
+
+    // --- Laser pointer settings group ---
+    {
+        QGroupBox *laserGroup = new QGroupBox(tr("Laser pointer"), toolsTab);
+        QFormLayout *laserLayout = new QFormLayout(laserGroup);
+
+        laserModeCombo = new QComboBox(laserGroup);
+        laserModeCombo->addItem(tr("Trail (fades out)"), 0);
+        laserModeCombo->addItem(tr("Dot (disappears on lift)"), 1);
+        const int laserModeIdx = settings.value("laser/mode", QString("trail")).toString() == "dot" ? 1 : 0;
+        laserModeCombo->setCurrentIndex(laserModeIdx);
+        laserLayout->addRow(tr("Mode:"), laserModeCombo);
+
+        laserColorCombo = new QComboBox(laserGroup);
+        laserColorCombo->addItem(tr("Red"), 0);
+        laserColorCombo->addItem(tr("Green"), 1);
+        laserColorCombo->addItem(tr("Blue"), 2);
+        laserColorCombo->addItem(tr("Yellow"), 3);
+        laserColorCombo->setCurrentIndex(qBound(0, settings.value("laser/colorIndex", 0).toInt(), 3));
+        laserLayout->addRow(tr("Color:"), laserColorCombo);
+
+        laserWidthSpin = new QSpinBox(laserGroup);
+        laserWidthSpin->setRange(2, 18);
+        laserWidthSpin->setSuffix(tr(" px"));
+        laserWidthSpin->setValue(qBound(2, settings.value("laser/width", 6).toInt(), 18));
+        laserLayout->addRow(tr("Width:"), laserWidthSpin);
+
+        laserFadeCombo = new QComboBox(laserGroup);
+        laserFadeCombo->addItem(tr("1 second"), 1);
+        laserFadeCombo->addItem(tr("3 seconds"), 3);
+        laserFadeCombo->addItem(tr("15 seconds"), 15);
+        laserFadeCombo->addItem(tr("Never"), 0);
+        const int fadeSec = settings.value("laser/fadeSeconds", 3).toInt();
+        int fadeIdx = 1;
+        if (fadeSec == 1) fadeIdx = 0;
+        else if (fadeSec == 3) fadeIdx = 1;
+        else if (fadeSec == 15) fadeIdx = 2;
+        else if (fadeSec == 0) fadeIdx = 3;
+        laserFadeCombo->setCurrentIndex(fadeIdx);
+        laserLayout->addRow(tr("Fade after:"), laserFadeCombo);
+
+        laserClearOnNextCheck = new QCheckBox(
+            tr("Clear previous trail when a new stroke starts"), laserGroup);
+        laserClearOnNextCheck->setChecked(
+            settings.value("laser/clearOnNextStroke", true).toBool());
+        laserLayout->addRow(laserClearOnNextCheck);
+
+        QLabel *laserHint = new QLabel(
+            tr("The laser is temporary presentation ink: it is never saved to the "
+               "note, never appears in undo, and is not exported. Select the laser "
+               "tool from the toolbar (second page). One finger draws; two fingers "
+               "still pan and zoom."),
+            laserGroup);
+        laserHint->setWordWrap(true);
+        laserHint->setStyleSheet("color: gray; font-size: 11px;");
+        laserLayout->addRow(laserHint);
+
+        layout->addWidget(laserGroup);
+    }
 
     // --- Eraser settings group ---
     QGroupBox *eraserGroup = new QGroupBox(tr("Eraser"), toolsTab);

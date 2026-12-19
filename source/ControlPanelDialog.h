@@ -90,6 +90,11 @@ private:
     QCheckBox *panOutsidePagesCheck = nullptr;
     QCheckBox *ocrCjkGridModeCheck = nullptr;
     QComboBox *eraserUndoGroupingCombo = nullptr;
+    QComboBox *laserModeCombo = nullptr;
+    QComboBox *laserColorCombo = nullptr;
+    QSpinBox *laserWidthSpin = nullptr;
+    QComboBox *laserFadeCombo = nullptr;
+    QCheckBox *laserClearOnNextCheck = nullptr;
     void createToolsTab();
 
     // === Theme tab ===

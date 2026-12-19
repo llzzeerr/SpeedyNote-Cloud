@@ -142,6 +142,7 @@ private:
     ToolButton *m_objectLinkButton;
     ToolButton *m_objectTextButton;
     ToolButton *m_panButton;
+    ToolButton *m_laserButton;  ///< Presentation laser (temporary ink)
 
     // Non-exclusive toggle
     ToggleButton *m_straightLineButton;

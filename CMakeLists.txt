@@ -1012,6 +1012,7 @@ set(UI_SOURCES
     source/ui/panels/InlineTextBoxEditor.cpp
     source/ui/panels/TextBoxFormatBar.cpp
     source/ui/panels/LinkObjectBar.cpp
+    source/ui/panels/LaserOverlay.cpp
     # Action bars
     source/ui/actionbars/ActionBar.cpp
     source/ui/actionbars/ActionBarContainer.cpp

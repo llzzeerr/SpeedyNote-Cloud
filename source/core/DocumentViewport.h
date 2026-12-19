@@ -264,6 +264,7 @@ class QDragMoveEvent;
 class QDragLeaveEvent;
 class QDropEvent;
 class TouchGestureHandler;
+class LaserOverlay;
 class LinkObject;
 struct LinkSlot;
 
@@ -622,6 +623,21 @@ public:
      */
     static void setPanUsesFullRender(bool enabled) { s_panUsesFullRender = enabled; }
     static bool panUsesFullRender() { return s_panUsesFullRender; }
+
+    // ===== Laser Pointer (presentation ink, not saved) =====
+    /**
+     * @brief App-wide laser config. Lives as a static so every viewport shares
+     * one preference; the settings dialog writes it via these accessors.
+     */
+    struct LaserConfig {
+        int mode = 0;            // 0 = trail, 1 = dot
+        int colorIndex = 0;      // 0 red, 1 green, 2 blue, 3 yellow
+        int width = 6;           // 2..18
+        int fadeSeconds = 3;     // 0 = never, else 1/3/15
+        bool clearOnNextStroke = true;
+    };
+    static void setLaserConfig(const LaserConfig& config) { s_laserConfig = config; }
+    static LaserConfig laserConfig() { return s_laserConfig; }
 
     // ===== View State Getters =====
     
@@ -2304,6 +2320,11 @@ public:
                              Document::TileCoord& tileCoord) const;
     void ensureTextBoxFormatBar();
     void ensureInlineTextBoxEditor();
+
+    // ===== Laser Pointer overlay =====
+    void ensureLaserOverlay();
+    void clearLaserOverlay();
+
     /// Create the text-format bar and inline editor on the first idle event-loop
     /// turn so the first text input does not pay the one-off QFontComboBox
     /// platform-font enumeration cost.
@@ -3294,6 +3315,9 @@ private:
     // ----- Pan Render Path (v40 experiment) -----
     static inline bool s_panUsesFullRender = true;  ///< true: normal re-composite while dragging; false: legacy cached-frame fast path
 
+    // ----- Laser Pointer -----
+    static inline LaserConfig s_laserConfig = LaserConfig();  ///< App-wide laser preference (from QSettings)
+
     // ----- Tool Defaults -----
     // These are initial values; MainWindow will set them from user preferences.
     ToolType m_currentTool = ToolType::Pen;
@@ -3628,6 +3652,8 @@ private:
     QString m_objectGeometryFeedbackText;
     QRectF m_objectGeometryFeedbackAnchor;
     InlineTextBoxEditor* m_inlineTextBoxEditor = nullptr;
+    LaserOverlay* m_laserOverlay = nullptr;  ///< Temporary presentation ink layer
+    bool m_laserTouchActive = false;         ///< A single-finger laser stroke is in flight
     InlineTextEditSession m_inlineEditSession;
     AdjustSession m_adjustSession;
     PositionLinkPairing m_positionPairing;

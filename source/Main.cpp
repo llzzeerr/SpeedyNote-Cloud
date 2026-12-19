@@ -1305,6 +1305,17 @@ int main(int argc, char* argv[])
             toolSettings.value("tools/eraserUndoGrouping", 0).toInt() == 1
                 ? DocumentViewport::EraserUndoGrouping::PerStroke
                 : DocumentViewport::EraserUndoGrouping::PerGesture);
+
+        // Laser pointer (temporary presentation ink) preferences.
+        {
+            DocumentViewport::LaserConfig laser;
+            laser.mode = toolSettings.value("laser/mode", QString("trail")).toString() == "dot" ? 1 : 0;
+            laser.colorIndex = qBound(0, toolSettings.value("laser/colorIndex", 0).toInt(), 3);
+            laser.width = qBound(2, toolSettings.value("laser/width", 6).toInt(), 18);
+            laser.fadeSeconds = qBound(0, toolSettings.value("laser/fadeSeconds", 3).toInt(), 15);
+            laser.clearOnNextStroke = toolSettings.value("laser/clearOnNextStroke", true).toBool();
+            DocumentViewport::setLaserConfig(laser);
+        }
     }
 
     // ========== Initialize System Notifications ==========

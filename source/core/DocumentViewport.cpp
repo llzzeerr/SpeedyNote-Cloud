@@ -21,6 +21,7 @@
 #include "../ui/panels/InlineTextBoxEditor.h"
 #include "../ui/panels/LinkObjectBar.h"
 #include "../ui/panels/TextBoxFormatBar.h"
+#include "../ui/panels/LaserOverlay.h"
 #include "../ui/widgets/ActionBarButton.h"
 #include "../../markdown/qmarkdowntextedit.h"
 
@@ -307,6 +308,10 @@ DocumentViewport::DocumentViewport(QWidget* parent)
             this, &DocumentViewport::syncTextBoxFormatBar);
     connect(this, &DocumentViewport::textBoxLayoutCommitted,
             this, &DocumentViewport::syncTextBoxFormatBar);
+    // Temporary laser ink is tied to the visible page: clear it on page change.
+    connect(this, &DocumentViewport::currentPageChanged,
+            this, [this]() { clearLaserOverlay(); });
+
     connect(this, &DocumentViewport::objectSelectionChanged,
             this, &DocumentViewport::syncLinkObjectBar);
     // Slot contents can change without the selection changing (adding a URL or
@@ -1006,6 +1011,12 @@ void DocumentViewport::setCurrentTool(ToolType tool)
             endPanGesture();
             m_isPanToolDragging = false;
         }
+    }
+
+    // Leaving the Laser tool clears any in-flight temporary ink immediately.
+    if (previousTool == ToolType::Laser && tool != ToolType::Laser) {
+        m_laserTouchActive = false;
+        clearLaserOverlay();
     }
     
     // An off-page pan belongs to no tool in particular, so it has to end
@@ -3793,6 +3804,11 @@ void DocumentViewport::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
 
+    // The laser overlay covers the whole viewport in viewport coordinates.
+    if (m_laserOverlay) {
+        m_laserOverlay->setGeometry(rect());
+    }
+
     // The floating text bar must switch between one and two rows when the
     // window gets narrow; do this before the geometry update so it reports the
     // right sizeHint to placeFloatingBar().
@@ -4667,6 +4683,13 @@ void DocumentViewport::onApplicationStateChanged(Qt::ApplicationState state)
                  state == Qt::ApplicationInactive ? "Inactive" : "Hidden");
 #endif
     
+    // Any deactivation clears temporary laser ink immediately.
+    if (state == Qt::ApplicationInactive || state == Qt::ApplicationSuspended
+        || state == Qt::ApplicationHidden) {
+        m_laserTouchActive = false;
+        clearLaserOverlay();
+    }
+
     if (state == Qt::ApplicationActive) {
         // App returning to foreground - reset ALL touch state
         // This is critical for Android where Qt's touch tracking gets corrupted
@@ -5435,6 +5458,39 @@ bool DocumentViewport::event(QEvent* event)
             return QWidget::event(event);
         }
         
+        // Laser pointer: a single finger paints temporary ink; two or more
+        // fingers keep the normal pan/zoom gesture. Placed before the touch
+        // handler so the gesture engine never consumes a laser stroke.
+        if (m_currentTool == ToolType::Laser
+            && touchEvent->device()
+            && touchEvent->device()->type() != SN_TOUCHPAD_DEVICE_TYPE) {
+            const int pointCount = SN_TOUCH_POINTS(touchEvent).size();
+            if (pointCount <= 1) {
+                ensureLaserOverlay();
+                const QPointF pos = SN_TOUCH_POINTS(touchEvent).isEmpty()
+                    ? m_lastPointerPos
+                    : SN_TP_POS(SN_TOUCH_POINTS(touchEvent).first());
+                if (event->type() == QEvent::TouchBegin) {
+                    m_laserTouchActive = true;
+                    m_laserOverlay->beginStroke(pos);
+                } else if (event->type() == QEvent::TouchUpdate) {
+                    if (m_laserTouchActive) m_laserOverlay->moveStroke(pos);
+                } else if (event->type() == QEvent::TouchEnd
+                           || event->type() == QEvent::TouchCancel) {
+                    if (m_laserTouchActive) m_laserOverlay->endStroke();
+                    m_laserTouchActive = false;
+                }
+                event->accept();
+                return true;
+            }
+            // A pinch started while a laser stroke was in flight: end the
+            // stroke and hand the multi-touch sequence to the gesture handler.
+            if (m_laserTouchActive) {
+                m_laserOverlay->endStroke();
+                m_laserTouchActive = false;
+            }
+        }
+
         if (m_touchHandler && m_touchHandler->handleTouchEvent(touchEvent)) {
             return true;
         }
@@ -6299,6 +6355,22 @@ PointerEvent DocumentViewport::tabletToPointerEvent(QTabletEvent* event, Pointer
 
 void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
 {
+    // Laser is temporary presentation ink: route it to its own overlay before
+    // any document/drawing state is touched. It never enters a layer, the undo
+    // stack, or the document. Pointer positions stay in viewport coordinates,
+    // which is exactly what the overlay paints in.
+    if (m_currentTool == ToolType::Laser) {
+        ensureLaserOverlay();
+        if (pe.type == PointerEvent::Press) {
+            m_laserOverlay->beginStroke(pe.viewportPos);
+        } else if (pe.type == PointerEvent::Move) {
+            m_laserOverlay->moveStroke(pe.viewportPos);
+        } else if (pe.type == PointerEvent::Release) {
+            m_laserOverlay->endStroke();
+        }
+        return;
+    }
+
     switch (pe.type) {
         case PointerEvent::Press:
             handlePointerPress(pe);
@@ -10401,6 +10473,30 @@ void DocumentViewport::ensureInlineTextBoxEditor()
             this, &DocumentViewport::cancelInlineTextEdit);
 }
 
+void DocumentViewport::ensureLaserOverlay()
+{
+    if (m_laserOverlay)
+        return;
+    m_laserOverlay = new LaserOverlay(this);
+    m_laserOverlay->setGeometry(rect());
+    m_laserOverlay->raise();
+    // Translate the app-wide static config into the overlay's own config.
+    LaserOverlay::Config cfg;
+    cfg.mode = s_laserConfig.mode == 1
+        ? LaserOverlay::Mode::Dot : LaserOverlay::Mode::Trail;
+    cfg.color = LaserOverlay::colorForIndex(s_laserConfig.colorIndex);
+    cfg.width = LaserOverlay::clampWidth(s_laserConfig.width);
+    cfg.fadeMs = LaserOverlay::normalizeFadeMs(s_laserConfig.fadeSeconds);
+    cfg.clearOnNextStroke = s_laserConfig.clearOnNextStroke;
+    m_laserOverlay->setConfig(cfg);
+}
+
+void DocumentViewport::clearLaserOverlay()
+{
+    if (m_laserOverlay)
+        m_laserOverlay->clearAll();
+}
+
 void DocumentViewport::prewarmTextBoxControls()
 {
     ensureTextBoxFormatBar();
@@ -10433,6 +10529,12 @@ bool DocumentViewport::pointerOverViewportWidget(const QPointF& viewportPos) con
     // events. Naming individual widgets here is what left the missing-PDF
     // banner unreachable with a stylus, so let the widget tree answer instead.
     const QWidget* child = childAt(viewportPos.toPoint());
+    // The laser overlay is a transparent paint-only layer; it must never be
+    // treated as an interactive child (laser drawing keeps m_pointerActive
+    // false, so this guard runs on every move).
+    if (child == m_laserOverlay) {
+        return false;
+    }
     return child && child != this;
 }
 

@@ -1527,3 +1527,31 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   去 quarantine，架构 x86_64 正确；open -a 启动验证成功（PID 20041 运行中）。
 - 之前因代理 502 卡住的进度 commit（2d8df8a）已推送 public 成功。
 - 本机现为 v40。A/B 对比用法：F10 开性能 HUD，Ctrl+Alt+P 切 full-render / legacy 快路径。
+
+【新增功能：激光笔 Laser Pointer —— 2026-12-20 00:10】
+用户审核通过设计稿（/Users/apple/WorkBuddy/2026-12-16-23-39-04/SpeedyNote-激光笔设计稿.html）后实现。
+定位：演示用临时标注笔，不进文档/撤销栈/导出；视觉为三层光柱（白心/红主体/渐淡红晕）。
+- 新增 source/ui/panels/LaserOverlay.h/.cpp（加入 CMakeLists APP_SOURCES）：
+  · 独立透明覆盖层 widget，WA_TransparentForMouseEvents + WA_TranslucentBackground，
+    每帧 CompositionMode_Clear 清屏避免残影；自带 QTimer 淡出。
+  · 三层光柱：halo 宽×2.4 alpha0.16 + red body alpha0.96 + white core 宽×0.34；
+    点模式用径向渐变（中心白→红→透明）。
+  · 纯静态函数便于单测：clampWidth(2-18)、normalizeFadeMs(0/1/3/15)、
+    colorForIndex/colorIndex、modeKey/modeFromKey、beamAlpha（线性淡出）、
+    loadConfigFromSettings/saveConfigToSettings（QSettings laser/*）。
+  · beginStroke/moveStroke/endStroke/clearAll 生命周期。
+- ToolType 新增 Laser（枚举末位）。
+- DocumentViewport：
+  · handlePointerEvent 顶部拦截 Laser，走 overlay（viewport 坐标），不碰任何文档/绘制状态。
+  · event() 的 touch 分支：Laser 下单指绘制、双指交给 touchHandler 缩放/平移。
+  · setCurrentTool 离开 Laser、currentPageChanged、onApplicationStateChanged 失活/挂起 → 立即清除。
+  · resizeEvent 同步 overlay 几何；ensureLaserOverlay/clearLaserOverlay；
+    pointerOverViewportWidget 排除透明 overlay（否则拖动每帧被误判为子控件）。
+  · 新增静态 LaserConfig（mode/colorIndex/width/fadeSeconds/clearOnNextStroke），全局共享。
+- Toolbar：第二页加 Laser 按钮（QPixmap 自绘红点图标，不新增 PNG 资源），无子工具栏；
+  connectSignals/setCurrentTool/updateTheme/page2Widgets 全部接线；不设全局快捷键（跨平台）。
+- ControlPanelDialog：Tools 加“Laser pointer”分组 5 项（模式/颜色/粗细/消失/下一笔清除），
+  applyChanges 持久化并 setLaserConfig。DebugOverlay toolName 加 Laser。
+- Main.cpp 启动从 QSettings 加载 laser 配置。
+- 测试：DocumentViewportTests.h 加 testLaserPointerLogic（clamp/映射/淡出/QSettings 往返），
+  注册进 runUnitTests()。严格只用 GitHub Actions 跑测试。

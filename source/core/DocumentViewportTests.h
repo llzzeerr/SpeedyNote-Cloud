@@ -19,6 +19,7 @@
 #include "../ui/panels/InlineTextBoxEditor.h"
 #include "../ui/panels/LinkObjectBar.h"
 #include "../ui/panels/TextBoxFormatBar.h"
+#include "../ui/panels/LaserOverlay.h"
 #include "../ui/widgets/ActionBarButton.h"
 #include "../ui/widgets/ColorPresetButton.h"
 #include "../ui/widgets/LinkSlotButton.h"
@@ -7903,6 +7904,82 @@ public:
         return true;
     }
 
+    /**
+     * @brief Laser pointer pure logic: clamping, mode/color mapping, fade
+     *        alpha, and QSettings round-trip. No widget needed.
+     */
+    static bool testLaserPointerLogic()
+    {
+        // Width clamp (2..18)
+        if (LaserOverlay::clampWidth(-5) != 2) return false;
+        if (LaserOverlay::clampWidth(1) != 2) return false;
+        if (LaserOverlay::clampWidth(6) != 6) return false;
+        if (LaserOverlay::clampWidth(18) != 18) return false;
+        if (LaserOverlay::clampWidth(99) != 18) return false;
+
+        // Fade presets snap to 1000 / 3000 / 15000 / 0 ms
+        if (LaserOverlay::normalizeFadeMs(0) != 0) return false;
+        if (LaserOverlay::normalizeFadeMs(-1) != 0) return false;
+        if (LaserOverlay::normalizeFadeMs(1) != 1000) return false;
+        if (LaserOverlay::normalizeFadeMs(2) != 3000) return false;
+        if (LaserOverlay::normalizeFadeMs(3) != 3000) return false;
+        if (LaserOverlay::normalizeFadeMs(15) != 15000) return false;
+        if (LaserOverlay::normalizeFadeMs(60) != 15000) return false;
+
+        // Mode key round-trip
+        if (LaserOverlay::modeKey(LaserOverlay::Mode::Dot) != "dot") return false;
+        if (LaserOverlay::modeKey(LaserOverlay::Mode::Trail) != "trail") return false;
+        if (LaserOverlay::modeFromKey("dot") != LaserOverlay::Mode::Dot) return false;
+        if (LaserOverlay::modeFromKey("trail") != LaserOverlay::Mode::Trail) return false;
+        if (LaserOverlay::modeFromKey("garbage") != LaserOverlay::Mode::Trail) return false;
+
+        // Color index round-trip (0 red, 1 green, 2 blue, 3 yellow)
+        for (int i = 0; i <= 3; ++i) {
+            if (LaserOverlay::colorIndex(LaserOverlay::colorForIndex(i)) != i) return false;
+        }
+
+        // Fade alpha: full at start, linear decay, zero after the window.
+        if (qAbs(LaserOverlay::beamAlpha(0, 0, 3000, true) - 1.0) > 1e-6) return false;
+        if (qAbs(LaserOverlay::beamAlpha(0, 1500, 3000, true) - 0.5) > 1e-6) return false;
+        if (LaserOverlay::beamAlpha(0, 3000, 3000, true) > 0.0) return false;
+        if (LaserOverlay::beamAlpha(0, 99999, 3000, true) != 0.0) return false;
+        // Not fading or never-fade always opaque.
+        if (LaserOverlay::beamAlpha(0, 99999, 3000, false) != 1.0) return false;
+        if (LaserOverlay::beamAlpha(0, 99999, 0, true) != 1.0) return false;
+        // Negative elapsed clamps to opaque.
+        if (LaserOverlay::beamAlpha(5000, 1000, 3000, true) != 1.0) return false;
+
+        // QSettings round-trip (isolated group keys, restored afterwards).
+        {
+            QSettings settings("SpeedyNote", "App");
+            const QStringList keys { "laser/mode", "laser/colorIndex", "laser/width",
+                                     "laser/fadeSeconds", "laser/clearOnNextStroke" };
+            QVariant saved[5];
+            for (int i = 0; i < keys.size(); ++i) saved[i] = settings.value(keys[i]);
+
+            LaserOverlay::Config cfg;
+            cfg.mode = LaserOverlay::Mode::Dot;
+            cfg.color = LaserOverlay::colorForIndex(2);
+            cfg.width = 12;
+            cfg.fadeMs = 15000;
+            cfg.clearOnNextStroke = false;
+            LaserOverlay::saveConfigToSettings(cfg);
+            const LaserOverlay::Config loaded = LaserOverlay::loadConfigFromSettings();
+            if (loaded.mode != cfg.mode) return false;
+            if (loaded.color != cfg.color) return false;
+            if (loaded.width != cfg.width) return false;
+            if (loaded.fadeMs != cfg.fadeMs) return false;
+            if (loaded.clearOnNextStroke != cfg.clearOnNextStroke) return false;
+
+            for (int i = 0; i < keys.size(); ++i) {
+                if (saved[i].isValid()) settings.setValue(keys[i], saved[i]);
+                else settings.remove(keys[i]);
+            }
+        }
+
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -7930,6 +8007,7 @@ public:
         runTest(testPointerEvents, "testPointerEvents");
         runTest(testOffPagePanFromEmptySpace, "testOffPagePanFromEmptySpace");
         runTest(testPanRenderPath, "testPanRenderPath");
+        runTest(testLaserPointerLogic, "testLaserPointerLogic");
         runTest(testObjectAlternateMouseMode, "testObjectAlternateMouseMode");
         runTest(testObjectGestureCancellation, "testObjectGestureCancellation");
         runTest(testObjectPageContainment, "testObjectPageContainment");
