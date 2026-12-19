@@ -5161,7 +5161,18 @@ void DocumentViewport::beginPanGesture()
     if (m_gesture.isActive()) {
         return;  // Already in gesture
     }
-    
+
+    // v40 experiment: full-render pan. Do NOT enter the cached-frame gesture
+    // state at all. updatePanGesture()/endPanGesture() then apply each delta
+    // through setPanOffset() (the same normal path wheel scrolling uses), so
+    // every drag frame re-composites the visible pages and newly revealed PDF
+    // pages are painted live. This is intentionally the "no shortcut" path so
+    // its FPS can be measured against the legacy fast path via the perf HUD.
+    // Zoom gestures are unaffected - they still use the cached-frame path.
+    if (s_panUsesFullRender) {
+        return;
+    }
+
     // Safety check: don't start gesture if widget is not in a valid state
     if (!isVisible() || !isEnabled()) {
 #ifdef SPEEDYNOTE_DEBUG
@@ -5190,6 +5201,16 @@ void DocumentViewport::beginPanGesture()
 
 void DocumentViewport::updatePanGesture(QPointF panDelta)
 {
+    // v40 experiment: full-render pan. Apply the delta to the real pan offset
+    // immediately and let paintEvent take the normal re-composite path. This is
+    // the same setPanOffset() entry point wheel scrolling uses (clamp, page
+    // index update, signals, scroll-settle preload), so drag and scroll behave
+    // identically. No cached frame, no gesture state, no deferred render.
+    if (s_panUsesFullRender) {
+        setPanOffset(m_panOffset + panDelta);
+        return;
+    }
+
     // Auto-begin gesture if not already active
     if (!m_gesture.isActive()) {
         beginPanGesture();
@@ -5210,6 +5231,13 @@ void DocumentViewport::updatePanGesture(QPointF panDelta)
 
 void DocumentViewport::endPanGesture()
 {
+    // v40 full-render pan never entered the gesture state (each delta went
+    // through setPanOffset), so there is nothing to finalize here. The scroll
+    // settle timer already scheduled PDF/stroke preload for the final position.
+    if (s_panUsesFullRender) {
+        return;
+    }
+
     if (m_gesture.activeType != ViewportGestureState::Pan) {
         return;  // Not in pan gesture
     }

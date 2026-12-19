@@ -2291,6 +2291,23 @@ void MainWindow::setupManagedShortcuts()
     }
 #endif
 
+    // ===== v40 experiment: pan render path A/B toggle (Ctrl+Alt+P) =====
+    // Diagnostic only: swaps drag panning between the normal re-composite
+    // path (default) and the legacy cached-frame fast path. The perf HUD
+    // (F10) shows the active mode so the two can be compared on the same doc.
+    {
+        auto* panPath = new QShortcut(QKeySequence("Ctrl+Alt+P"), this);
+        panPath->setContext(Qt::ApplicationShortcut);
+        m_panPathShortcut = panPath;
+        connect(panPath, &QShortcut::activated, this, [this]() {
+            const bool nowFull = !DocumentViewport::panUsesFullRender();
+            DocumentViewport::setPanUsesFullRender(nowFull);
+            if (m_debugOverlay) {
+                m_debugOverlay->update();
+            }
+        });
+    }
+
     // ===== Pan tool (H, hold-to-activate) =====
     //
     // tool.pan is the only registry id that's NOT wired via wireQActionDispatchers:

@@ -316,6 +316,10 @@ QString DebugOverlay::generatePerfInfo() const
     };
     
     QStringList lines;
+    lines << QStringLiteral("Drag: %1")
+                 .arg(DocumentViewport::panUsesFullRender()
+                          ? QStringLiteral("FULL-RENDER (v40)")
+                          : QStringLiteral("fast-path (legacy)"));
     lines << formatBucket("Pan:", m_heldPan);
     lines << formatBucket("Compose:", m_heldComposite);
     lines << formatBucket("Partial:", m_heldPartial);

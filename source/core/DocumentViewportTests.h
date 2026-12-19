@@ -658,6 +658,66 @@ public:
     }
 
     /**
+     * @brief v40: full-render pan applies each delta to the real pan offset
+     * immediately (no cached-frame gesture), while the legacy fast path keeps
+     * the real offset unchanged until the gesture ends.
+     */
+    static bool testPanRenderPath() {
+        printf("  testPanRenderPath... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        const bool savedPath = DocumentViewport::panUsesFullRender();
+        auto doc = Document::createNew("Pan render path");
+        for (int i = 0; i < 3; ++i) {
+            doc->addPage();
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(1000, 700);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+
+        // ----- Full-render path: delta lands in the real offset right away -----
+        DocumentViewport::setPanUsesFullRender(true);
+        viewport.setPanOffset(QPointF(0, 0));
+        viewport.beginPanGesture();
+        if (viewport.m_gesture.isActive())
+            return fail("full-render pan should not enter the cached-frame gesture");
+        viewport.updatePanGesture(QPointF(0, -120));
+        if (qAbs(viewport.panOffset().y() - (-120.0)) > 0.5)
+            return fail("full-render pan did not apply delta to real offset");
+        viewport.endPanGesture();  // no-op in this mode
+        if (qAbs(viewport.panOffset().y() - (-120.0)) > 0.5)
+            return fail("full-render endPanGesture changed the settled offset");
+
+        // ----- Legacy fast path: real offset held until release -----
+        DocumentViewport::setPanUsesFullRender(false);
+        viewport.setPanOffset(QPointF(0, 0));
+        viewport.beginPanGesture();
+        if (!viewport.m_gesture.isActive())
+            return fail("legacy pan should enter the cached-frame gesture");
+        viewport.updatePanGesture(QPointF(0, -200));
+        if (!qFuzzyCompare(viewport.panOffset().y(), 0.0))
+            return fail("legacy pan should not move the real offset mid-gesture");
+        viewport.endPanGesture();
+        if (viewport.panOffset().y() > -150.0)
+            return fail("legacy pan did not apply the accumulated delta on release");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        DocumentViewport::setPanUsesFullRender(savedPath);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Test left/current and right/alternate ObjectSelect mode resolution.
      */
     static bool testObjectAlternateMouseMode() {
@@ -7869,6 +7929,7 @@ public:
         runTest(testPdfCache, "testPdfCache");
         runTest(testPointerEvents, "testPointerEvents");
         runTest(testOffPagePanFromEmptySpace, "testOffPagePanFromEmptySpace");
+        runTest(testPanRenderPath, "testPanRenderPath");
         runTest(testObjectAlternateMouseMode, "testObjectAlternateMouseMode");
         runTest(testObjectGestureCancellation, "testObjectGestureCancellation");
         runTest(testObjectPageContainment, "testObjectPageContainment");

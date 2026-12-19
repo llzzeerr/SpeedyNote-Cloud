@@ -1490,3 +1490,22 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   SHA-256 d88a83027c6aedf9904c2b84718477e7556690ba8e4ca5b3b7bbc7e3f766bfc0 与 API digest 一致。
   旧版备份到 /Applications/SpeedyNote-v38-backup.app，新版覆盖 /Applications/SpeedyNote.app，
   open -a 启动验证成功（PID 796 运行中）。
+
+【方案 A 实验：拖动 pan 走正常渲染全量合成路径 —— 2026-12-19 22:25】
+背景：用户对比发现滚轮/触控板滑动丝滑无懒加载，鼠标斜向拖动却明显懒加载（松开才加载）。
+- 根因：两条路径不同。滚轮走 wheelEvent→scrollBy→setPanOffset（正常逐帧合成，相邻页靠
+  preloadPdfCache 提前渲染）；鼠标拖动走 beginPanGesture→抓 cachedFrame 快照→updatePanGesture
+  只平移快照并 paintEvent 快路径直接 return（3273 行），拖动期间根本不渲染 PDF，松开才
+  endPanGesture 真正渲染。斜向露出大面积背景，观感最明显。
+- 方案 A（本次实现）：拖动复用滚动的 setPanOffset 正常路径。加静态开关 s_panUsesFullRender
+  （默认 true）：
+  · beginPanGesture：full-render 时直接 return，不进入 cachedFrame 手势状态；
+  · updatePanGesture：full-render 时 setPanOffset(m_panOffset+delta)，每帧真实平移+正常合成；
+  · endPanGesture：full-render 时 no-op（scroll settle timer 已安排 preload）。
+  Zoom 快路径完全不受影响。
+- A/B 对比：Ctrl+Alt+P 运行时切换 full-render / legacy 快路径；F10 perf HUD 第一行显示
+  "Drag: FULL-RENDER (v40)" 或 "fast-path (legacy)"，Pan/Compose 行显示 fps/paint ms 便于对比。
+- 性能量化：ViewportPerfMonitor 已内置，full-render 拖动的帧归入 Compose bucket（全屏合成），
+  快路径帧归入 PanZoom bucket。用户可在同一文档上按 Ctrl+Alt+P 对比两种模式的 fps/耗时。
+- 测试：新增 testPanRenderPath()（full-render 立即改真实 offset 且不进手势态；legacy 中途不改
+  offset、松开才应用），注册进 runUnitTests()。严格只用 GitHub Actions 跑测试。

@@ -967,6 +967,10 @@ private:
     // setupManagedShortcuts() also installs an unnamed Cmd+K alternate for
     // Settings on macOS (parent-owned by `this`, no separate handle needed).
     QShortcut* m_escapeShortcut = nullptr;
+    // v40 experiment: Ctrl+Alt+P toggles pan render path (full re-composite vs
+    // legacy cached-frame fast path) for A/B benchmarking. Hand-rolled like
+    // Escape because it is a diagnostic toggle with no registry/menu entry.
+    QShortcut* m_panPathShortcut = nullptr;
     void setupManagedShortcuts();  // Wires every registry QAction to this window plus the two non-registry cases above.
 
     // MAC.3: One-time, app-wide wiring of QAction triggered() signals to their

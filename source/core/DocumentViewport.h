@@ -611,6 +611,18 @@ public:
     static void setPanOutsidePagesEnabled(bool enabled) { s_panOutsidePagesEnabled = enabled; }
     static bool panOutsidePagesEnabled() { return s_panOutsidePagesEnabled; }
 
+    // ===== Pan Render Path (v40 experiment) =====
+    /**
+     * @brief When true (default), mouse-drag panning uses the same normal
+     * re-composite path as wheel scrolling, so newly revealed PDF pages are
+     * painted live instead of being deferred until mouse release. The old
+     * cached-frame fast path (snapshot shifted during the gesture, real render
+     * only on release) is available by turning this off. Kept as a runtime
+     * switch so the two paths can be A/B benchmarked with the perf HUD.
+     */
+    static void setPanUsesFullRender(bool enabled) { s_panUsesFullRender = enabled; }
+    static bool panUsesFullRender() { return s_panUsesFullRender; }
+
     // ===== View State Getters =====
     
     /**
@@ -3278,7 +3290,10 @@ private:
 
     // ----- Off-Page Pan -----
     static inline bool s_panOutsidePagesEnabled = true;  ///< Empty space around pages acts as the Pan tool
-    
+
+    // ----- Pan Render Path (v40 experiment) -----
+    static inline bool s_panUsesFullRender = true;  ///< true: normal re-composite while dragging; false: legacy cached-frame fast path
+
     // ----- Tool Defaults -----
     // These are initial values; MainWindow will set them from user preferences.
     ToolType m_currentTool = ToolType::Pen;
