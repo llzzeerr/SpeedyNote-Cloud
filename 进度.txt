@@ -1398,4 +1398,16 @@ CI：单测 run 50466729094 success（10 套 suite 全过，viewport-unit 55/0�
 资产：11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
 manifest：publish-latest-json run 50468217048 success；GitHub API 实测
   releases/latest tag=v1.6.3-v37、assets=11；docs/latest.json 指向 v37。
-待更新本机。
+
+【本机下载安装 v37 —— 2026-12-19 17:02】
+本机 Intel Mac（x86_64），更新前无运行中的 SpeedyNote 进程。
+- 从 v1.6.3-v37 release 下载 SpeedyNote_v1.6.3-v37_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 与 release 记录完全一致：
+  49db4a8951d6d5f3c35886feded82b697d7c96658367cac008236964be4276f0。
+- 下载包无 quarantine 属性（gh 命令行下载），安装后无需系统设置放行。
+- 旧版 v36 备份到 ~/Downloads/SpeedyNote-old-backup-v36.app（98M，未删除）。
+- 用 /usr/bin/trash 将 /Applications/SpeedyNote.app 旧版移入废纸篓（可恢复），
+  再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过：open -a 后进程 PID 62757（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
+  进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+- 本机现已回到 v35 的固定 300px 弹窗行为（字体名可完整显示，无拖动交互）。
