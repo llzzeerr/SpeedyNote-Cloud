@@ -1430,4 +1430,18 @@ manifest：publish-latest-json run 50468217048 success；GitHub API 实测
   抽出 ensureInlineTextBoxEditor() 供预热与 startInlineTextEdit 复用。首次输入不再
   承担字体枚举开销，但不延迟构造函数本身。
 - 测试：testTextBoxFormattingBar 加 clamp/drag/持久化往返断言；ScopedClean 隔离
-  text/fontPopupWidth。待 GitHub Actions 验证后发 v1.6.3-v38 并更新本机。
+  text/fontPopupWidth。
+- CI run 50470271785（21e986c）：success；10 套 suite 全过，viewport-unit 55/0，
+  testTextBoxFormattingBar PASSED。严格只用 GitHub Actions，未在用户本地跑测试。
+- 按用户约定发版 v1.6.3-v38（tag 打在 21e986c）。
+
+【发布：v1.6.3-v38 已完成】
+Tag：v1.6.3-v38（21e986c）。Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v38
+标题：v1.6.3-v38 — 弹窗宽度可拖动(兼容滚动条) + 首次输入预热
+CI：单测 run 50470271785 success（10 套 suite 全过，viewport-unit 55/0）；
+  五平台构建全部 success：iPadOS 50470589002 / Windows 50470588980 /
+  Linux 50470588979 / macOS 50470588914 / Android 50470588737。
+资产：11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
+manifest：publish-latest-json run 50471594399 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v38、assets=11；docs/latest.json 指向 v38。
+待更新本机。
