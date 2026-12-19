@@ -1518,3 +1518,12 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
 - 本机更新待办：代理 127.0.0.1:55312 此刻不稳定（CONNECT 502 / 直连超时），v40 x86_64 DMG
   下载停在 233KB（预期 58,168,739 字节）。等代理恢复后继续：下载→校验 SHA-256
   37a1f3838322e88dc7dde9eee166637795848f4dfcdca9e9959ee10c224aaab4→备份 v39→安装→启动验证。
+
+【本机更新到 v40 完成 —— 2026-12-19 23:12】
+- 代理恢复（127.0.0.1:55312，约 86KB/s），断点续传下载 v40 x86_64 DMG：
+  58,168,739 字节，SHA-256 37a1f3838322e88dc7dde9eee166637795848f4dfcdca9e9959ee10c224aaab4
+  与 GitHub API digest 完全一致。
+- 旧版 v39 备份到 /Applications/SpeedyNote-v39-backup.app；新版覆盖 /Applications/SpeedyNote.app，
+  去 quarantine，架构 x86_64 正确；open -a 启动验证成功（PID 20041 运行中）。
+- 之前因代理 502 卡住的进度 commit（2d8df8a）已推送 public 成功。
+- 本机现为 v40。A/B 对比用法：F10 开性能 HUD，Ctrl+Alt+P 切 full-render / legacy 快路径。
