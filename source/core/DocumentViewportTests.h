@@ -1900,11 +1900,21 @@ public:
         viewport.m_inlineTextBoxEditor->editor()->insertPlainText(
             QStringLiteral(" tool"));
         viewport.setCurrentTool(ToolType::Pen);
-        if (viewport.hasActiveInlineTextEdit()
-            || !box->text.endsWith(QStringLiteral(" tool"))
-            || viewport.m_undoStack.top().type
-                != UndoAction::ObjectTextEdit)
-            return fail("tool change did not commit active edit");
+        const bool stillEditing = viewport.hasActiveInlineTextEdit();
+        const bool textCommitted = box
+            && box->text.endsWith(QStringLiteral(" tool"));
+        const int undoTopType = viewport.m_undoStack.isEmpty()
+            ? -1 : static_cast<int>(viewport.m_undoStack.top().type);
+        if (stillEditing || !textCommitted
+            || undoTopType != static_cast<int>(UndoAction::ObjectTextEdit)) {
+            printf("FAILED: tool change did not commit active edit "
+                   "(stillEditing=%d textCommitted=%d undoTopType=%d "
+                   "text=%s)\n",
+                   stillEditing ? 1 : 0, textCommitted ? 1 : 0,
+                   undoTopType,
+                   box ? box->text.toUtf8().constData() : "<null>");
+            return false;
+        }
         viewport.setCurrentTool(ToolType::ObjectSelect);
 
         auto ocr = std::make_unique<OcrTextObject>();

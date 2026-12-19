@@ -1218,3 +1218,39 @@ manifest：publish-latest-json run 50062650279 自动把 public/main 的
 - 旧版 1.6.3 备份到 ~/Downloads/SpeedyNote-old-backup-1.6.3.app（未删除）。
 - 新版（98M，x86_64，adhoc 签名、无 quarantine）安装到 /Applications/SpeedyNote.app。
 - 启动验证通过（open -a 后进程正常运行，随后结束测试进程）。DMG 已卸载。
+
+### 2026-12-19 新批次：rows 永久化 / 字体三预设 / 文字智能切换 / WebDAV 进度（进行中）
+```
+用户新要求：
+1. 始终保持 notebooks 为文件管理器 rows，移除 thumbnail grid 视图。
+2. 字体在“自动保存上次样式”与“始终使用固定样式”之间切换，像钢笔/记号笔一样
+   提供三个可编辑状态；入口希望在上侧大 “A”。
+3. 文字工具落在已有文本框内时自动进入编辑，不强制先切模式；堆叠仍可用
+   右键 / Ctrl+左键手动新建。
+4. Apple Pencil 压感：调查后确认 Pen 已用 tablet pressure，Marker 固定 pressure，
+   无需新增实现。
+5. WebDAV 页面关心过程/网速：给小 JSON 文件补阶段文字与字节进度；性能影响可忽略。
+6. 窄宽度 UI 挡住 PDF：用户说问题不大、可手动拖，暂记 TODO。
+7. 测试只走 GitHub Actions，不用用户本地电脑跑。
+
+已完成（分支 feat/ui-font-and-text-modes，相对 public/main 领先 5 提交）：
+- 2194afc：notebooks rows 永久化；隐藏 List 切换按钮；清理 launcher/list_mode 与
+  launcher/text_only；LauncherListModeTests 改为断言 rows 恒定。
+- 6643f38：文字工具智能切换；DocumentViewport::textPressEditsExistingBox() +
+  handlePointerPress_ObjectSelect() 分支；Ctrl/右键保留新建；新增单测。
+- 7a7fc5b：TextBoxObject 样式模式 Auto/Fixed + 三套完整预设（字体/字号/字色/
+  背景/透明度/边框）数据层与测试。
+- c9f82d2：TextBoxFormatBar 第三行 Auto/Fixed + 1/2/3 预设按钮；点击预设保存当前
+  格式栏样式并切到 Fixed；修正 saveDefaultStyle 的 QSettings key prefix。
+- 877f3d1：测试隔离新分组 keys；WebDAV folders.json 下载/上传接字节进度，
+  byteProgress 显示百分比 + KB 字节数。
+- .github/workflows/test.yml：macOS runner + offscreen 跑 10 套核心 suite；
+  用户明确要求后，所有测试只在 GitHub Actions 验证。
+
+CI 状态：
+- run 50443855445（7a7fc5b）：viewport-unit 55 passed / 0 failed；textboxobject 因
+  Auto key prefix bug 失败。
+- run 50445107484（877f3d1）：textboxobject 已修好；viewport-unit 54 passed / 1 failed：
+  testInlineTextBoxEditing — "tool change did not commit active edit"。
+- 目前尚未发版；继续排查中，修复后只通过 GitHub Actions 验证。
+```
