@@ -1457,3 +1457,21 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
 - 启动验证通过：open -a 后进程 PID 70035（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
   进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
 - 本机现为 v38：字体弹窗宽度可拖（滚动条左侧 grip + 全局坐标），首次输入已预热。
+
+【修复：跨设备改名后 iPad 端显示旧名字 —— 2026-12-19 20:40】
+用户反馈：本地（Mac）改了笔记名字，iPad 打开仍是旧名字，sync 之后笔记内容同步了，
+但 iPad 上的笔记名字没有改。
+- 根因：同步按 documentId 走，改名的 document.json 被下载进 iPad 上仍以旧名字命名的
+  bundle 目录（Update 分支，不重命名目录）。文件内容确实更新了，但 NotebookLibrary
+  内存里的 NotebookInfo::name 缓存（以及 notebook_library.json 里持久化的 name）从未
+  被刷新。Launcher 列表的 displayName() 优先返回这个缓存的 name，所以显示旧名字。
+- 修复 1（NotebookLibrary.h/.cpp）：新增 refreshNotebookName(bundlePath)，从磁盘的
+  document.json 读取 name，变化时更新缓存并 markDirty()（发出 libraryChanged 让列表
+  reload + 防抖写回 notebook_library.json）。仅改 name 与 lastModified，保留星标、
+  文件夹、访问历史等 library-only 元数据。
+- 修复 2（WebDavSyncEngine.cpp Update 分支）：downloads 含 document.json 时，在传输
+  完成回调里调用 refreshNotebookName(bundlePath)。downloads 列表按值捕获传入内层 lambda。
+- 测试（SyncIntegrationTests.h）：新增 testRenamedTitlePropagatesToLibrary()：模拟 iPad
+  已有旧名笔记本，另一设备改名上传，本端同步后断言 document.json 与 library 显示名都
+  更新为新名。注册进 runAllTests()。
+- 严格只用 GitHub Actions 跑测试，未在用户本地跑测试。

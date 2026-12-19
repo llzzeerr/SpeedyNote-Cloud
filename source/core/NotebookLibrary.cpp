@@ -183,6 +183,42 @@ bool NotebookLibrary::updateBundlePath(const QString& oldPath, const QString& ne
     return true;
 }
 
+bool NotebookLibrary::refreshNotebookName(const QString& bundlePath)
+{
+    NotebookInfo* notebook = findNotebook(bundlePath);
+    if (!notebook) {
+        return false;
+    }
+
+    const QString manifestPath = bundlePath + "/document.json";
+    QFile manifestFile(manifestPath);
+    if (!manifestFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return false;
+    }
+    const QJsonDocument document =
+        QJsonDocument::fromJson(manifestFile.readAll());
+    manifestFile.close();
+    if (!document.isObject()) {
+        return false;
+    }
+
+    const QJsonValue nameValue = document.object().value("name");
+    if (!nameValue.isString()) {
+        return false;
+    }
+    const QString newName = nameValue.toString();
+    if (newName.isEmpty() || newName == notebook->name) {
+        return false;
+    }
+
+    notebook->name = newName;
+    notebook->lastModified = QFileInfo(manifestPath).lastModified();
+    // markDirty() emits libraryChanged so the launcher models reload, and
+    // schedules a debounced save so the new name survives a restart.
+    markDirty();
+    return true;
+}
+
 void NotebookLibrary::removeFromRecent(const QString& bundlePath)
 {
     for (int i = 0; i < m_notebooks.size(); ++i) {

@@ -120,7 +120,20 @@ public:
      * metadata from the new bundle path.
      */
     bool updateBundlePath(const QString& oldPath, const QString& newPath);
-    
+
+    /**
+     * @brief Refresh a tracked notebook's cached display name from document.json.
+     * @param bundlePath Full path to the .snb bundle.
+     * @return True if the name actually changed.
+     *
+     * WebDAV sync downloads document.json into an existing bundle whose folder
+     * name still holds the old name. Without this refresh the library keeps the
+     * stale name in memory (and in notebook_library.json), so the launcher shows
+     * the old name even though the manifest on disk was updated. Library-only
+     * metadata (star, folder, access history) is left untouched.
+     */
+    bool refreshNotebookName(const QString& bundlePath);
+
     /**
      * @brief Remove a notebook from the library.
      * @param bundlePath Full path to the .snb bundle.

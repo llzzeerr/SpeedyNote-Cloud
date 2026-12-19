@@ -1483,7 +1483,7 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
                 finishAndContinue(false);
                 return;
             }
-            runStepsConcurrent(transfers, [this, plan, bundlePath, finishAndContinue](bool transferOk) {
+            runStepsConcurrent(transfers, [this, plan, bundlePath, downloads, finishAndContinue](bool transferOk) {
                 if (!transferOk) {
                     addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
                     finishAndContinue(false);
@@ -1491,11 +1491,20 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
                 }
                 QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(bundlePath);
                 QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-                runStepsConcurrent(pdfSteps, [this, bundlePath, finishAndContinue](bool pdfOk) {
+                runStepsConcurrent(pdfSteps, [this, bundlePath, downloads, finishAndContinue](bool pdfOk) {
                     if (!pdfOk) {
                         addWarning(tr("Some PDFs could not be downloaded."));
                     }
                     patchPdfPaths(bundlePath);
+                    // A rename on another device arrives as a new document.json
+                    // downloaded into the existing (old-named) bundle folder.
+                    // The library cache still holds the old name, so the launcher
+                    // would keep showing it. Refresh the display name from the
+                    // manifest we just downloaded. Library-only metadata (star,
+                    // folder, access history) is preserved by this refresh.
+                    if (downloads.contains(QStringLiteral("document.json"))) {
+                        NotebookLibrary::instance()->refreshNotebookName(bundlePath);
+                    }
                     finishAndContinue(pdfOk);
                 });
             });

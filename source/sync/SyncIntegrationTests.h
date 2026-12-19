@@ -1369,6 +1369,62 @@ inline bool testRemoteEditPullsDown()
     return ok;
 }
 
+inline bool testRenamedTitlePropagatesToLibrary()
+{
+    qDebug() << "=== Integration: renamed title propagates to library ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("44444444-4444-4444-4444-444444444444");
+    const QString bundlePath = makeBundle(QStringLiteral("OldTitle"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+
+    // The library records the original name, like an iPad that already has the
+    // notebook in its launcher before the rename happens on another device.
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    auto nameInLibrary = [&bundlePath]() -> QString {
+        for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
+            if (info.bundlePath == bundlePath) {
+                return info.name;
+            }
+        }
+        return QString();
+    };
+    ok &= check(nameInLibrary() == QStringLiteral("OldTitle"),
+                QStringLiteral("library starts with the original name"));
+
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("initial upload succeeded"));
+
+    // Another device renames the notebook: document.json's "name" changes and
+    // is uploaded. The page content stays byte-identical, so the only thing
+    // that must change on this device is the displayed name.
+    const QByteArray remoteManifest =
+        server.data(QStringLiteral("notes/") + documentId + QStringLiteral("/document.json"));
+    QJsonDocument remoteDoc = QJsonDocument::fromJson(remoteManifest);
+    QJsonObject remoteObj = remoteDoc.object();
+    remoteObj[QStringLiteral("name")] = QStringLiteral("NewTitle");
+    remoteDoc.setObject(remoteObj);
+    server.putFixture(QStringLiteral("notes/") + documentId + QStringLiteral("/document.json"),
+                      remoteDoc.toJson(QJsonDocument::Indented));
+
+    const RunResult result = runSync(configFor(server));
+    ok &= check(result.summary.success,
+                QStringLiteral("rename sync succeeded: ") + result.summary.error);
+    ok &= check(result.summary.downloaded >= 1,
+                QStringLiteral("renamed document.json downloaded"));
+    ok &= check(readJson(bundlePath + QStringLiteral("/document.json"))
+                    .value(QStringLiteral("name"))
+                    .toString() == QStringLiteral("NewTitle"),
+                QStringLiteral("local manifest carries the new name"));
+    ok &= check(nameInLibrary() == QStringLiteral("NewTitle"),
+                QStringLiteral("library display name refreshed to the new name"));
+    return ok;
+}
+
 inline bool testConflictKeepBoth()
 {
     qDebug() << "=== Integration: conflict resolved by keeping both ===";
@@ -1769,6 +1825,7 @@ inline bool runAllTests()
     success &= testPdfLibraryFindsOrphans();
     success &= testEmptyRemotePdfIsRepaired();
     success &= testRemoteEditPullsDown();
+    success &= testRenamedTitlePropagatesToLibrary();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();
     success &= testAuthFailure();
