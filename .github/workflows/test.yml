@@ -1,9 +1,14 @@
 name: SpeedyNote Unit Tests
 
-# Offscreen unit tests on Linux. Runs the same core suites the desktop build
-# exposes via `speedynote --test-*`. Test code is compiled in only when
-# ENABLE_DEBUG_OUTPUT=ON, so this job deliberately builds a Debug tree rather
-# than reusing the Release release-build workflows.
+# Offscreen unit tests on macOS. Runs the same core suites the local desktop
+# build exposes via `speedynote --test-*`. Test code is compiled in only when
+# ENABLE_DEBUG_OUTPUT=ON, so this job builds a Debug tree rather than reusing
+# the Release release-build workflows.
+#
+# macOS is deliberate: the format-bar / font-combobox suites depend on a full
+# system font stack, which the Linux offscreen container does not provide
+# (they fail there with "font selector had no alternate family" regardless of
+# code changes). macOS matches the environment the app actually ships to.
 on:
   push:
     branches:
@@ -22,62 +27,65 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  QT_VERSION: 6.9.3
+  MUPDF_VERSION: 1.24.10
+  HOMEBREW_NO_AUTO_UPDATE: 1
+
 jobs:
   unit-tests:
-    name: Offscreen unit tests (Linux)
-    runs-on: ubuntu-24.04
-    container:
-      image: debian:12-slim
-    timeout-minutes: 60
+    name: Offscreen unit tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 90
 
     steps:
-      - name: Install build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates \
-            git \
-            curl \
-            file \
-            build-essential \
-            cmake \
-            pkg-config \
-            qt6-base-dev \
-            qt6-tools-dev \
-            libqt6svg6-dev \
-            libasound2-dev \
-            libmupdf-dev \
-            libharfbuzz-dev \
-            libfreetype-dev \
-            libjpeg-dev \
-            libopenjp2-7-dev \
-            libjbig2dec0-dev \
-            libgumbo-dev \
-            libmujs-dev
-
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Build static libmujs from source (avoids SONAME drift)
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          cache: true
+          cache-key-prefix: qt-macos-tests-${{ env.QT_VERSION }}
+
+      - name: Setup Qt environment
         run: |
-          # Same rationale as build-linux.yml: pin mujs 1.3.4 to match Debian
-          # 12's libmupdf.a, and replace libmujs-dev's .so handle with the .a
-          # so find_library resolves to the static archive.
-          git clone --depth 1 -b 1.3.4 https://github.com/ccxvii/mujs.git /tmp/mujs
-          make -C /tmp/mujs -j"$(nproc)" HAVE_READLINE=no build/release/libmujs.a
-          ARCH_TRIPLET=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
-          rm -f "/usr/lib/$ARCH_TRIPLET/libmujs.so"
-          install -Dm644 /tmp/mujs/build/release/libmujs.a \
-            "/usr/lib/$ARCH_TRIPLET/libmujs.a"
+          set -euo pipefail
+          echo "SPEEDYNOTE_QT_PREFIX=${QT_ROOT_DIR}" >> $GITHUB_ENV
+          echo "${QT_ROOT_DIR}/bin" >> $GITHUB_PATH
+
+      - name: Record toolchain identity
+        id: toolchain
+        run: |
+          set -euo pipefail
+          XCODE_RAW=$(xcodebuild -version)
+          XCODE_LINE=${XCODE_RAW%%$'\n'*}
+          echo "xcode=${XCODE_LINE##* }" >> "$GITHUB_OUTPUT"
+
+      - name: Restore MuPDF cache
+        id: cache-mupdf
+        uses: actions/cache@v4
+        with:
+          path: macos/mupdf-build
+          key: macos-mupdf-${{ env.MUPDF_VERSION }}-tests-xcode${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('macos/build-mupdf.sh') }}
+
+      - name: Build MuPDF (skipped on cache hit)
+        if: steps.cache-mupdf.outputs.cache-hit != 'true'
+        run: ./macos/build-mupdf.sh
 
       - name: Configure (tests enabled)
         run: |
+          set -euo pipefail
           cmake -S . -B build-tests \
             -DCMAKE_BUILD_TYPE=Debug \
-            -DENABLE_DEBUG_OUTPUT=ON
+            -DENABLE_DEBUG_OUTPUT=ON \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
 
       - name: Build
-        run: cmake --build build-tests --parallel "$(nproc)"
+        run: cmake --build build-tests --parallel "$(sysctl -n hw.ncpu)"
 
       - name: Run offscreen unit tests
         shell: bash

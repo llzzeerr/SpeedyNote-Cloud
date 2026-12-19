@@ -6,9 +6,12 @@
 #include "../core/Page.h"
 
 #include <QDebug>
+#include <QDir>
 #include <QFontInfo>
 #include <QImage>
 #include <QPainter>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextFragment>
@@ -495,6 +498,78 @@ inline bool testDerivedHeightRecovery()
     return ok;
 }
 
+inline bool testTextStylePresets()
+{
+    QTemporaryDir dir;
+    if (!dir.isValid())
+        return require(false, "could not create temp dir for style presets");
+    const QString path = dir.path() + QStringLiteral("/settings");
+    QDir().mkpath(path);
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, path);
+    QSettings::setDefaultFormat(QSettings::NativeFormat);
+
+    bool ok = true;
+    // Default mode is Auto; presets start empty.
+    ok &= require(TextBoxObject::textStyleMode() == TextBoxObject::TextStyleMode::Auto,
+                  "default text style mode must be Auto");
+    ok &= require(TextBoxObject::activeStylePresetIndex() == 0,
+                  "default active preset must be 0");
+
+    // Save three full presets with distinct values.
+    TextBoxObject::DefaultTextStyle p0;
+    p0.fontFamily = QStringLiteral("Menlo");
+    p0.fontSize = 22.0;
+    p0.fontColor = QColor(11, 22, 33);
+    p0.backgroundColor = QColor(200, 210, 220);
+    p0.backgroundOpacity = 123;
+    p0.showBorder = false;
+    TextBoxObject::saveStylePreset(0, p0);
+
+    TextBoxObject::DefaultTextStyle p1;
+    p1.fontSize = 30.0;
+    p1.showBorder = true;
+    TextBoxObject::saveStylePreset(1, p1);
+
+    TextBoxObject::DefaultTextStyle loaded0 = TextBoxObject::loadStylePreset(0);
+    ok &= require(loaded0.fontFamily == QStringLiteral("Menlo")
+                      && qFuzzyCompare(loaded0.fontSize, 22.0)
+                      && loaded0.fontColor == QColor(11, 22, 33)
+                      && loaded0.backgroundOpacity == 123
+                      && !loaded0.showBorder,
+                  "preset 0 must round-trip all style fields");
+    ok &= require(qFuzzyCompare(TextBoxObject::loadStylePreset(1).fontSize, 30.0),
+                  "preset 1 must keep its own size");
+
+    // Auto mode: "last used" style is independent of presets.
+    TextBoxObject::DefaultTextStyle autoStyle;
+    autoStyle.fontSize = 18.0;
+    TextBoxObject::saveDefaultStyle(autoStyle);
+    ok &= require(qFuzzyCompare(TextBoxObject::loadDefaultStyle().fontSize, 18.0),
+                  "Auto mode must use the last-used style");
+
+    // Fixed mode: loadDefaultStyle returns the active preset, ignoring auto.
+    TextBoxObject::setActiveStylePresetIndex(0);
+    TextBoxObject::setTextStyleMode(TextBoxObject::TextStyleMode::Fixed);
+    const TextBoxObject::DefaultTextStyle fixed = TextBoxObject::loadDefaultStyle();
+    ok &= require(fixed.fontFamily == QStringLiteral("Menlo")
+                      && qFuzzyCompare(fixed.fontSize, 22.0),
+                  "Fixed mode must use the active preset, not the last-used style");
+
+    // Switching the active preset changes what Fixed mode produces.
+    TextBoxObject::setActiveStylePresetIndex(1);
+    ok &= require(qFuzzyCompare(TextBoxObject::loadDefaultStyle().fontSize, 30.0),
+                  "changing active preset must change the Fixed style");
+
+    // Index is clamped.
+    TextBoxObject::setActiveStylePresetIndex(99);
+    ok &= require(TextBoxObject::activeStylePresetIndex() == 2,
+                  "active preset index must clamp to the last slot");
+
+    // Restore Auto for any later tests in this process.
+    TextBoxObject::setTextStyleMode(TextBoxObject::TextStyleMode::Auto);
+    return ok;
+}
+
 inline bool runAllTests()
 {
     qDebug() << "=== TextBoxObject tests ===";
@@ -506,6 +581,8 @@ inline bool runAllTests()
     ok &= testLegacyUpgradeAndState();
     ok &= testSearchAndLinkGeometry();
     ok &= testChromeAndSuppressedTextRendering();
+    // Last: this test redirects the global QSettings store to a temp dir.
+    ok &= testTextStylePresets();
     qDebug() << (ok ? "All TextBoxObject tests passed."
                     : "TextBoxObject tests FAILED.");
     return ok;
