@@ -1301,3 +1301,22 @@ manifest：publish-latest-json run 50448961550 success；GitHub API 实测
 - 回归测试：testTextBoxFormattingBar 内断言弹窗 view minimumWidth >= 260，且 resize 到
   紧凑布局再 reflow 后仍 >= 260。
 - 用户要求测试只走 GitHub Actions，不用本地电脑跑。改完推送后由 CI 验证。
+
+【字体下拉弹窗宽度修复 + 发布 v35 —— 2026-12-19 下午，已完成】
+- 修复提交 57bfa5d（分支 feat/ui-font-and-text-modes）：
+  TextBoxFormatBar 构造时 m_fontFamily->view()->setMinimumWidth(300)，只撑开弹窗视图，
+  闭合控件仍保持窄宽；reflowControls 不重置该视图宽度。
+  回归测试：testTextBoxFormattingBar 断言弹窗 minWidth >= 260，且 resize 到 600 宽
+  再 reflow 后仍 >= 260。
+- CI：单测 run 50452808176 success（10 套 suite 全过，viewport-unit 55 passed / 0 failed，
+  testTextBoxFormattingBar PASSED）。严格只用 GitHub Actions，未在用户本地跑测试。
+- 发布 v1.6.3-v35（tag 打在 57bfa5d）：
+  Release https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v35
+  标题：v1.6.3-v35 — 字体下拉弹窗宽度修复
+  五平台构建全部 success：Windows 50453487714 / Android 50453487756 /
+  macOS 50453487791 / iPadOS 50453487868 / Linux 50453487754。
+  资产 11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
+  manifest：publish-latest-json run 50454426425 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v35、assets=11；docs/latest.json 指向 v35。
+- 注意：本机当前安装的是 v34，v35 尚未安装到本机（用户本轮只要求查原因/修复，未要求装）。
+- 本轮仍未合并到 public/main（用户未要求）；分支与 tag 均已推送到 fork。
