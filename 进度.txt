@@ -1478,3 +1478,15 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
 - CI run 50488677282（b3b40e2）Build 失败：最外层 runSteps(collections, ...) 的 lambda
   捕获列表漏了 downloads，内层两处引用它导致编译错误（cannot be implicitly captured）。
   已在最外层 lambda 捕获列表补上 downloads。未在本地跑测试，重新推送让 CI 重建。
+
+【发布与本机更新 v1.6.3-v39 —— 2026-12-19 21:35】
+- CI run 50489240470 success（10 套 suite 全过，含新增 testRenamedTitlePropagatesToLibrary）。
+- 五平台构建全部 success，11 个资产齐全；tag v1.6.3-v39 已推送 fork public。
+- release body 起初为空，已手工补写：问题/根因/修复/验证 + 11 资产 SHA-256 表格。
+  GitHub API 的 assets[].digest 直接给出 sha256，无需下载 600MB 资产计算（比之前 gh release download 全量下载快得多）。
+- publish-latest-json.yml 因 release edited 事件自动触发（run 50492549556 success），
+  public/main 的 docs/latest.json 已自动更新到 v39。
+- 本机（Intel x86_64）更新：gh release download 只下 x86_64 dmg（58,162,022 字节），
+  SHA-256 d88a83027c6aedf9904c2b84718477e7556690ba8e4ca5b3b7bbc7e3f766bfc0 与 API digest 一致。
+  旧版备份到 /Applications/SpeedyNote-v38-backup.app，新版覆盖 /Applications/SpeedyNote.app，
+  open -a 启动验证成功（PID 796 运行中）。
