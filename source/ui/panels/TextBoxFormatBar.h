@@ -71,10 +71,17 @@ private:
     void openColorDialog(bool background);
     void updateAlignmentIcons();
     void updateSwatches();
+    void onPresetClicked(int index);
+    void updatePresetControls();
+    /// Build a DefaultTextStyle from the current control values.
+    TextBoxObject::DefaultTextStyle currentStyleFromControls() const;
 
     QVBoxLayout* m_rootLayout = nullptr;
     QHBoxLayout* m_primaryRow = nullptr;
     QHBoxLayout* m_secondaryRow = nullptr;
+    QHBoxLayout* m_presetRow = nullptr;
+    QButtonGroup* m_presetGroup = nullptr;
+    QToolButton* m_styleModeToggle = nullptr;
     QLabel* m_sizeLabel = nullptr;
     QLabel* m_opacityLabel = nullptr;
     bool m_compactLayout = false;

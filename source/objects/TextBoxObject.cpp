@@ -551,7 +551,16 @@ TextBoxObject::DefaultTextStyle TextBoxObject::loadDefaultStyle()
 void TextBoxObject::saveDefaultStyle(const DefaultTextStyle& style)
 {
     QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
-    writeStyleToSettings(settings, QStringLiteral("text/default"), style);
+    writeStyleToSettings(settings, QStringLiteral("text/default/"), style);
+    // In Fixed mode the active preset IS the effective default, so a format-
+    // bar edit must flow back into it; otherwise the user changes the style of
+    // the current box but new boxes keep the old preset.
+    if (textStyleMode() == TextStyleMode::Fixed) {
+        writeStyleToSettings(
+            settings,
+            QStringLiteral("text/stylePreset%1/").arg(activeStylePresetIndex()),
+            style);
+    }
 }
 
 QVector<QRectF> TextBoxLayoutResult::findTextRects(
