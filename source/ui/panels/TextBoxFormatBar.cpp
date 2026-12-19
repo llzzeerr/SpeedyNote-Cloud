@@ -9,39 +9,18 @@
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFontComboBox>
-#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QResizeEvent>
-#include <QSettings>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
 #include <QToolButton>
-
-namespace {
-// Font popup width is user-adjustable. 0 means auto (fit the longest family
-// name on this platform); a saved positive value overrides it. Bounds keep a
-// drag from collapsing the popup or spanning the whole screen.
-constexpr int kFontPopupWidthMin = 220;
-constexpr int kFontPopupWidthMax = 1400;
-constexpr int kFontPopupGripPx = 14;
-const char* const kFontPopupWidthKey = "text/fontPopupWidth";
-
-int fontPopupMouseX(QMouseEvent* event)
-{
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    return qRound(event->position().x());
-#else
-    return event->pos().x();
-#endif
-}
-} // namespace
 
 TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     : QWidget(parent)
@@ -91,12 +70,12 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_fontFamily->setAccessibleName(tr("Font family"));
     m_fontFamily->installEventFilter(this);
     // The combo itself stays narrow to fit the floating bar (see
-    // reflowControls). The drop-down popup is sized separately when it shows:
-    // auto-fit to the longest family name, or a width the user dragged to.
-    // The view and its viewport are filtered so the right edge can be dragged.
+    // reflowControls), but Qt sizes the drop-down popup from this view's
+    // sizeHint. Give the popup its own minimum width so long family names
+    // ("PingFang SC", "Helvetica Neue", ...) are not elided, without widening
+    // the closed control.
+    m_fontFamily->view()->setMinimumWidth(300);
     m_fontFamily->view()->installEventFilter(this);
-    if (QWidget* viewport = m_fontFamily->view()->viewport())
-        viewport->installEventFilter(this);
     // QFontComboBox is editable, so keystrokes land on its internal line edit
     // rather than the combo. Without this the bar's Escape and Ctrl+Enter
     // contract silently stops working while the user types a font name.
@@ -500,9 +479,6 @@ bool TextBoxFormatBar::eventFilter(QObject* watched, QEvent* event)
     if (watched == m_fontFamily->view()) {
         if (event->type() == QEvent::Show) {
             m_fontChoiceActivated = false;
-            // Qt may finalise the popup geometry after show(); apply on the
-            // next event-loop turn so our width wins.
-            QTimer::singleShot(0, this, [this]() { applyFontPopupWidth(); });
         } else if (event->type() == QEvent::Hide && !m_closingPopups
                    && m_interactionActive) {
             // Keyboard browsing previews each font it passes over, so a popup
@@ -513,42 +489,6 @@ bool TextBoxFormatBar::eventFilter(QObject* watched, QEvent* event)
             QTimer::singleShot(0, this, [this]() {
                 finishInteraction(m_fontChoiceActivated);
             });
-        }
-    }
-
-    // Drag the popup's right edge to resize it. The viewport is the widget
-    // that receives mouse events inside the drop-down list.
-    if (watched == m_fontFamily->view()->viewport()
-        && (event->type() == QEvent::MouseButtonPress
-            || event->type() == QEvent::MouseMove
-            || event->type() == QEvent::MouseButtonRelease)) {
-        QWidget* popup = m_fontFamily->view()->window();
-        auto* mouse = static_cast<QMouseEvent*>(event);
-        const int x = fontPopupMouseX(mouse);
-
-        if (event->type() == QEvent::MouseButtonPress) {
-            const QWidget* vp = m_fontFamily->view()->viewport();
-            if (mouse->button() == Qt::LeftButton && popup
-                && x >= vp->width() - kFontPopupGripPx) {
-                m_fontPopupResizing = true;
-                m_fontPopupDragStartX = x;
-                m_fontPopupDragStartWidth = popup->width();
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseMove && m_fontPopupResizing) {
-            if (popup) {
-                const int width = fontPopupWidthFromDrag(
-                    m_fontPopupDragStartWidth, x - m_fontPopupDragStartX);
-                popup->setMinimumWidth(width);
-                popup->resize(width, popup->height());
-            }
-            return true;
-        } else if (event->type() == QEvent::MouseButtonRelease
-                   && m_fontPopupResizing) {
-            m_fontPopupResizing = false;
-            if (popup)
-                saveFontPopupWidth(popup->width());
-            return true;
         }
     }
     if (event->type() == QEvent::KeyPress) {
@@ -807,53 +747,4 @@ void TextBoxFormatBar::updatePresetControls()
     const int active = TextBoxObject::activeStylePresetIndex();
     if (auto* button = m_presetGroup->button(active))
         button->setChecked(true);
-}
-
-int TextBoxFormatBar::clampFontPopupWidth(int width)
-{
-    return qBound(kFontPopupWidthMin, width, kFontPopupWidthMax);
-}
-
-int TextBoxFormatBar::fontPopupWidthFromDrag(int startWidth, int deltaX)
-{
-    return clampFontPopupWidth(startWidth + deltaX);
-}
-
-int TextBoxFormatBar::loadFontPopupWidth()
-{
-    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
-    const int saved = settings.value(QLatin1String(kFontPopupWidthKey), 0).toInt();
-    return saved > 0 ? clampFontPopupWidth(saved) : 0;
-}
-
-void TextBoxFormatBar::saveFontPopupWidth(int width)
-{
-    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
-    // 0 means "auto"; only clamp a real override so it cannot collapse or
-    // span the screen.
-    settings.setValue(QLatin1String(kFontPopupWidthKey),
-                      width > 0 ? clampFontPopupWidth(width) : 0);
-    settings.sync();
-}
-
-void TextBoxFormatBar::applyFontPopupWidth()
-{
-    if (!m_fontFamily || !m_fontFamily->view())
-        return;
-    QWidget* popup = m_fontFamily->view()->window();
-    if (!popup || popup == this)
-        return;
-
-    int width = loadFontPopupWidth();
-    if (width <= 0) {
-        // Auto: fit the widest family name on this platform plus room for the
-        // scroll bar and the drag grip.
-        QFontMetrics metrics(m_fontFamily->font());
-        int widest = 0;
-        for (int i = 0; i < m_fontFamily->count(); ++i)
-            widest = qMax(widest, metrics.horizontalAdvance(m_fontFamily->itemText(i)));
-        width = clampFontPopupWidth(widest + 2 * kFontPopupGripPx + 24);
-    }
-    popup->setMinimumWidth(width);
-    popup->resize(width, popup->height());
 }

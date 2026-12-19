@@ -1322,9 +1322,7 @@ public:
             "text/styleMode", "text/activeStylePreset",
             "text/stylePreset0/fontSize", "text/stylePreset0/fontFamily",
             "text/stylePreset0/fontColor", "text/stylePreset0/backgroundColor",
-            "text/stylePreset0/backgroundOpacity", "text/stylePreset0/showBorder",
-            // Font popup width is persisted globally; tests must not leak it.
-            "text/fontPopupWidth" };
+            "text/stylePreset0/backgroundOpacity", "text/stylePreset0/showBorder" };
         QList<bool> m_had;
         QList<QVariant> m_values;
     };
@@ -1975,7 +1973,6 @@ public:
             printf("FAILED: %s\n", message);
             return false;
         };
-        ScopedCleanDefaultTextStyle cleanDefaults;
         auto doc = Document::createNew("Text formatting");
         DocumentViewport viewport;
         viewport.resize(1100, 820);
@@ -2008,24 +2005,17 @@ public:
             || fontControl->currentFont().family().isEmpty()
             || !box->fontFamily.isEmpty())
             return fail("platform font list/default fallback was invalid");
-        // Font dropdown width is user-adjustable: verify clamp, drag maths and
-        // persistence round-trip. The popup itself is sized from these values
-        // when it shows, independent of the closed combo's capped width.
-        if (!fontControl->view())
-            return fail("font combo had no popup view");
-        if (TextBoxFormatBar::clampFontPopupWidth(50) != 220
-            || TextBoxFormatBar::clampFontPopupWidth(5000) != 1400
-            || TextBoxFormatBar::clampFontPopupWidth(640) != 640)
-            return fail("font popup width clamp was wrong");
-        if (TextBoxFormatBar::fontPopupWidthFromDrag(600, 80) != 680
-            || TextBoxFormatBar::fontPopupWidthFromDrag(600, -1000) != 220)
-            return fail("font popup drag width was wrong");
-        TextBoxFormatBar::saveFontPopupWidth(520);
-        if (TextBoxFormatBar::loadFontPopupWidth() != 520)
-            return fail("font popup width did not persist");
-        TextBoxFormatBar::saveFontPopupWidth(0);
-        if (TextBoxFormatBar::loadFontPopupWidth() != 0)
-            return fail("font popup auto width did not persist");
+        // Font dropdown popup must be wide enough to show full family names,
+        // independent of the closed combo's capped width in compact layout.
+        if (!fontControl->view()
+            || fontControl->view()->minimumWidth() < 260)
+            return fail("font dropdown popup too narrow for family names");
+        viewport.resize(600, 820);
+        viewport.m_textBoxFormatBar->reflowControls();
+        if (fontControl->view()->minimumWidth() < 260)
+            return fail("compact reflow reset font dropdown popup width");
+        viewport.resize(1100, 820);
+        viewport.m_textBoxFormatBar->reflowControls();
         int alternateFontIndex = -1;
         for (int i = 0; i < fontControl->count(); ++i) {
             if (fontControl->itemText(i).compare(

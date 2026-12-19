@@ -1375,3 +1375,14 @@ manifest：publish-latest-json run 50461501091 success；GitHub API 实测
   再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
 - 启动验证通过：open -a 后进程 PID 58361（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
   进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+
+【回退 v36 拖动宽度改动 —— 2026-12-19 16:42】
+- 用户反馈：v36 的"拖动下拉列表右边缘调整宽度"实际拖动无效，要求回退本次改动。
+- 用户猜测原因：slider（滚动条）挡住了最右侧。代码分析确认属实：拖动 grip 判定的是
+  viewport 最右 14px（x >= vp->width()-kFontPopupGripPx），但字体列表很长时右侧出现
+  垂直滚动条（约 15-17px）盖住这条区域，鼠标事件被滚动条消费，到不了安装过滤器的
+  viewport，press 分支永不触发，故拖动无效。
+- 处理：将 TextBoxFormatBar.h/.cpp 与 DocumentViewportTests.h 回退到 v1.6.3-v35 状态，
+  恢复固定 300px 弹窗宽度（setMinimumWidth(300)），移除全部拖动/持久化逻辑。
+  进度.txt 保留历史，仅追加本条回退记录。
+- 待 CI 验证后发 v1.6.3-v37 并更新本机。严格只用 GitHub Actions 跑测试。
