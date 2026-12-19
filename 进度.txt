@@ -1278,3 +1278,15 @@ manifest：publish-latest-json run 50448961550 success；GitHub API 实测
   releases/latest tag=v1.6.3-v34、assets=11；docs/latest.json 已指向 v34。
 注意：本次未合并到 public/main（用户本轮未要求）；feature 分支与 tag 均已推送。
 ```
+
+【本机下载安装 v34 —— 2026-12-19 13:49】
+用户要求"为我更新 mac 的 speedynote"。本机 Intel Mac（x86_64 / macOS 15.7.9）。
+- 从 v1.6.3-v34 release 下载 SpeedyNote_v1.6.3-v34_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 本地计算与 release 记录完全一致：
+  350aed6e90ea286c90c04326ef108fa23311aeab0ac4e69677113a7658a36a4e。
+- 下载包无 quarantine 属性（gh 命令行下载），安装后无需去系统设置放行。
+- 旧版 v33 备份到 ~/Downloads/SpeedyNote-old-backup-v33.app（98M，未删除）。
+- 用 /usr/bin/trash 将 /Applications/SpeedyNote.app 旧版移入废纸篓（可恢复），
+  再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过：open -a 后进程 PID 25830（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
+  注意进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
