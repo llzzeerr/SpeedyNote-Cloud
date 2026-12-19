@@ -648,6 +648,10 @@ void Launcher::setupTimeline()
     m_listModeBtn->setCheckable(true);
     m_listModeBtn->setText(tr("List"));
     m_listModeBtn->setToolTip(tr("Show notebooks as file-manager rows"));
+    // Notebooks are always shown as file-manager rows now. The thumbnail grid
+    // is retired, so keep the button object (tests and late code still find it)
+    // but take it out of the toolbar entirely.
+    m_listModeBtn->setVisible(false);
     timelineTools->addWidget(m_listModeBtn);
 
     m_pdfLibraryBtn = new QToolButton(m_timelineView);
@@ -749,40 +753,30 @@ void Launcher::setupTimeline()
     });
 
     {
+        // Rows are now the only notebook view. The thumbnail grid is retired,
+        // so the persisted list_mode / text_only keys are ignored and cleaned
+        // up: no user can end up staring at a grid with no way back.
         QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
-        const bool hasListMode = settings.contains(QStringLiteral("launcher/list_mode"));
-        // "Text only" was folded into List mode: users who had it on should
-        // keep the compact rows rather than silently getting thumbnails back.
-        const bool textOnlyLegacy =
-            settings.value(QStringLiteral("launcher/text_only"), false).toBool();
-        const bool listMode = hasListMode
-            ? settings.value(QStringLiteral("launcher/list_mode"), false).toBool()
-            : textOnlyLegacy;
-        m_listModeBtn->setChecked(listMode);
-        m_listModeBtn->setToolTip(listMode
-            ? tr("Switch back to the thumbnail grid")
-            : tr("Show notebooks as file-manager rows"));
-        m_listModeAtStartup = listMode;
-        // Delegate / view / header are wired up by applyListMode() after every
-        // widget exists (see the end of setupTimeline). Doing it here used to
-        // set the delegate's row mode without ever relaying out the view, so a
-        // persisted list_mode=true showed a checked button over an empty grid
-        // and needed two clicks to become visible.
+        if (settings.contains(QStringLiteral("launcher/list_mode"))
+            || settings.contains(QStringLiteral("launcher/text_only"))) {
+            settings.remove(QStringLiteral("launcher/list_mode"));
+            settings.remove(QStringLiteral("launcher/text_only"));
+            settings.sync();
+        }
+        if (m_listModeBtn) {
+            m_listModeBtn->setChecked(true);
+            m_listModeBtn->setVisible(false);
+        }
+        m_listModeAtStartup = true;
         if (m_cardDelegate) {
             m_cardDelegate->setTextOnly(false);
         }
-        if (hasListMode || textOnlyLegacy) {
-            settings.setValue(QStringLiteral("launcher/list_mode"), listMode);
-            settings.remove(QStringLiteral("launcher/text_only"));
-        }
     }
 
-    connect(m_listModeBtn, &QToolButton::toggled, this, [this](bool listMode) {
-        QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
-        settings.setValue(QStringLiteral("launcher/list_mode"), listMode);
-        // applyListMode() is the only place that touches the delegate/view, so
-        // startup and user toggles follow exactly the same code path.
-        applyListMode(listMode);
+    // The button is hidden and the view is fixed to rows; keep the connection
+    // only so programmatic toggles (tests, old callers) still converge on rows.
+    connect(m_listModeBtn, &QToolButton::toggled, this, [this](bool) {
+        applyListMode(true);
     });
 
     connect(m_pdfLibraryBtn, &QToolButton::clicked, this, [this]() {
@@ -992,17 +986,21 @@ void Launcher::setupTimeline()
     // Apply the persisted List mode through the same path a user toggle uses.
     // Critically this forces a model reset + doItemsLayout(), which is what
     // makes the delegate's new row sizes take effect on the very first paint.
-    applyListMode(m_listModeBtn && m_listModeBtn->isChecked());
+    applyListMode(true);
 
     rebuildFolderTree();
 }
 
-void Launcher::applyListMode(bool listMode)
+void Launcher::applyListMode(bool /*listMode*/)
 {
+    // Notebooks are permanently shown as file-manager rows. The parameter is
+    // kept for source compatibility with existing callers; the thumbnail grid
+    // is no longer reachable, so every path converges on the same row layout.
+    const bool listMode = true;
     if (m_listModeBtn) {
-        m_listModeBtn->setToolTip(listMode
-            ? tr("Switch back to the thumbnail grid")
-            : tr("Show notebooks as file-manager rows"));
+        m_listModeBtn->setChecked(true);
+        m_listModeBtn->setVisible(false);
+        m_listModeBtn->setToolTip(tr("Notebooks are shown as file-manager rows"));
     }
     if (m_cardDelegate) {
         m_cardDelegate->setRowMode(listMode);
@@ -1012,13 +1010,11 @@ void Launcher::applyListMode(bool listMode)
     }
     if (m_timelineList) {
         m_timelineList->setRowMode(listMode);
-        m_timelineList->setViewMode(listMode ? QListView::ListMode
-                                             : QListView::IconMode);
-        m_timelineList->setFlow(listMode ? QListView::TopToBottom
-                                         : QListView::LeftToRight);
-        m_timelineList->setWrapping(!listMode);
+        m_timelineList->setViewMode(QListView::ListMode);
+        m_timelineList->setFlow(QListView::TopToBottom);
+        m_timelineList->setWrapping(false);
         m_timelineList->setGridSize(QSize());
-        m_timelineList->setSpacing(listMode ? 0 : 8);
+        m_timelineList->setSpacing(0);
         // Force the view to discard cached item geometry and re-query the
         // delegate's sizeHint for the new mode. Without this the first paint
         // still uses the old (grid) sizes and rows appear empty until a second
