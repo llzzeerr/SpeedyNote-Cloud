@@ -5492,6 +5492,8 @@ bool DocumentViewport::event(QEvent* event)
                     : SN_TP_POS(SN_TOUCH_POINTS(touchEvent).first());
                 if (event->type() == QEvent::TouchBegin) {
                     m_laserTouchActive = true;
+                    // Re-apply latest laser prefs before starting the stroke.
+                    syncLaserOverlayConfig();
                     m_laserOverlay->beginStroke(pos);
                 } else if (event->type() == QEvent::TouchUpdate) {
                     if (m_laserTouchActive) m_laserOverlay->moveStroke(pos);
@@ -6382,6 +6384,9 @@ void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
     if (m_currentTool == ToolType::Laser) {
         ensureLaserOverlay();
         if (pe.type == PointerEvent::Press) {
+            // Pick up any runtime setting change (mode, color, width, fade,
+            // clear-on-new-stroke) before starting the stroke.
+            syncLaserOverlayConfig();
             m_laserOverlay->beginStroke(pe.viewportPos);
         } else if (pe.type == PointerEvent::Move) {
             m_laserOverlay->moveStroke(pe.viewportPos);
@@ -10493,14 +10498,13 @@ void DocumentViewport::ensureInlineTextBoxEditor()
             this, &DocumentViewport::cancelInlineTextEdit);
 }
 
-void DocumentViewport::ensureLaserOverlay()
+void DocumentViewport::syncLaserOverlayConfig()
 {
-    if (m_laserOverlay)
+    if (!m_laserOverlay)
         return;
-    m_laserOverlay = new LaserOverlay(this);
-    m_laserOverlay->setGeometry(rect());
-    m_laserOverlay->raise();
-    // Translate the app-wide static config into the overlay's own config.
+    // Re-read the app-wide static config every time. The control panel calls
+    // setLaserConfig() at runtime (e.g. toggling "Clear previous trail when a
+    // new stroke starts"), and the overlay must not keep a stale copy.
     LaserOverlay::Config cfg;
     cfg.mode = s_laserConfig.mode == 1
         ? LaserOverlay::Mode::Dot : LaserOverlay::Mode::Trail;
@@ -10509,6 +10513,16 @@ void DocumentViewport::ensureLaserOverlay()
     cfg.fadeMs = LaserOverlay::normalizeFadeMs(s_laserConfig.fadeSeconds);
     cfg.clearOnNextStroke = s_laserConfig.clearOnNextStroke;
     m_laserOverlay->setConfig(cfg);
+}
+
+void DocumentViewport::ensureLaserOverlay()
+{
+    if (m_laserOverlay)
+        return;
+    m_laserOverlay = new LaserOverlay(this);
+    m_laserOverlay->setGeometry(rect());
+    m_laserOverlay->raise();
+    syncLaserOverlayConfig();
     // Beam data lives in the overlay but is painted by THIS viewport's painter
     // (see paintEvent). Any beam change asks the viewport to repaint.
     connect(m_laserOverlay, &LaserOverlay::repaintNeeded,

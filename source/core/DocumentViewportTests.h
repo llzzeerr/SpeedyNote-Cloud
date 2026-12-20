@@ -8036,6 +8036,46 @@ public:
         return true;
     }
 
+    /**
+     * @brief "Clear previous trail when a new stroke starts" must actually
+     *        drop the old beams when enabled, and keep them when disabled.
+     */
+    static bool testLaserClearOnNextStroke()
+    {
+        QWidget host;
+        LaserOverlay overlay(&host);
+
+        LaserOverlay::Config cfg;
+        cfg.mode = LaserOverlay::Mode::Trail;
+        cfg.clearOnNextStroke = true;
+        overlay.setConfig(cfg);
+
+        // First stroke, lifted -> a fading trail exists.
+        overlay.beginStroke(QPointF(10, 10));
+        overlay.moveStroke(QPointF(40, 40));
+        overlay.endStroke();
+        if (overlay.beamCount() != 1) return false;
+
+        // Second stroke with clear-on-next ON -> old trail removed, so only
+        // the new in-flight beam exists (count stays 1, not 2).
+        overlay.beginStroke(QPointF(80, 80));
+        if (!overlay.isDrawing()) return false;
+        if (overlay.beamCount() != 1) return false;
+        overlay.endStroke();
+
+        // Disable the option: a new stroke must KEEP the existing trail.
+        cfg.clearOnNextStroke = false;
+        overlay.setConfig(cfg);
+        if (overlay.beamCount() != 1) return false;
+        overlay.beginStroke(QPointF(120, 120));
+        overlay.endStroke();
+        if (overlay.beamCount() != 2) return false;  // old kept + new
+
+        overlay.clearAll();
+        if (overlay.beamCount() != 0) return false;
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -8065,6 +8105,7 @@ public:
         runTest(testPanRenderPath, "testPanRenderPath");
         runTest(testLaserPointerLogic, "testLaserPointerLogic");
         runTest(testLaserDoesNotEraseBackingStore, "testLaserDoesNotEraseBackingStore");
+        runTest(testLaserClearOnNextStroke, "testLaserClearOnNextStroke");
         runTest(testObjectAlternateMouseMode, "testObjectAlternateMouseMode");
         runTest(testObjectGestureCancellation, "testObjectGestureCancellation");
         runTest(testObjectPageContainment, "testObjectPageContainment");

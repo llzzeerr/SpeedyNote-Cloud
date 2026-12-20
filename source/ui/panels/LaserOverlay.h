@@ -63,6 +63,7 @@ public:
 
     bool hasBeams() const { return !m_beams.isEmpty(); }
     bool isDrawing() const { return m_drawing; }
+    int beamCount() const { return m_beams.size(); }  ///< For regression tests
 
     // ---- App-wide persisted config (QSettings "laser/*") ----
     static Config loadConfigFromSettings();

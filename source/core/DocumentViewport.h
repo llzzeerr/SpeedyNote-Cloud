@@ -2324,6 +2324,7 @@ public:
     // ===== Laser Pointer overlay =====
     void ensureLaserOverlay();
     void clearLaserOverlay();
+    void syncLaserOverlayConfig();  ///< Re-apply latest app-wide laser prefs to the live overlay
 
     /// Create the text-format bar and inline editor on the first idle event-loop
     /// turn so the first text input does not pay the one-off QFontComboBox
