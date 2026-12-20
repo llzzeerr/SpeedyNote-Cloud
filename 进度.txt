@@ -1571,3 +1571,35 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   SHA-256 f43ecff0c72b503f203663d62ebb996f9e509ffd193712fd6bc99650f53e06d5 与 API digest 一致。
   关闭旧进程 → 备份 v40 到 /Applications/SpeedyNote-v40-backup.app → 覆盖安装 → 去 quarantine，
   架构 x86_64 正确；open -a 启动验证成功（PID 35636 运行中）。本机现为 v41。
+
+【激光笔两个 bug 修复 + 发布/本机更新 v1.6.3-v42 —— 2026-12-20 21:20】
+用户反馈（本机 v41）：① 用激光笔写字时 PDF 页面和已有手写笔迹消失，等激光笔淡出后才重新显示；
+② 控制面板里“Clear previous trail when a new stroke starts”按钮按下无效果。
+- 根因①：LaserOverlay 是 DocumentViewport 的 translucent 子 widget，paintEvent 里用
+  CompositionMode_Clear 清自身 backing store；在 macOS 上该 clear 穿透到父 viewport 的
+  backing store，把已绘制的 PDF/笔迹擦成透明，overlay 隐藏后 viewport 重绘才恢复。
+- 修复①：LaserOverlay 改为“隐藏的纯状态容器”（不再设 WA_TranslucentBackground/NoSystemBackground，
+  永不 setVisible），paintEvent 改为 paintBeams(QPainter&) 由 viewport 用自己的 painter 调用；
+  DocumentViewport::paintEvent 在 QPainter 创建后放一个 RAII guard（LaserInkGuard），
+  覆盖所有 fast-path 提前返回路径，把激光笔绘制在刚画好的 PDF/笔迹之上（SourceOver）。
+  beam 数据变化通过 repaintNeeded 信号请求 viewport update()。
+- 根因②：ControlPanelDialog 运行时调 setLaserConfig() 只更新静态 s_laserConfig，
+  但 m_laserOverlay 的 m_config 只在 create（ensureLaserOverlay）时拷贝一次，之后陈旧；
+  故 clearOnNextStroke（以及 mode/color/width/fade）改动要重启才生效。
+- 修复②：DocumentViewport 新增 syncLaserOverlayConfig()，在鼠标/触控笔的 Press 分支、
+  触摸 TouchBegin 分支于 beginStroke 前调用，每次新笔画都用最新静态配置，改动即时生效。
+- 测试：DocumentViewportTests.h 新增 testLaserDoesNotEraseBackingStore（断言 overlay 不再持有
+  translucent/opaque backing store、保持隐藏、生命周期信号正常）与 testLaserClearOnNextStroke
+  （beamCount 精确验证：开=新笔画清旧 trail 保持 1 条、关=保留变 2 条）；LaserOverlay 加 beamCount() 只读访问器。
+- CI：两次 push 到 feat/ui-font-and-text-modes 的 test.yml 均 success（run 50626519994、50627308562），
+  最新 59 passed / 0 failed。严格遵守：不在本地跑测试，只用 GitHub Actions。
+- 发布 v1.6.3-v42：提交 3b66a86（修复①）+ bf8bdb1（修复②），tag v1.6.3-v42 推送 fork public，
+  五平台构建全部 success（Android 50627907073 / macOS 50627907051 / Linux 50627907007 /
+  iPadOS 50627907006 / Windows 50627906982），11 资产齐全。
+- release body 已补写（两个 bug 说明 + 11 资产 SHA-256，取 GitHub API assets[].digest）。
+- publish-latest-json.yml 未随 release 自动触发，手动 workflow_dispatch（run 50628849724）success，
+  public/main 的 docs/latest.json 已指向 v42（11 资产）。
+- 本机 Intel x86_64 更新：gh release download 下 x86_64 dmg（55MB），
+  SHA-256 de27f85821cb822ca447f18c16f72fe2ad92ff425633b07d23c472be104766cb 与 API digest 一致。
+  备份 v41 到 /Applications/SpeedyNote-v41-backup.app → 覆盖安装 → 去 quarantine → killall 旧进程后
+  重新 open -a 启动，新 PID 68759 运行中。本机现为 v42。
