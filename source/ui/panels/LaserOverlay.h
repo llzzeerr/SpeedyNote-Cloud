@@ -7,13 +7,22 @@
 #include <QString>
 #include <QTimer>
 
+class QPainter;
+
 // ============================================================================
 // LaserOverlay - temporary presentation ink drawn above the document
 // ============================================================================
-// A transparent, mouse-transparent child widget of DocumentViewport. It owns
-// its own paint + fade timer, so it never touches the viewport's paint fast
-// paths (cachedFrame gesture blits). Input is captured by the viewport's
-// existing pointer/touch pipeline and forwarded here.
+// A state container (child QObject of DocumentViewport) that owns the beam
+// data and its fade timer. It deliberately NEVER paints into its own widget
+// backing store: doing so required CompositionMode_Clear on a translucent
+// CHILD widget, which punched through to the parent viewport's backing store
+// and erased the PDF page and strokes underneath (they only reappeared once
+// the overlay hid and the viewport repainted).
+//
+// Instead, the viewport calls paintBeams() with its own painter as the last
+// step of paintEvent, so the ink composites on top of freshly drawn content.
+// Input is captured by the viewport's existing pointer/touch pipeline and
+// forwarded here.
 //
 // Visual: a three-layer "light column" per point — white hot core, red body,
 // red halo fading to transparent. Strokes are NOT part of the document: no
@@ -43,6 +52,11 @@ public:
     void endStroke();
     void clearAll();
 
+    // Paint all live beams on the GIVEN painter (the viewport's painter).
+    // The caller must invoke this as the last step of its paintEvent, after
+    // the document/ink has been drawn, so laser ink sits on top.
+    void paintBeams(QPainter& painter) const;
+
     // Per-instance config (kept in sync with the app-wide static config).
     void setConfig(const Config& config) { m_config = config; }
     Config config() const { return m_config; }
@@ -66,8 +80,9 @@ public:
     static QString modeKey(Mode mode);
     static qreal beamAlpha(qint64 bornMs, qint64 nowMs, int fadeMs, bool fading);
 
-protected:
-    void paintEvent(QPaintEvent* event) override;
+signals:
+    // Emitted whenever the beam set changes and the viewport must repaint.
+    void repaintNeeded();
 
 private:
     struct Beam {

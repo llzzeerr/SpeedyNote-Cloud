@@ -3281,7 +3281,23 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     QPainter painter(this);
     // Note: Antialiasing is deferred until after gesture fast paths.
     // Gesture paths only blit cached pixmaps and don't need it.
-    
+
+    // Laser ink is painted with THIS painter, on top of whatever path below
+    // draws, so it composites over a freshly rendered PDF/ink frame instead of
+    // a separate translucent child widget whose CompositionMode_Clear tore a
+    // transparent hole through the parent backing store. The guard runs on
+    // every early-return fast path as well as the normal render path.
+    struct LaserInkGuard {
+        DocumentViewport* self;
+        QPainter& painter;
+        ~LaserInkGuard() {
+            if (self->m_laserOverlay && self->m_laserOverlay->hasBeams()) {
+                self->m_laserOverlay->paintBeams(painter);
+            }
+        }
+    };
+    LaserInkGuard laserInkGuard{this, painter};
+
     // ========== FAST PATH: Viewport Gesture (Zoom or Pan) ==========
     // During viewport gestures, draw transformed cached frame instead of re-rendering.
     // This provides smooth FPS during rapid zoom/pan operations.
@@ -10493,6 +10509,10 @@ void DocumentViewport::ensureLaserOverlay()
     cfg.fadeMs = LaserOverlay::normalizeFadeMs(s_laserConfig.fadeSeconds);
     cfg.clearOnNextStroke = s_laserConfig.clearOnNextStroke;
     m_laserOverlay->setConfig(cfg);
+    // Beam data lives in the overlay but is painted by THIS viewport's painter
+    // (see paintEvent). Any beam change asks the viewport to repaint.
+    connect(m_laserOverlay, &LaserOverlay::repaintNeeded,
+            this, [this]() { update(); });
 }
 
 void DocumentViewport::clearLaserOverlay()

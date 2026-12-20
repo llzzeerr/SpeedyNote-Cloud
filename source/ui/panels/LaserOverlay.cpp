@@ -13,13 +13,13 @@ LaserOverlay::Config LaserOverlay::s_appConfig = LaserOverlay::Config();
 LaserOverlay::LaserOverlay(QWidget* parent)
     : QWidget(parent)
 {
-    // Pure overlay: never intercept input, transparent backing store so the
-    // document shows through, and a fresh clear each paint to avoid stale ink.
+    // This object is a state container only. It never paints into its own
+    // widget backing store: a translucent CHILD widget with CompositionMode_Clear
+    // punches through to the parent viewport and erases the PDF/ink underneath.
+    // The viewport paints the beams with its own painter at the end of its
+    // paintEvent instead. Stay hidden and mouse-transparent at all times.
+    hide();
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    setAttribute(Qt::WA_TranslucentBackground, true);
-    setAttribute(Qt::WA_NoSystemBackground, true);
-    setAutoFillBackground(false);
-    setVisible(false);
 
     m_config = s_appConfig;
 
@@ -135,8 +135,7 @@ void LaserOverlay::beginStroke(const QPointF& viewportPos)
     m_activeIndex = m_beams.size() - 1;
     m_drawing = true;
     m_fadeTimer.stop();
-    setVisible(true);
-    update();
+    emit repaintNeeded();
 }
 
 void LaserOverlay::moveStroke(const QPointF& viewportPos)
@@ -152,7 +151,7 @@ void LaserOverlay::moveStroke(const QPointF& viewportPos)
     } else {
         beam.points << viewportPos;
     }
-    update();
+    emit repaintNeeded();
 }
 
 void LaserOverlay::endStroke()
@@ -175,7 +174,7 @@ void LaserOverlay::endStroke()
     m_drawing = false;
     m_activeIndex = -1;
     if (!m_beams.isEmpty()) m_fadeTimer.start();
-    update();
+    emit repaintNeeded();
 }
 
 void LaserOverlay::clearAll()
@@ -184,8 +183,7 @@ void LaserOverlay::clearAll()
     m_drawing = false;
     m_activeIndex = -1;
     m_fadeTimer.stop();
-    setVisible(false);
-    update();
+    emit repaintNeeded();
 }
 
 void LaserOverlay::onFadeTick()
@@ -201,9 +199,9 @@ void LaserOverlay::onFadeTick()
     }
     if (m_beams.isEmpty()) {
         m_fadeTimer.stop();
-        setVisible(false);
+        emit repaintNeeded();
     } else if (changed) {
-        update();
+        emit repaintNeeded();
     }
 }
 
@@ -224,16 +222,14 @@ static void drawBeamPath(QPainter& painter, const QVector<QPointF>& points,
     }
 }
 
-void LaserOverlay::paintEvent(QPaintEvent* event)
+void LaserOverlay::paintBeams(QPainter& painter) const
 {
-    Q_UNUSED(event);
     if (m_beams.isEmpty()) return;
 
-    QPainter painter(this);
-    // Clear the whole overlay to transparent first, otherwise faded/removed
-    // beams leave stale pixels behind on the translucent backing store.
-    painter.setCompositionMode(QPainter::CompositionMode_Clear);
-    painter.fillRect(rect(), Qt::transparent);
+    // The caller's painter has already drawn the document and ink this frame.
+    // Never clear here: clearing a translucent child widget's backing store
+    // punches through to the viewport and erases the PDF/strokes underneath.
+    painter.save();
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
@@ -271,4 +267,5 @@ void LaserOverlay::paintEvent(QPaintEvent* event)
                          QColor(255, 255, 255, qRound(245 * a)));
         }
     }
+    painter.restore();
 }

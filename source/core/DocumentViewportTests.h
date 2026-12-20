@@ -35,6 +35,8 @@
 #include <QColorDialog>
 #include <QContextMenuEvent>
 #include <QMenu>
+#include <QPainter>
+#include <QPixmap>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -7980,6 +7982,60 @@ public:
         return true;
     }
 
+    /**
+     * @brief Regression: laser ink must be painted by the viewport's own
+     *        painter, never by a translucent child widget using
+     *        CompositionMode_Clear (which punched through and erased the PDF
+     *        page and strokes below while the laser was visible).
+     */
+    static bool testLaserDoesNotEraseBackingStore()
+    {
+        QWidget host;
+        host.resize(320, 240);
+
+        LaserOverlay overlay(&host);
+
+        // The overlay must never claim a translucent/no-system backing store:
+        // that is what made CompositionMode_Clear tear through to the parent.
+        if (overlay.testAttribute(Qt::WA_TranslucentBackground)) return false;
+        if (overlay.testAttribute(Qt::WA_NoSystemBackground)) return false;
+        if (overlay.testAttribute(Qt::WA_OpaquePaintEvent)) return false;
+        // It must stay invisible and mouse-transparent (paint-only state holder).
+        if (overlay.isVisible()) return false;
+        if (!overlay.testAttribute(Qt::WA_TransparentForMouseEvents)) return false;
+
+        // Stroke lifecycle drives repaint requests but never makes the widget
+        // visible or turns on a translucent backing store.
+        int repaints = 0;
+        QObject::connect(&overlay, &LaserOverlay::repaintNeeded,
+                         [&repaints]() { ++repaints; });
+
+        overlay.beginStroke(QPointF(10, 10));
+        if (!overlay.hasBeams() || !overlay.isDrawing()) return false;
+        if (repaints < 1) return false;
+        overlay.moveStroke(QPointF(20, 20));
+        overlay.endStroke();
+        if (!overlay.hasBeams()) return false;  // trail awaits fade
+
+        overlay.clearAll();
+        if (overlay.hasBeams() || overlay.isDrawing()) return false;
+        if (overlay.isVisible()) return false;
+        if (overlay.testAttribute(Qt::WA_TranslucentBackground)) return false;
+
+        // Painting the beams through an external painter must not change the
+        // host's auto-fill / backing attributes (i.e. no Clear side effects).
+        QPixmap surface(320, 240);
+        surface.fill(Qt::white);
+        {
+            QPainter p(&surface);
+            overlay.paintBeams(p);  // empty set after clearAll: no-op, no crash
+        }
+        if (host.testAttribute(Qt::WA_TranslucentBackground)) return false;
+        if (host.testAttribute(Qt::WA_NoSystemBackground)) return false;
+
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -8008,6 +8064,7 @@ public:
         runTest(testOffPagePanFromEmptySpace, "testOffPagePanFromEmptySpace");
         runTest(testPanRenderPath, "testPanRenderPath");
         runTest(testLaserPointerLogic, "testLaserPointerLogic");
+        runTest(testLaserDoesNotEraseBackingStore, "testLaserDoesNotEraseBackingStore");
         runTest(testObjectAlternateMouseMode, "testObjectAlternateMouseMode");
         runTest(testObjectGestureCancellation, "testObjectGestureCancellation");
         runTest(testObjectPageContainment, "testObjectPageContainment");
