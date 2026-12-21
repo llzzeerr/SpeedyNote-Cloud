@@ -624,6 +624,17 @@ public:
     static void setPanUsesFullRender(bool enabled) { s_panUsesFullRender = enabled; }
     static bool panUsesFullRender() { return s_panUsesFullRender; }
 
+    // ===== Zoom Render Path (v43) =====
+    /**
+     * @brief When true (default), pinch/Ctrl+wheel zoom applies each scale
+     * step to the real zoom level and re-composites the visible pages, so PDF
+     * and ink stay live throughout the gesture. When false, the legacy
+     * cached-frame fast path scales a snapshot and only renders on release.
+     * Static so the two paths can be A/B compared with the perf HUD.
+     */
+    static void setZoomUsesFullRender(bool enabled) { s_zoomUsesFullRender = enabled; }
+    static bool zoomUsesFullRender() { return s_zoomUsesFullRender; }
+
     // ===== Laser Pointer (presentation ink, not saved) =====
     /**
      * @brief App-wide laser config. Lives as a static so every viewport shares
@@ -1685,6 +1696,18 @@ public:
      * the MIME-priority policy can be regression-tested without a viewport.
      */
     static bool pastePrefersText(const QMimeData* mimeData);
+
+    /**
+     * @brief Width to give a newly pasted text box: the widest pasted line
+     * plus padding, clamped to [MINIMUM_WIDTH, maxWidth]. Unlike a click
+     * creation (fixed DEFAULT_CREATION_WIDTH), a paste must fit its content
+     * so a short line is not stranded in a wide box and a long line wraps at
+     * the page edge. Public + static for unit tests without a viewport.
+     */
+    static qreal pastedTextWidth(const QString& text,
+                                 const TextBoxObject::DefaultTextStyle& style,
+                                 qreal maxWidth);
+
     /// First local file URL in the clipboard that Qt can decode as an image,
     /// or an empty string. Non-image files (e.g. copied .docx) are ignored.
     static QString firstReadableImagePath(const QMimeData* mimeData);
@@ -3315,6 +3338,7 @@ private:
 
     // ----- Pan Render Path (v40 experiment) -----
     static inline bool s_panUsesFullRender = true;  ///< true: normal re-composite while dragging; false: legacy cached-frame fast path
+    static inline bool s_zoomUsesFullRender = true;  ///< true: normal re-composite while zooming; false: legacy cached-frame fast path
 
     // ----- Laser Pointer -----
     // Declared here, defined in the .cpp: a nested struct with default member

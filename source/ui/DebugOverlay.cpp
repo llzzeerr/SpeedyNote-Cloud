@@ -320,6 +320,10 @@ QString DebugOverlay::generatePerfInfo() const
                  .arg(DocumentViewport::panUsesFullRender()
                           ? QStringLiteral("FULL-RENDER (v40)")
                           : QStringLiteral("fast-path (legacy)"));
+    lines << QStringLiteral("Zoom: %1")
+                 .arg(DocumentViewport::zoomUsesFullRender()
+                          ? QStringLiteral("FULL-RENDER (v43)")
+                          : QStringLiteral("fast-path (legacy)"));
     lines << formatBucket("Pan:", m_heldPan);
     lines << formatBucket("Compose:", m_heldComposite);
     lines << formatBucket("Partial:", m_heldPartial);

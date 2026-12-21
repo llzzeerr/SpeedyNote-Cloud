@@ -177,21 +177,43 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_secondaryRow->addWidget(m_border);
 
     // ---- Style presets row (Auto / Fixed + three full presets) -------------
-    // Mirrors the pen/marker three-preset model: a plain click stores the
-    // current box style into that slot and switches to Fixed mode so new boxes
-    // use it. The mode toggle flips between following the last-used style
-    // (Auto) and always using the active preset (Fixed).
+    // Auto and Fixed are two explicit, exclusive buttons: clicking either one
+    // always selects that mode. The old single toggle plus "preset click ->
+    // Fixed" rule meant every preset click forced Fixed and Auto never stuck.
+    // A preset click only saves a style into its slot; it never changes mode.
     m_presetRow = new QHBoxLayout();
     m_presetRow->setContentsMargins(0, 0, 0, 0);
     m_presetRow->setSpacing(4);
     m_rootLayout->addLayout(m_presetRow);
 
-    m_styleModeToggle = new QToolButton(this);
-    m_styleModeToggle->setToolTip(tr("Auto: follow last used style. Fixed: always use the selected preset."));
-    m_styleModeToggle->setAccessibleName(tr("Text style mode"));
-    m_styleModeToggle->setMinimumHeight(30);
-    m_styleModeToggle->installEventFilter(this);
-    m_presetRow->addWidget(m_styleModeToggle);
+    m_styleModeGroup = new QButtonGroup(this);
+    m_styleModeGroup->setExclusive(true);
+    auto makeModeButton = [this](const QString& label, const QString& tip,
+                                 int id) {
+        auto* button = new QToolButton(this);
+        button->setText(label);
+        button->setToolTip(tip);
+        button->setAccessibleName(tip);
+        button->setCheckable(true);
+        button->setMinimumHeight(30);
+        button->installEventFilter(this);
+        m_styleModeGroup->addButton(button, id);
+        m_presetRow->addWidget(button);
+        return button;
+    };
+    m_modeAutoButton = makeModeButton(
+        tr("Auto"),
+        tr("Auto: new text boxes follow the style last used in this bar."), 0);
+    m_modeFixedButton = makeModeButton(
+        tr("Fixed"),
+        tr("Fixed: new text boxes always use the selected style preset."), 1);
+    connect(m_styleModeGroup, QOverload<int>::of(&QButtonGroup::idClicked),
+            this, [this](int id) {
+        TextBoxObject::setTextStyleMode(
+            id == 1 ? TextBoxObject::TextStyleMode::Fixed
+                    : TextBoxObject::TextStyleMode::Auto);
+        updatePresetControls();
+    });
 
     m_presetGroup = new QButtonGroup(this);
     m_presetGroup->setExclusive(true);
@@ -208,13 +230,6 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     }
     connect(m_presetGroup, QOverload<int>::of(&QButtonGroup::idClicked),
             this, &TextBoxFormatBar::onPresetClicked);
-    connect(m_styleModeToggle, &QToolButton::clicked, this, [this]() {
-        const auto next = TextBoxObject::textStyleMode() == TextBoxObject::TextStyleMode::Auto
-            ? TextBoxObject::TextStyleMode::Fixed
-            : TextBoxObject::TextStyleMode::Auto;
-        TextBoxObject::setTextStyleMode(next);
-        updatePresetControls();
-    });
     updatePresetControls();
 
     QWidget::setTabOrder(m_fontSize, m_fontFamily);
@@ -805,24 +820,29 @@ void TextBoxFormatBar::onPresetClicked(int index)
 {
     if (index < 0 || index >= TextBoxObject::kStylePresetCount)
         return;
-    // Store the style currently shown in the bar into this slot, then switch
-    // to Fixed mode so newly created boxes use it. This is the "click preset
-    // to save" behaviour, analogous to the pen/marker preset buttons.
-    TextBoxObject::saveStylePreset(index, currentStyleFromControls());
-    TextBoxObject::setTextStyleMode(TextBoxObject::TextStyleMode::Fixed);
+    // Save the bar's current style into this slot and select it, but never
+    // override the user's Auto/Fixed choice: the old "preset click -> Fixed"
+    // rule made every slot click end in Fixed, so Auto could not stick.
+    const TextBoxObject::DefaultTextStyle style = currentStyleFromControls();
+    TextBoxObject::saveStylePreset(index, style);
     TextBoxObject::setActiveStylePresetIndex(index);
+    if (TextBoxObject::textStyleMode() == TextBoxObject::TextStyleMode::Auto) {
+        // Auto follows the last-used style; mirror the chosen preset there so
+        // the click has a visible effect without switching modes.
+        TextBoxObject::saveDefaultStyle(style);
+    }
     updatePresetControls();
 }
 
 void TextBoxFormatBar::updatePresetControls()
 {
-    if (!m_styleModeToggle || !m_presetGroup)
+    if (!m_styleModeGroup || !m_presetGroup)
         return;
-    const bool fixed = TextBoxObject::textStyleMode() == TextBoxObject::TextStyleMode::Fixed;
-    m_styleModeToggle->setText(fixed ? tr("Fixed") : tr("Auto"));
-    m_styleModeToggle->setCheckable(true);
-    QSignalBlocker block(m_styleModeToggle);
-    m_styleModeToggle->setChecked(fixed);
+    const bool fixed = TextBoxObject::textStyleMode()
+        == TextBoxObject::TextStyleMode::Fixed;
+    QSignalBlocker modeBlock(m_styleModeGroup);
+    if (auto* button = m_styleModeGroup->button(fixed ? 1 : 0))
+        button->setChecked(true);
 
     QSignalBlocker groupBlock(m_presetGroup);
     const int active = TextBoxObject::activeStylePresetIndex();

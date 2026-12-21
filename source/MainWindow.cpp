@@ -2291,10 +2291,10 @@ void MainWindow::setupManagedShortcuts()
     }
 #endif
 
-    // ===== v40 experiment: pan render path A/B toggle (Ctrl+Alt+P) =====
-    // Diagnostic only: swaps drag panning between the normal re-composite
-    // path (default) and the legacy cached-frame fast path. The perf HUD
-    // (F10) shows the active mode so the two can be compared on the same doc.
+    // ===== v40/v43 experiment: pan+zoom render path A/B toggle (Ctrl+Alt+P) =====
+    // Diagnostic only: swaps drag panning and pinch/Ctrl+wheel zoom between
+    // the normal re-composite path (default) and the legacy cached-frame fast
+    // path. The perf HUD (F10) shows both modes for on-the-fly comparison.
     {
         auto* panPath = new QShortcut(QKeySequence("Ctrl+Alt+P"), this);
         panPath->setContext(Qt::ApplicationShortcut);
@@ -2302,6 +2302,7 @@ void MainWindow::setupManagedShortcuts()
         connect(panPath, &QShortcut::activated, this, [this]() {
             const bool nowFull = !DocumentViewport::panUsesFullRender();
             DocumentViewport::setPanUsesFullRender(nowFull);
+            DocumentViewport::setZoomUsesFullRender(nowFull);
             if (m_debugOverlay) {
                 m_debugOverlay->update();
             }

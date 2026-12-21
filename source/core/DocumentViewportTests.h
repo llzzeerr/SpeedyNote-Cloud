@@ -721,6 +721,65 @@ public:
     }
 
     /**
+     * @brief v43: full-render pinch zoom applies each scale step to the real
+     * zoom level (no scaled snapshot), while the legacy fast path holds the
+     * real zoom until the gesture ends.
+     */
+    static bool testZoomRenderPath() {
+        printf("  testZoomRenderPath... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        const bool savedPath = DocumentViewport::zoomUsesFullRender();
+        auto doc = Document::createNew("Zoom render path");
+        doc->addPage();
+
+        DocumentViewport viewport;
+        viewport.resize(1000, 700);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        const QPointF center(500.0, 350.0);
+
+        // Full-render path: zoom changes immediately, no gesture snapshot.
+        DocumentViewport::setZoomUsesFullRender(true);
+        viewport.beginZoomGesture(center);
+        if (viewport.m_gesture.isActive())
+            return fail("full-render zoom should not enter cached-frame gesture");
+        viewport.updateZoomGesture(1.25, center);
+        if (qAbs(viewport.zoomLevel() - 1.25) > 0.01)
+            return fail("full-render zoom did not apply scale immediately");
+        viewport.endZoomGesture();
+        if (qAbs(viewport.zoomLevel() - 1.25) > 0.01)
+            return fail("full-render endZoomGesture changed settled zoom");
+
+        // Legacy fast path: real zoom held until release.
+        DocumentViewport::setZoomUsesFullRender(false);
+        viewport.setZoomLevel(1.0);
+        viewport.beginZoomGesture(center);
+        if (!viewport.m_gesture.isActive())
+            return fail("legacy zoom should enter cached-frame gesture");
+        viewport.updateZoomGesture(1.25, center);
+        if (!qFuzzyCompare(viewport.zoomLevel(), 1.0))
+            return fail("legacy zoom changed real zoom mid-gesture");
+        viewport.endZoomGesture();
+        if (viewport.zoomLevel() < 1.2)
+            return fail("legacy zoom did not apply accumulated scale on release");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        DocumentViewport::setZoomUsesFullRender(savedPath);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Test left/current and right/alternate ObjectSelect mode resolution.
      */
     static bool testObjectAlternateMouseMode() {
@@ -2610,6 +2669,51 @@ public:
         if (!DocumentViewport::textBoxStatesEqual(
                 edgeBox->captureState(), edgeStart))
             return fail("edgeless formatting undo lost state");
+
+        // v43: Auto/Fixed are explicit buttons and a preset click must never
+        // silently force Fixed (the old behaviour made Auto impossible to
+        // keep). Verify every button selects its own mode reliably.
+        QToolButton* autoModeButton = nullptr;
+        QToolButton* fixedModeButton = nullptr;
+        QToolButton* presetThreeButton = nullptr;
+        for (QToolButton* button : viewport.m_textBoxFormatBar
+                                        ->findChildren<QToolButton*>()) {
+            const QString name = button->accessibleName();
+            if (name.startsWith(QLatin1String("Auto:")))
+                autoModeButton = button;
+            else if (name.startsWith(QLatin1String("Fixed:")))
+                fixedModeButton = button;
+            else if (name == QLatin1String("Style preset 3"))
+                presetThreeButton = button;
+        }
+        if (!autoModeButton || !fixedModeButton || !presetThreeButton)
+            return fail("Auto/Fixed buttons or preset 3 were missing");
+        TextBoxObject::setTextStyleMode(
+            TextBoxObject::TextStyleMode::Auto);
+        autoModeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Auto
+            || !autoModeButton->isChecked())
+            return fail("Auto button did not select Auto mode");
+        presetThreeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Auto)
+            return fail("preset click forced Fixed mode");
+        fixedModeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Fixed
+            || !fixedModeButton->isChecked())
+            return fail("Fixed button did not select Fixed mode");
+        presetThreeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Fixed)
+            return fail("preset click changed an explicit Fixed mode");
+        autoModeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Auto)
+            return fail("Auto could not be reselected after presets");
+        TextBoxObject::setTextStyleMode(
+            TextBoxObject::TextStyleMode::Auto);
 
         viewport.setDocument(nullptr);
         secondViewport.setDocument(nullptr);
@@ -6179,6 +6283,46 @@ public:
     }
 
     /**
+     * @brief v43: pasted text boxes size to their content instead of using
+     * the fixed click-creation width, and stay within the page cap.
+     */
+    static bool testPastedTextWidth() {
+        printf("  testPastedTextWidth... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        TextBoxObject::DefaultTextStyle style;
+        style.fontSize = TextBoxObject::DEFAULT_BASE_FONT_SIZE;
+        const qreal shortWidth = DocumentViewport::pastedTextWidth(
+            QStringLiteral("Hi"), style, 600.0);
+        const qreal longWidth = DocumentViewport::pastedTextWidth(
+            QString(200, QLatin1Char('W')), style, 600.0);
+        const qreal multiWidth = DocumentViewport::pastedTextWidth(
+            QStringLiteral("Hi\n") + QString(30, QLatin1Char('W')),
+            style, 600.0);
+        const qreal emptyWidth = DocumentViewport::pastedTextWidth(
+            QString(), style, 600.0);
+
+        if (shortWidth < TextBoxObject::MINIMUM_WIDTH
+            || shortWidth >= TextBoxObject::DEFAULT_CREATION_WIDTH)
+            return fail("short pasted text did not get a content-sized box");
+        if (qAbs(longWidth - 600.0) > 0.01)
+            return fail("long pasted text was not capped to the page width");
+        if (multiWidth <= shortWidth || multiWidth >= 600.0)
+            return fail("multi-line paste did not follow the longest line");
+        if (qAbs(emptyWidth - TextBoxObject::MINIMUM_WIDTH) > 0.01)
+            return fail("empty paste did not clamp to minimum width");
+        if (DocumentViewport::pastedTextWidth(
+                QStringLiteral("Hi"), style, 20.0) != 40.0)
+            return fail("paste width cap below minimum was not respected");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief MIME priority for system paste: Excel-style text+image must paste
      * as text, a bare screenshot as an image, and non-image file URLs ignored.
      */
@@ -8103,6 +8247,7 @@ public:
         runTest(testPointerEvents, "testPointerEvents");
         runTest(testOffPagePanFromEmptySpace, "testOffPagePanFromEmptySpace");
         runTest(testPanRenderPath, "testPanRenderPath");
+        runTest(testZoomRenderPath, "testZoomRenderPath");
         runTest(testLaserPointerLogic, "testLaserPointerLogic");
         runTest(testLaserDoesNotEraseBackingStore, "testLaserDoesNotEraseBackingStore");
         runTest(testLaserClearOnNextStroke, "testLaserClearOnNextStroke");
@@ -8164,6 +8309,7 @@ public:
         runTest(testRectangleLasso, "testRectangleLasso");
         runTest(testUniversalPasteArbitration, "testUniversalPasteArbitration");
         runTest(testPasteMimePriority, "testPasteMimePriority");
+        runTest(testPastedTextWidth, "testPastedTextWidth");
         runTest(testTextPressEditsExistingBox, "testTextPressEditsExistingBox");
         runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
         runTest(testPasteSelectionState, "testPasteSelectionState");

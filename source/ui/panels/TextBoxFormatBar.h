@@ -93,7 +93,9 @@ private:
     QHBoxLayout* m_secondaryRow = nullptr;
     QHBoxLayout* m_presetRow = nullptr;
     QButtonGroup* m_presetGroup = nullptr;
-    QToolButton* m_styleModeToggle = nullptr;
+    QButtonGroup* m_styleModeGroup = nullptr;
+    QToolButton* m_modeAutoButton = nullptr;
+    QToolButton* m_modeFixedButton = nullptr;
     QLabel* m_sizeLabel = nullptr;
     QLabel* m_opacityLabel = nullptr;
     bool m_compactLayout = false;

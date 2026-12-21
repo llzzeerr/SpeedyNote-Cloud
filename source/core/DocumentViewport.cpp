@@ -60,6 +60,7 @@ DocumentViewport::LaserConfig DocumentViewport::s_laserConfig;
 #include <QTextEdit>       // For text input focus check
 #include <QPlainTextEdit>  // For text input focus check
 #include <QSignalBlocker>
+#include <QFontMetrics>   // Pasted text auto-width measurement
 #include <QElapsedTimer>  // For double/triple click detection (Phase A)
 #include <QBuffer>
 #include <QFile>
@@ -145,6 +146,31 @@ bool DocumentViewport::pastePrefersText(const QMimeData* mimeData)
     if (!textOverImage && mimeData->hasImage())
         return false;  // explicit "image first" preference
     return true;
+}
+
+// Pasted text gets a content-sized box instead of the fixed click-creation
+// width: measure the widest pasted line with the very font the box will use,
+// add the layout padding, then clamp to the page (or a sane edgeless cap).
+qreal DocumentViewport::pastedTextWidth(
+    const QString& text,
+    const TextBoxObject::DefaultTextStyle& style,
+    qreal maxWidth)
+{
+    const qreal cap = qMax<qreal>(TextBoxObject::MINIMUM_WIDTH, maxWidth);
+    const qreal size = style.fontSize > 0.0
+        ? style.fontSize : TextBoxObject::DEFAULT_BASE_FONT_SIZE;
+    const QFont font = TextBoxObject::resolveFont(
+        style.fontFamily, qMax(1, qRound(size)));
+    const QFontMetricsF metrics(font);
+
+    qreal widest = 0.0;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        widest = qMax(widest, metrics.horizontalAdvance(line));
+    }
+    const qreal measured = qCeil(
+        widest + 2.0 * TextBoxObject::CONTENT_PADDING);
+    return qBound(TextBoxObject::MINIMUM_WIDTH, measured, cap);
 }
 
 // First local file URL that Qt can actually decode as an image. Guards the
@@ -5060,6 +5086,15 @@ void DocumentViewport::beginZoomGesture(QPointF centerPoint)
 #endif
         return;  // Already in gesture
     }
+
+    // v43: full-render zoom. Do NOT capture a viewport snapshot: every zoom
+    // step goes through setZoomLevel()/setPanOffset() and re-composites the
+    // visible pages, so PDF and ink stay live during a pinch (the same fix v40
+    // applied to drag-panning). updateZoomGesture()/endZoomGesture() become
+    // direct/finalize-only in this mode. Kept switchable for A/B benchmarks.
+    if (s_zoomUsesFullRender) {
+        return;
+    }
     
     // Safety check: don't start gesture if widget is not in a valid state
     if (!isVisible() || !isEnabled()) {
@@ -5102,6 +5137,23 @@ void DocumentViewport::updateZoomGesture(qreal scaleFactor, QPointF centerPoint)
     if (!m_gesture.isActive()) {
         beginZoomGesture(centerPoint);
     }
+
+    // v43: apply the scale straight to the real zoom level. The document
+    // point under the pinch centre stays fixed (same correction endZoomGesture
+    // used on release), so the gesture keeps its gallery-style feel while
+    // every frame paints the real PDF/ink instead of a scaled snapshot.
+    if (s_zoomUsesFullRender) {
+        const qreal minZ = (m_document && m_document->isEdgeless())
+            ? minZoomForEdgeless() : MIN_ZOOM;
+        const qreal newZoom = qBound(minZ, m_zoomLevel * scaleFactor, MAX_ZOOM);
+        if (!qFuzzyCompare(newZoom, m_zoomLevel)) {
+            const QPointF docPtAtCenter =
+                centerPoint / m_zoomLevel + m_panOffset;
+            setZoomLevel(newZoom);
+            setPanOffset(docPtAtCenter - centerPoint / newZoom);
+        }
+        return;
+    }
     
 #ifdef SPEEDYNOTE_DEBUG
     static int updateCount = 0;
@@ -5137,6 +5189,16 @@ void DocumentViewport::updateZoomGesture(qreal scaleFactor, QPointF centerPoint)
 
 void DocumentViewport::endZoomGesture()
 {
+    // v43: full-render zoom kept no gesture state; every step already landed
+    // in the real zoom/pan through setZoomLevel()/setPanOffset(). Only the
+    // settle-time housekeeping is done here (preload + auto-layout).
+    if (s_zoomUsesFullRender) {
+        updatePdfCacheCapacity();
+        preloadPdfCache();
+        checkAutoLayout();
+        return;
+    }
+
     if (m_gesture.activeType != ViewportGestureState::Zoom) {
         return;  // Not in zoom gesture
     }
@@ -5211,7 +5273,7 @@ void DocumentViewport::beginPanGesture()
     // every drag frame re-composites the visible pages and newly revealed PDF
     // pages are painted live. This is intentionally the "no shortcut" path so
     // its FPS can be measured against the legacy fast path via the perf HUD.
-    // Zoom gestures are unaffected - they still use the cached-frame path.
+    // Zoom has its own matching switch (s_zoomUsesFullRender, v43).
     if (s_panUsesFullRender) {
         return;
     }
@@ -14734,12 +14796,20 @@ void DocumentViewport::pasteTextAtPointer(const QString& text)
         anchor = QPointF(width() / 2.0, height() / 2.0);
     }
 
+    // Unlike a Text-tool click (fixed DEFAULT_CREATION_WIDTH), pasted text is
+    // measured so the box follows its content. The cap keeps a long paragraph
+    // inside the page; createTextBoxAtRect() still clamps the final position.
+    const TextBoxObject::DefaultTextStyle style =
+        TextBoxObject::loadDefaultStyle();
+    const qreal edgelessCap =
+        TextBoxObject::DEFAULT_CREATION_WIDTH * 2.0;
+
     if (m_document->isEdgeless()) {
-        // Edgeless: document coordinates double as page coordinates. The
-        // single-point creation rect gives the same default width a click
-        // with the Text tool would produce.
+        // Edgeless: document coordinates double as page coordinates.
         const QPointF docPt = viewportToDocument(anchor);
-        const QRectF rect = proposedTextBoxCreationRect(docPt, docPt, -1);
+        const qreal textWidth = pastedTextWidth(text, style, edgelessCap);
+        const QRectF rect(docPt.x() - textWidth / 2.0, docPt.y(),
+                          textWidth, 1.0);
         createTextBoxAtRect(0, rect, anchor, text);
     } else {
         PageHit hit = viewportToPage(anchor);
@@ -14753,8 +14823,11 @@ void DocumentViewport::pasteTextAtPointer(const QString& text)
             anchor = documentToViewport(
                 pagePosition(hit.pageIndex) + hit.pagePoint);
         }
-        const QRectF rect = proposedTextBoxCreationRect(
-            hit.pagePoint, hit.pagePoint, hit.pageIndex);
+        const qreal pageWidth = m_document->pageSizeAt(hit.pageIndex).width();
+        const qreal cap = pageWidth > 0.0 ? pageWidth : edgelessCap;
+        const qreal textWidth = pastedTextWidth(text, style, cap);
+        const QRectF rect(hit.pagePoint.x() - textWidth / 2.0,
+                          hit.pagePoint.y(), textWidth, 1.0);
         createTextBoxAtRect(hit.pageIndex, rect, anchor, text);
     }
 }
