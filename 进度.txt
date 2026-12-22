@@ -1644,3 +1644,37 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   与 API digest 一致。备份 v42 到 /Applications/SpeedyNote-v42-backup.app →
   覆盖安装 → 去 quarantine → killall 后 open -a 启动，新 PID 73301 运行中。
   本机现为 v43。
+
+【v43 回归修复 + 发布/本机更新 v1.6.3-v44 —— 2026-12-22】
+用户反馈（含 Windows 实测）：① Windows 双指缩放仍是懒加载；② 切到 v43 后粘贴外部
+文本无效（但可复制 SpeedyNote 文本到外部粘贴）；③ 因上述原因 Auto/Fixed 未测，
+暂时切回 v42。
+- 根因①：v43 full-render 缩放在保持缩放中心时调用 setPanOffset()，Qt6 下会无条件
+  把 m_scrollActive 置 true；renderPage() 见 isScrolling() 只查 PDF 缓存不渲染，
+  而 setZoomLevel() 每次缩放都因 DPI 变化清空缓存 → 缩放全程 PDF 空白、松手才出。
+- 修复①：full-render 缩放应用缩放与平移后清掉 scroll gate，每帧真实渲染当前 DPI
+  的 PDF；补齐 EndNativeGesture 收尾（checkAutoLayout 等）。
+  扩展 testZoomRenderPath 断言缩放期间 isScrolling() 为 false。
+- 根因②（两个叠加）：(a) MainWindow 的 edit.copy/cut/paste 在格式栏有焦点时只认
+  QLineEdit，其余直接 return 吞掉快捷键；Windows 点击 Auto/Fixed 或 1/2/3 后
+  QToolButton 保留焦点，Ctrl+V 被吞（复制走另一条路径故仍正常）。
+  (b) copySelection() 的 1 秒「自身回显保护」会把紧随其后的外部复制一并忽略，
+  粘贴出旧的内部剪贴板内容。
+- 修复②：(a) 与 undo/redo 一致，仅焦点真正落在可编辑文本控件内才消费快捷键，
+  其余落到画布 handlePasteAction()。(b) 只忽略与自身回显指纹一致的剪贴板变化，
+  不同外部复制立即放行。另给 pastedTextWidth() 加 CRLF（Windows 剪贴板）处理与
+  非有限宽度兜底。
+- 测试：扩展 testZoomRenderPath、testPastedTextWidth、testUniversalPasteArbitration。
+  严格遵守：只在 GitHub Actions 跑测试，不在本地跑。
+- CI：单元测试 run 51062481839 初次排队超时，rerun 后 success，61 passed / 0 failed。
+- 发布 v1.6.3-v44：提交 92ad3cc，tag v1.6.3-v44 推送 public fork。
+  Windows / Linux / Android / iPadOS 全部 success；macOS run 51067872217 的 arm64
+  job 第 3 次尝试 success（157703577797），x86_64 排队超时被取消，但 x86_64 DMG
+  在上一轮已成功产出上传；随后单独重跑 x86_64 job 使其重新排队。11 资产齐全。
+  release body 写入根因/修复/验证 + 11 资产 SHA-256（取 GitHub API digest）。
+- publish-latest-json.yml 随 release edited 自动触发（run 51078013271 success），
+  public/main 的 docs/latest.json 指向 v44（11 资产）。
+- 本机 Intel x86_64 更新：gh release download 下 x86_64 dmg（58,151,746 字节），
+  SHA-256 eaa14bdcaea1d315f8924dd4aaa2870cf93749236fc28e75a803bcabf03b6d5d
+  与 API digest 一致。覆盖安装 → 去 quarantine → open -a 启动，PID 7976 运行中。
+  v42 备份仍在 /Applications/SpeedyNote-v42-backup.app。本机现为 v44。
