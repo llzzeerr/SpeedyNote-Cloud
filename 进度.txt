@@ -1603,3 +1603,44 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   SHA-256 de27f85821cb822ca447f18c16f72fe2ad92ff425633b07d23c472be104766cb 与 API digest 一致。
   备份 v41 到 /Applications/SpeedyNote-v41-backup.app → 覆盖安装 → 去 quarantine → killall 旧进程后
   重新 open -a 启动，新 PID 68759 运行中。本机现为 v42。
+
+【三个体验问题修复 + 发布/本机更新 v1.6.3-v43 —— 2026-12-21 深夜】
+用户反馈（本机 v42）：① 双指放缩仍是懒加载；② 粘贴文字时文本框宽度固定；
+③ 文本框的 Auto/Fixed 无论点 1/2/3 还是点 Auto/Fixed，最后总是 Fixed。
+- 根因①：TouchGestureHandler pinch 调 beginZoomGesture/updateZoomGesture，
+  走 cached-frame 快路径（抓 viewport 快照缩放，松手才重渲染 PDF/笔迹）。
+  与 v40 修过的鼠标拖动 pan 是同一类懒加载问题，只是 zoom 路径尚未改。
+- 修复①：新增 DocumentViewport::s_zoomUsesFullRender（默认 true）及
+  setZoomUsesFullRender/zoomUsesFullRender 静态开关（与 pan 对称）。
+  beginZoomGesture 在 full-render 下直接 return 不抓快照；updateZoomGesture
+  直接按 setZoomLevel(m_zoomLevel * scaleFactor) + setPanOffset()
+  保持缩放中心下文档点不动，每帧真实全量合成；endZoomGesture 只做
+  updatePdfCacheCapacity/preloadPdfCache/checkAutoLayout 收尾。
+  Ctrl+Alt+P A/B 同时切 pan/zoom，F10 HUD 增加 Zoom 行显示路径。
+- 根因②：pasteTextAtPointer 把 start==end 传给 proposedTextBoxCreationRect，
+  因此所有粘贴都套用固定的 DEFAULT_CREATION_WIDTH=220。
+- 修复②：新增 DocumentViewport::pastedTextWidth(text, style, maxWidth)，用
+  TextBoxObject::resolveFont + QFontMetricsF 测最长行加 CONTENT_PADDING，
+  钳制在 [MINIMUM_WIDTH=40, 页宽]；pasteTextAtPointer 直接用该宽度创建。
+- 根因③：TextBoxFormatBar 的 1/2/3 预设点击固定调 setTextStyleMode(Fixed)，
+  单个 Auto/Fixed 切换按钮切回 Auto 后下一次预设点击又强制 Fixed。
+- 修复③：改为两个独立互斥的 Auto / Fixed 按钮（idClicked 显式设模式），
+  预设点击只保存样式并选中槽位，不再改模式；Auto 下同步 saveDefaultStyle
+  让预设点击立即生效。配合 updatePresetControls 的信号阻塞刷新勾选态。
+- 测试：DocumentViewportTests.h 新增 testZoomRenderPath、testPastedTextWidth，
+  扩展 testTextBoxFormattingBar 验证 Auto/Fixed 与预设点击互不干扰。
+  严格遵守：只在 GitHub Actions 跑测试，不在本地跑。
+- CI：50824899053 初次排队 15 分钟后被取消（无日志），rerun 后 success，
+  61 passed / 0 failed（含全部新测试）。
+- 发布 v1.6.3-v43：提交 645dd65，tag v1.6.3-v43 推送 public fork；
+  五平台构建全部 success（macOS 50830887192 / Linux 50830887001 /
+  Windows 50830886853 / Android 50830886850 / iPadOS 50830886808），
+  11 资产齐全；release body 写入问题/根因/修复/验证 + 11 资产 SHA-256
+  （取 GitHub API assets[].digest）。
+- publish-latest-json.yml 随 release edited 自动触发（run 50833016897 success），
+  public/main 的 docs/latest.json 指向 v43（11 资产）。
+- 本机 Intel x86_64 更新：gh release download 下 x86_64 dmg（58,176,239 字节），
+  SHA-256 45cc970368c5836601518ac9d2d05652d2280f8a053cc22d9e187d3075d8fdb7
+  与 API digest 一致。备份 v42 到 /Applications/SpeedyNote-v42-backup.app →
+  覆盖安装 → 去 quarantine → killall 后 open -a 启动，新 PID 73301 运行中。
+  本机现为 v43。
