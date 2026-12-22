@@ -166,11 +166,18 @@ qreal DocumentViewport::pastedTextWidth(
     qreal widest = 0.0;
     const QStringList lines = text.split(QLatin1Char('\n'));
     for (const QString& line : lines) {
-        widest = qMax(widest, metrics.horizontalAdvance(line));
+        // Windows clipboard text uses CRLF; strip the CR so it does not skew
+        // the measured advance.
+        QString clean = line;
+        while (clean.endsWith(QLatin1Char('\r')))
+            clean.chop(1);
+        widest = qMax(widest, metrics.horizontalAdvance(clean));
     }
     const qreal measured = qCeil(
         widest + 2.0 * TextBoxObject::CONTENT_PADDING);
-    return qBound(TextBoxObject::MINIMUM_WIDTH, measured, cap);
+    const qreal result = qBound(TextBoxObject::MINIMUM_WIDTH, measured, cap);
+    return std::isfinite(result) ? result
+                                 : TextBoxObject::DEFAULT_CREATION_WIDTH;
 }
 
 // First local file URL that Qt can actually decode as an image. Guards the
@@ -228,6 +235,7 @@ QMap<QString, DocumentViewport::ClipboardImageAsset>
 qint64 DocumentViewport::s_internalClipboardStamp = 0;
 qint64 DocumentViewport::s_systemClipboardStamp = 0;
 qint64 DocumentViewport::s_internalCopyEchoGuardUntil = 0;
+QString DocumentViewport::s_internalCopyEchoText;
 QByteArray DocumentViewport::s_systemClipboardFingerprint;
 
 // ===== Thread-Local PDF Provider Cache =====
@@ -1416,7 +1424,17 @@ void DocumentViewport::noteSystemClipboardChanged()
     // window would swallow the next genuine external copy of the same
     // content forever).
     if (now < s_internalCopyEchoGuardUntil) {
-        return;
+        // Only ignore our own echo. A genuinely different external copy made
+        // within the 1 s guard window (common on Windows when copying from
+        // another app right after copying inside SpeedyNote) must still stamp
+        // the system clipboard so Ctrl+V pastes the external text, not the
+        // stale internal object clipboard.
+        const QMimeData* echoMime = clipboard->mimeData();
+        if (echoMime && echoMime->hasText()
+            && echoMime->text() == s_internalCopyEchoText) {
+            return;
+        }
+        s_internalCopyEchoGuardUntil = 0;
     }
 
     // Fingerprint the content so an activation-time re-check notices a
@@ -5151,6 +5169,13 @@ void DocumentViewport::updateZoomGesture(qreal scaleFactor, QPointF centerPoint)
                 centerPoint / m_zoomLevel + m_panOffset;
             setZoomLevel(newZoom);
             setPanOffset(docPtAtCenter - centerPoint / newZoom);
+            // setPanOffset() calls onScrollActivity(), which sets m_scrollActive
+            // (unconditionally on Qt6). renderPage() then becomes cache-only
+            // while setZoomLevel() invalidates the PDF cache on every DPI
+            // change -> blank PDFs until release (the "lazy loading" report).
+            // Clear the scroll gate so each zoom frame paints live PDF content
+            // at the current DPI; onScrollSettled() still fires from the timer.
+            m_scrollActive = false;
         }
         return;
     }
@@ -5598,7 +5623,10 @@ bool DocumentViewport::event(QEvent* event)
         }
         
         if (nge->gestureType() == Qt::EndNativeGesture) {
-            if (m_gesture.activeType == ViewportGestureState::Zoom) {
+            // Full-render zoom holds no gesture state; endZoomGesture() does
+            // settle-time housekeeping (cache capacity/preload/auto-layout).
+            if (s_zoomUsesFullRender
+                || m_gesture.activeType == ViewportGestureState::Zoom) {
                 endZoomGesture();
             }
             event->accept();
@@ -9906,6 +9934,7 @@ void DocumentViewport::copySelectedObjects()
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         s_internalClipboardStamp = now + 1000;
         s_internalCopyEchoGuardUntil = now + 1000;
+        s_internalCopyEchoText = plainText;
         // Strokes and objects share one internal stamp; a fresh object copy
         // supersedes any previously copied strokes (and vice versa).
         s_clipboard.clear();

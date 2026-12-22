@@ -1594,12 +1594,16 @@ void MainWindow::wireQActionDispatchers()
         }
     });
     wire("edit.copy", [](MainWindow* w){
+        // On Windows a QToolButton (Auto/Fixed or a style preset) keeps focus
+        // after a click. Only consume the shortcut when an editable text
+        // control in the bar actually has focus; otherwise fall through to the
+        // canvas so copy/paste keeps working after clicking a bar button.
         if (auto* vp = w->currentViewport();
             vp && (vp->textBoxFormatBarHasFocus() || vp->linkObjectBarHasFocus())) {
-            if (auto* edit = qobject_cast<QLineEdit*>(
-                    QApplication::focusWidget()))
+            if (QLineEdit* edit = focusedEditableLineEdit()) {
                 edit->copy();
-            return;
+                return;
+            }
         }
         if (auto* vp = w->currentViewport();
             vp && vp->inlineTextEditorHasFocus()) {
@@ -1625,10 +1629,10 @@ void MainWindow::wireQActionDispatchers()
     wire("edit.cut", [](MainWindow* w){
         if (auto* vp = w->currentViewport()) {
             if ((vp->textBoxFormatBarHasFocus() || vp->linkObjectBarHasFocus())) {
-                if (auto* edit = qobject_cast<QLineEdit*>(
-                        QApplication::focusWidget()))
+                if (QLineEdit* edit = focusedEditableLineEdit()) {
                     edit->cut();
-                return;
+                    return;
+                }
             }
             if (vp->inlineTextEditorHasFocus()) {
                 if (auto* edit = qobject_cast<QPlainTextEdit*>(
@@ -1642,11 +1646,13 @@ void MainWindow::wireQActionDispatchers()
     });
     wire("edit.paste", [](MainWindow* w){
         if (auto* vp = w->currentViewport()) {
+            // Do not swallow Ctrl+V when the bar has focus on a button rather
+            // than a text field - see the edit.copy comment above.
             if ((vp->textBoxFormatBarHasFocus() || vp->linkObjectBarHasFocus())) {
-                if (auto* edit = qobject_cast<QLineEdit*>(
-                        QApplication::focusWidget()))
+                if (QLineEdit* edit = focusedEditableLineEdit()) {
                     edit->paste();
-                return;
+                    return;
+                }
             }
             if (vp->inlineTextEditorHasFocus()) {
                 if (auto* edit = qobject_cast<QPlainTextEdit*>(

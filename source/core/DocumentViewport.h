@@ -3995,6 +3995,7 @@ private:
     static qint64 s_internalClipboardStamp;       ///< ms epoch of last internal copy
     static qint64 s_systemClipboardStamp;         ///< ms epoch of last system change
     static qint64 s_internalCopyEchoGuardUntil;   ///< ignore system stamps before this
+    static QString s_internalCopyEchoText;        ///< plain text written by our own copy echo
     static QByteArray s_systemClipboardFingerprint; ///< mime fingerprint at last stamp
     
     // ----- Performance/Memory Settings -----

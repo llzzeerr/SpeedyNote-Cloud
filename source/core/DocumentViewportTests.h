@@ -754,6 +754,11 @@ public:
         viewport.updateZoomGesture(1.25, center);
         if (qAbs(viewport.zoomLevel() - 1.25) > 0.01)
             return fail("full-render zoom did not apply scale immediately");
+        // The pan offset correction must not leave the scroll gate closed:
+        // isScrolling() would make renderPage() cache-only while the DPI
+        // change invalidates the PDF cache, causing lazy blank PDFs on Windows.
+        if (viewport.m_scrollActive)
+            return fail("full-render zoom left PDF rendering in cache-only scroll gate");
         viewport.endZoomGesture();
         if (qAbs(viewport.zoomLevel() - 1.25) > 0.01)
             return fail("full-render endZoomGesture changed settled zoom");
@@ -6317,6 +6322,13 @@ public:
         if (DocumentViewport::pastedTextWidth(
                 QStringLiteral("Hi"), style, 20.0) != 40.0)
             return fail("paste width cap below minimum was not respected");
+        // Windows clipboard text is CRLF; it must measure identically to LF.
+        const qreal lfWidth = DocumentViewport::pastedTextWidth(
+            QStringLiteral("Hello\nWorld"), style, 600.0);
+        const qreal crlfWidth = DocumentViewport::pastedTextWidth(
+            QStringLiteral("Hello\r\nWorld"), style, 600.0);
+        if (qAbs(crlfWidth - lfWidth) > 0.01)
+            return fail("CRLF paste measured differently from LF");
 
         printf("PASSED\n");
         return true;
@@ -6468,6 +6480,29 @@ public:
             DocumentViewport::noteSystemClipboardChanged();
             if (DocumentViewport::s_systemClipboardStamp != stamped)
                 return fail("unchanged clipboard re-stamped (fingerprint broken)");
+
+            // An in-app copy's own system-clipboard echo is ignored inside the
+            // guard window, but a different external copy made right after it
+            // must still stamp the system clipboard so Ctrl+V pastes external
+            // text rather than the stale internal object clipboard.
+            const QString echo = QStringLiteral("speedynote-echo-probe");
+            DocumentViewport::s_internalCopyEchoText = echo;
+            DocumentViewport::s_internalCopyEchoGuardUntil =
+                QDateTime::currentMSecsSinceEpoch() + 5000;
+            DocumentViewport::s_systemClipboardFingerprint.clear();
+            clipboard->setText(echo);
+            DocumentViewport::noteSystemClipboardChanged();
+            if (DocumentViewport::s_internalCopyEchoGuardUntil == 0)
+                return fail("own clipboard echo was not ignored inside guard window");
+
+            clipboard->setText(QStringLiteral("external-text-probe"));
+            DocumentViewport::noteSystemClipboardChanged();
+            if (DocumentViewport::s_internalCopyEchoGuardUntil != 0)
+                return fail("external copy did not cancel the echo guard");
+            if (DocumentViewport::s_systemClipboardStamp < t0)
+                return fail("external copy during echo guard was not stamped");
+            DocumentViewport::s_internalCopyEchoText.clear();
+            DocumentViewport::s_internalCopyEchoGuardUntil = 0;
         }
 
         return true;
