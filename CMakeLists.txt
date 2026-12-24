@@ -1137,6 +1137,11 @@ if(IOS)
         source/ios/IOSPencilInteraction.mm
         PROPERTIES LANGUAGE OBJCXX
     )
+    # IOSPencilInteraction.mm uses __weak UIView* to avoid retaining the Qt
+    # window; the other .mm bridges are written for manual reference counting,
+    # so enable ARC only for this file.
+    set_source_files_properties(source/ios/IOSPencilInteraction.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 
 # macOS desktop-specific sources (system menu bar, About dialog, dark mode).
