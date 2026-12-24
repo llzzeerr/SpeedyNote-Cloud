@@ -159,6 +159,7 @@ def cmd_build(staging: Path, output: Path) -> None:
         build_tar(data_tar, payload_files, "xz")
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("wb") as out:
+            out.write(AR_MAGIC)
             ar_append(out, "debian-binary", b"2.0\n")
             ar_append(out, "control.tar.gz", control_tar.read_bytes())
             ar_append(out, "data.tar.xz", data_tar.read_bytes())

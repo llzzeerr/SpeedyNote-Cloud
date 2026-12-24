@@ -31,6 +31,43 @@ jobs:
         with:
           ref: feat/ui-font-and-text-modes
 
+      # Runs first so any toolchain issue fails within seconds, before the
+      # ~2.8 GB Qt cache restore.
+      - name: Install prebuilt tooling (no Homebrew, no source builds)
+        run: |
+          set -euo pipefail
+          # On Intel macOS runners Homebrew has no bottles for ldid/dpkg and
+          # compiles ~40 formulae (llvm, rust, openssl@3, ...) from source.
+          # Both tools are prebuilt here instead:
+          #   - ldid: ProcursusTeam/ldid v2.1.5-procursus8 macosx_x86_64
+          #   - dpkg-deb: Python stdlib shim implementing the subset used by CI
+          TOOLS="${GITHUB_WORKSPACE}/tools/macos-x86_64"
+          EXPECTED="d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6"
+          ACTUAL=$(shasum -a 256 "${TOOLS}/ldid" | awk '{print $1}')
+          if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+            echo "ERROR: prebuilt ldid checksum mismatch: ${ACTUAL}"
+            exit 1
+          fi
+          chmod +x "${TOOLS}/ldid" "${TOOLS}/dpkg-deb"
+          echo "${TOOLS}" >> "${GITHUB_PATH}"
+          echo "ldid:      $("${TOOLS}/ldid" -version 2>&1 | head -1)"
+          echo "dpkg-deb:  $("${TOOLS}/dpkg-deb" --version)"
+
+          # Self-test the dpkg-deb shim on the runner itself (build/info/field/extract).
+          TMP_DEB=$(mktemp -d)
+          mkdir -p "${TMP_DEB}/staging/DEBIAN" "${TMP_DEB}/staging/var/jb/Applications"
+          printf 'Package: test\nVersion: 0.0.0\nArchitecture: iphoneos-arm64\n' \
+            > "${TMP_DEB}/staging/DEBIAN/control"
+          printf 'hello\n' > "${TMP_DEB}/staging/var/jb/Applications/payload.txt"
+          "${TOOLS}/dpkg-deb" --root-owner-group -Zxz -b "${TMP_DEB}/staging" "${TMP_DEB}/test.deb"
+          "${TOOLS}/dpkg-deb" -I "${TMP_DEB}/test.deb" | grep -q '^Package: test$'
+          "${TOOLS}/dpkg-deb" -f "${TMP_DEB}/test.deb" Architecture | grep -q '^iphoneos-arm64$'
+          "${TOOLS}/dpkg-deb" -x "${TMP_DEB}/test.deb" "${TMP_DEB}/out"
+          cmp -s "${TMP_DEB}/staging/var/jb/Applications/payload.txt" \
+            "${TMP_DEB}/out/var/jb/Applications/payload.txt"
+          rm -rf "${TMP_DEB}"
+          echo "dpkg-deb self-test: OK"
+
       - name: Install Qt for iOS (and matching host Qt)
         uses: jurplel/install-qt-action@v4
         with:
@@ -62,41 +99,6 @@ jobs:
             exit 1
           fi
           echo "OK: Qt iOS toolchain present"
-
-      - name: Install prebuilt tooling (no Homebrew, no source builds)
-        run: |
-          set -euo pipefail
-          # On Intel macOS runners Homebrew has no bottles for ldid/dpkg and
-          # compiles ~40 formulae (llvm, rust, openssl@3, ...) from source.
-          # Both tools are prebuilt here instead:
-          #   - ldid: ProcursusTeam/ldid v2.1.5-procursus8 macosx_x86_64
-          #   - dpkg-deb: Python stdlib shim implementing the subset used by CI
-          TOOLS="${GITHUB_WORKSPACE}/tools/macos-x86_64"
-          EXPECTED="d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6"
-          ACTUAL=$(shasum -a 256 "${TOOLS}/ldid" | awk '{print $1}')
-          if [ "${ACTUAL}" != "${EXPECTED}" ]; then
-            echo "ERROR: prebuilt ldid checksum mismatch: ${ACTUAL}"
-            exit 1
-          fi
-          chmod +x "${TOOLS}/ldid" "${TOOLS}/dpkg-deb"
-          echo "${TOOLS}" >> "${GITHUB_PATH}"
-          echo "ldid:      $("${TOOLS}/ldid" -version | head -1)"
-          echo "dpkg-deb:  $("${TOOLS}/dpkg-deb" --version)"
-
-          # Self-test the dpkg-deb shim on the runner itself (build/info/field/extract).
-          TMP_DEB=$(mktemp -d)
-          mkdir -p "${TMP_DEB}/staging/DEBIAN" "${TMP_DEB}/staging/var/jb/Applications"
-          printf 'Package: test\nVersion: 0.0.0\nArchitecture: iphoneos-arm64\n' \
-            > "${TMP_DEB}/staging/DEBIAN/control"
-          printf 'hello\n' > "${TMP_DEB}/staging/var/jb/Applications/payload.txt"
-          "${TOOLS}/dpkg-deb" --root-owner-group -Zxz -b "${TMP_DEB}/staging" "${TMP_DEB}/test.deb"
-          "${TOOLS}/dpkg-deb" -I "${TMP_DEB}/test.deb" | grep -q '^Package: test$'
-          "${TOOLS}/dpkg-deb" -f "${TMP_DEB}/test.deb" Architecture | grep -q '^iphoneos-arm64$'
-          "${TOOLS}/dpkg-deb" -x "${TMP_DEB}/test.deb" "${TMP_DEB}/out"
-          cmp -s "${TMP_DEB}/staging/var/jb/Applications/payload.txt" \
-            "${TMP_DEB}/out/var/jb/Applications/payload.txt"
-          rm -rf "${TMP_DEB}"
-          echo "dpkg-deb self-test: OK"
 
       - name: Record toolchain identity
         id: toolchain
