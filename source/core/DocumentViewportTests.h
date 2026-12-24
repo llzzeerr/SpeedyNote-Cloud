@@ -929,7 +929,7 @@ public:
             }
         }
 
-        if (!viewport.lookupCachedPdfPage("src", 0, 120.0).isNull())
+        if (viewport.lookupCachedPdfPage("src", 0, 120.0).isNull())
             return fail("exact lookup should match requested DPI");
         const QPixmap bestFrame = viewport.lookupAnyCachedPdfPage("src", 0);
         if (bestFrame.isNull() || bestFrame.width() != 16)
