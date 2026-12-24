@@ -89,7 +89,10 @@ ios/test-ios-qt/
 ios/build-device/
 ios/build-sim/
 ios/dist/
-ios/Assets.xcassets/
+ios/Assets.xcassets/*
+!ios/Assets.xcassets/AppIcon.appiconset/
+ios/Assets.xcassets/AppIcon.appiconset/*
+!ios/Assets.xcassets/AppIcon.appiconset/icon-1024.png
 ios/mlkit-build/
 macos/mupdf-src/
 macos/mupdf-build/

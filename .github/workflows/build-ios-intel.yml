@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          ref: feat/ui-font-and-text-modes
 
       - name: Install Qt for iOS (and matching host Qt)
         uses: jurplel/install-qt-action@v4
@@ -64,14 +66,17 @@ jobs:
       - name: Install build tooling
         run: |
           set -euo pipefail
-          brew install ldid dpkg librsvg
+          # librsvg deliberately omitted: on Intel macOS runners Homebrew
+          # no longer ships bottles and it would compile ~30 packages
+          # (including llvm and rust) from source. The 1024px app icon is
+          # committed in ios/Assets.xcassets so generate-icons.sh reuses it.
+          brew install ldid dpkg
           if ! command -v pod &>/dev/null; then
             brew install cocoapods
           fi
           echo "ldid:      $(brew list --versions ldid)"
           DPKG_RAW=$(dpkg-deb --version)
           echo "dpkg-deb:  ${DPKG_RAW%%$'\n'*}"
-          echo "rsvg:      $(rsvg-convert --version)"
           echo "cocoapods: $(pod --version)"
 
       - name: Record toolchain identity
