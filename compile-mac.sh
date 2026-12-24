@@ -213,9 +213,16 @@ check_and_install_dependencies() {
     local required_packages=(
         "cmake"
         "pkg-config"
-        "librsvg"
     )
-    
+
+    # librsvg is only used to rasterise resources/icons/mainicon.svg into the
+    # 1024px icon master. A pre-rendered PNG is committed; prefer it when
+    # available because on Intel macOS runners Homebrew has no bottles and
+    # `brew install librsvg` compiles llvm/rust (~40 formulae) from source.
+    if [[ ! -f "resources/icons/mainicon-1024.png" ]]; then
+        required_packages+=("librsvg")
+    fi
+
     if [[ -z "${SPEEDYNOTE_QT_PREFIX:-}" ]]; then
         required_packages+=("qt@6")
     else
