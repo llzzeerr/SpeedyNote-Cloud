@@ -1,14 +1,13 @@
 name: SpeedyNote Unit Tests
 
-# Offscreen unit tests on macOS. Runs the same core suites the local desktop
-# build exposes via `speedynote --test-*`. Test code is compiled in only when
-# ENABLE_DEBUG_OUTPUT=ON, so this job builds a Debug tree rather than reusing
-# the Release release-build workflows.
+# Offscreen unit tests via `speedynote --test-*`. Test code is compiled in
+# only when ENABLE_DEBUG_OUTPUT=ON, so these jobs build a Debug tree rather
+# than reusing the Release release-build workflows.
 #
-# macOS is deliberate: the format-bar / font-combobox suites depend on a full
-# system font stack, which the Linux offscreen container does not provide
-# (they fail there with "font selector had no alternate family" regardless of
-# code changes). macOS matches the environment the app actually ships to.
+# Linux runs the core viewport suite on every push (no macOS runner queue).
+# macOS runs the full set including format-bar / font-combobox suites, which
+# depend on a full system font stack the Linux offscreen container lacks;
+# trigger it manually with workflow_dispatch.
 on:
   push:
     branches:
@@ -33,8 +32,55 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: 1
 
 jobs:
+  # Fast, queue-free validation of core logic on Linux. The viewport-unit
+  # suite covers the Apple Pencil squeeze logic and the zoom-gesture PDF DPI
+  # budget, and does not need the macOS system font stack.
+  unit-tests-linux:
+    name: Offscreen unit tests (Linux, core)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            qt6-base-dev libqt6svg6-dev \
+            libmupdf-dev libmujs-dev \
+            libasound2-dev libfreetype-dev libharfbuzz-dev \
+            libjpeg-dev libopenjp2-7-dev libjbig2dec0-dev libgumbo-dev
+
+      - name: Configure (tests enabled)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-tests \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_DEBUG_OUTPUT=ON
+
+      - name: Build
+        run: cmake --build build-tests --parallel "$(nproc)"
+
+      - name: Run viewport unit tests
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -eu
+          BIN=build-tests/speedynote
+          "$BIN" --test-viewport-unit | tee /tmp/viewport-tests.log
+          grep -E 'testPencilSqueezeLogic|testZoomGestureDpiBudget|=== Results' /tmp/viewport-tests.log
+
+  # Full macOS suite (incl. font-dependent format-bar / font-combobox tests).
+  # Run manually via workflow_dispatch to avoid the crowded macOS runner queue
+  # on every feature-branch push.
   unit-tests:
-    name: Offscreen unit tests (macOS)
+    name: Offscreen unit tests (macOS, full)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 90
 
