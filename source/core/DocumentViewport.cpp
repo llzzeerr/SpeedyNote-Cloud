@@ -1572,6 +1572,13 @@ void DocumentViewport::onScrollActivity(bool steppedScroll)
 void DocumentViewport::onScrollSettled()
 {
     m_scrollActive = false;
+    // Safety net: a full-render zoom gesture that ended without an explicit
+    // endZoomGesture() must not stay on the low-DPI gesture ladder forever.
+    if (m_zoomGestureActive && s_zoomUsesFullRender) {
+        m_zoomGestureActive = false;
+        invalidatePdfCache();
+        update();
+    }
     if (!m_document) {
         return;
     }
@@ -5111,6 +5118,7 @@ void DocumentViewport::beginZoomGesture(QPointF centerPoint)
     // applied to drag-panning). updateZoomGesture()/endZoomGesture() become
     // direct/finalize-only in this mode. Kept switchable for A/B benchmarks.
     if (s_zoomUsesFullRender) {
+        m_zoomGestureActive = true;
         return;
     }
     
@@ -5161,6 +5169,7 @@ void DocumentViewport::updateZoomGesture(qreal scaleFactor, QPointF centerPoint)
     // used on release), so the gesture keeps its gallery-style feel while
     // every frame paints the real PDF/ink instead of a scaled snapshot.
     if (s_zoomUsesFullRender) {
+        m_zoomGestureActive = true;
         const qreal minZ = (m_document && m_document->isEdgeless())
             ? minZoomForEdgeless() : MIN_ZOOM;
         const qreal newZoom = qBound(minZ, m_zoomLevel * scaleFactor, MAX_ZOOM);
@@ -5218,6 +5227,13 @@ void DocumentViewport::endZoomGesture()
     // in the real zoom/pan through setZoomLevel()/setPanOffset(). Only the
     // settle-time housekeeping is done here (preload + auto-layout).
     if (s_zoomUsesFullRender) {
+        if (m_zoomGestureActive) {
+            m_zoomGestureActive = false;
+            // Upgrade from the quantized gesture DPI to the settled full DPI:
+            // one clean repaint, then the usual settle-time preloading.
+            invalidatePdfCache();
+            update();
+        }
         updatePdfCacheCapacity();
         preloadPdfCache();
         checkAutoLayout();
@@ -21496,6 +21512,24 @@ qreal DocumentViewport::minZoomForEdgeless() const
     return qMax(qMax(minZoomX, minZoomY), 0.1);
 }
 
+qreal DocumentViewport::quantizeGesturePdfDpi(qreal rawDpi, qreal cap)
+{
+    if (!qIsFinite(rawDpi) || rawDpi <= 0.0) {
+        return 96.0;
+    }
+    if (!qIsFinite(cap) || cap < 96.0) {
+        cap = ZOOM_GESTURE_DPI_CAP;
+    }
+    const qreal capped = qMin(rawDpi, cap);
+    // Ladder anchored at 96 DPI: 96, 120, 144, 168 with the default cap.
+    // Quantization means a continuous pinch triggers at most 4 PDF renders
+    // instead of clearing the PDF cache on every single scale event.
+    const qreal ladder = 96.0
+        + qFloor((capped - 96.0) / ZOOM_GESTURE_DPI_STEP + 1e-6)
+              * ZOOM_GESTURE_DPI_STEP;
+    return qBound(96.0, qMin(ladder, cap), cap);
+}
+
 qreal DocumentViewport::effectivePdfDpi() const
 {
     // Base DPI for 100% zoom on a 1x DPR screen
@@ -21514,7 +21548,14 @@ qreal DocumentViewport::effectivePdfDpi() const
     // Example: 200% Windows scaling (dpr=2.0) at zoom 1.0 → 192 DPI
     // Example: 100% scaling (dpr=1.0) at zoom 2.0 → 192 DPI
     qreal scaledDpi = baseDpi * m_zoomLevel * dpr;
-    
+
+    // v46: during a live zoom gesture, spend a bounded PDF DPI budget on a
+    // quantized ladder so pinch stays responsive on iPad Air while still
+    // drawing real PDF content every frame (never cache-only/lazy).
+    if (m_zoomGestureActive) {
+        return quantizeGesturePdfDpi(scaledDpi);
+    }
+
     // Cap at reasonable maximum (300 DPI is print quality)
     // This prevents excessive memory usage at very high zoom on high DPI screens
     return qMin(scaledDpi, 300.0);

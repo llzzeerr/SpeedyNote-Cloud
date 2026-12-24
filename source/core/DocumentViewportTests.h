@@ -786,6 +786,92 @@ public:
     }
 
     /**
+     * @brief v46: full-render zoom must keep PDF crisp on release without
+     * paying 300 DPI synchronous MuPDF renders on every pinch frame.
+     */
+    static bool testZoomGestureDpiBudget() {
+        printf("  testZoomGestureDpiBudget... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(96.0), 96.0))
+            return fail("96 DPI should stay at 96");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(119.0), 96.0))
+            return fail("119 DPI should snap down to 96");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(120.0), 120.0))
+            return fail("120 DPI should snap to 120");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(167.0), 144.0))
+            return fail("167 DPI should snap to 144");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(299.0), 168.0))
+            return fail("gesture DPI should cap at 168");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(-5.0), 96.0))
+            return fail("negative DPI should clamp to 96");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(qQNaN()), 96.0))
+            return fail("NaN DPI should clamp to 96");
+
+        const bool savedPath = DocumentViewport::zoomUsesFullRender();
+        auto doc = Document::createNew("Zoom DPI budget");
+        doc->addPage();
+
+        DocumentViewport viewport;
+        viewport.resize(1000, 700);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        const QPointF center(500.0, 350.0);
+        const qreal dpr = viewport.devicePixelRatioF();
+
+        DocumentViewport::setZoomUsesFullRender(true);
+        viewport.beginZoomGesture(center);
+        if (!viewport.m_zoomGestureActive)
+            return fail("full-render gesture did not activate DPI budget");
+        if (viewport.effectivePdfDpi() > DocumentViewport::ZOOM_GESTURE_DPI_CAP + 0.001)
+            return fail("gesture DPI exceeded the cap");
+
+        // Simulate a long pinch in 40 small steps; count distinct PDF DPI
+        // levels (each level causes at most one PDF render, not 40).
+        QSet<qreal> levels;
+        for (int i = 0; i < 40; ++i) {
+            viewport.updateZoomGesture(1.03, center);
+            if (viewport.m_scrollActive)
+                return fail("zoom step re-enabled cache-only scroll gate");
+            const qreal dpi = viewport.effectivePdfDpi();
+            if (dpi > DocumentViewport::ZOOM_GESTURE_DPI_CAP + 0.001)
+                return fail("mid-gesture DPI exceeded the cap");
+            levels.insert(dpi);
+        }
+        if (levels.size() > 4)
+            return fail("gesture DPI ladder changed more than 4 times");
+
+        viewport.endZoomGesture();
+        if (viewport.m_zoomGestureActive)
+            return fail("endZoomGesture left DPI budget active");
+        const qreal settledRaw = qMin(96.0 * viewport.zoomLevel() * dpr, 300.0);
+        if (!qFuzzyCompare(viewport.effectivePdfDpi(), settledRaw))
+            return fail("settled DPI did not return to full resolution");
+        if (viewport.m_scrollActive)
+            return fail("endZoomGesture left cache-only scroll gate");
+
+        // Safety net: settle handler must also clear a stuck budget.
+        viewport.beginZoomGesture(center);
+        viewport.onScrollSettled();
+        if (viewport.m_zoomGestureActive)
+            return fail("onScrollSettled did not clear stuck DPI budget");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        DocumentViewport::setZoomUsesFullRender(savedPath);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Test left/current and right/alternate ObjectSelect mode resolution.
      */
     static bool testObjectAlternateMouseMode() {
@@ -8352,6 +8438,7 @@ public:
         runTest(testOffPagePanFromEmptySpace, "testOffPagePanFromEmptySpace");
         runTest(testPanRenderPath, "testPanRenderPath");
         runTest(testZoomRenderPath, "testZoomRenderPath");
+        runTest(testZoomGestureDpiBudget, "testZoomGestureDpiBudget");
         runTest(testLaserPointerLogic, "testLaserPointerLogic");
         runTest(testLaserDoesNotEraseBackingStore, "testLaserDoesNotEraseBackingStore");
         runTest(testLaserClearOnNextStroke, "testLaserClearOnNextStroke");

@@ -635,6 +635,18 @@ public:
     static void setZoomUsesFullRender(bool enabled) { s_zoomUsesFullRender = enabled; }
     static bool zoomUsesFullRender() { return s_zoomUsesFullRender; }
 
+    // ===== Zoom Gesture PDF DPI Budget (v46) =====
+    /// Full-render zoom keeps PDF/ink live on every frame, but 300 DPI
+    /// synchronous MuPDF renders per pinch event overwhelm iPad Air. During a
+    /// zoom gesture we cap and quantize PDF DPI, then restore the full DPI on
+    /// release so the final page is sharp.
+    static constexpr qreal ZOOM_GESTURE_DPI_CAP = 168.0;
+    static constexpr qreal ZOOM_GESTURE_DPI_STEP = 24.0;
+    /// Snap raw DPI onto the 96/120/144/168 ladder (default cap 168).
+    /// Finite and non-positive inputs are clamped safely.
+    static qreal quantizeGesturePdfDpi(qreal rawDpi,
+                                       qreal cap = ZOOM_GESTURE_DPI_CAP);
+
     // ===== Laser Pointer (presentation ink, not saved) =====
     /**
      * @brief App-wide laser config. Lives as a static so every viewport shares
@@ -3268,6 +3280,10 @@ private:
     /// instead of Focus so we don't rebuild the focus pixmap every frame.
     /// Cleared by m_focusRebuildTimer after the user stops moving for a beat.
     bool m_focusCacheSuspended = false;
+    /// True while a full-render pinch/wheel zoom is in flight: effectivePdfDpi()
+    /// uses the quantized gesture DPI ladder instead of the full 300 DPI cap.
+    /// Cleared by endZoomGesture() (or onScrollSettled() as a safety net).
+    bool m_zoomGestureActive = false;
     /// 150ms single-shot. Restarted on every setPanOffset / setZoomLevel.
     /// On timeout, clears m_focusCacheSuspended and triggers an update().
     QTimer* m_focusRebuildTimer = nullptr;
