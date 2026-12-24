@@ -1496,14 +1496,12 @@ void DocumentViewport::setZoomLevel(qreal zoom)
         m_focusRebuildTimer->start(150);
     }
 
-    qreal oldDpi = effectivePdfDpi();
     m_zoomLevel = zoom;
-    qreal newDpi = effectivePdfDpi();
-    
-    // Invalidate PDF cache if DPI changed significantly (Task 1.3.6)
-    if (!qFuzzyCompare(oldDpi, newDpi)) {
-        invalidatePdfCache();
-    }
+
+    // Keep cached pages across DPI steps: entries are keyed by (source, page,
+    // dpi), so a new DPI simply renders on demand while the previous frame
+    // stays available as a fallback. Clearing the whole cache on every zoom
+    // step used to blank the PDF for one or more frames at large zoom.
     
     // Note: Stroke caches are zoom-aware and will rebuild automatically
     // when ensureStrokeCacheValid() is called with the new zoom level.
@@ -1576,7 +1574,8 @@ void DocumentViewport::onScrollSettled()
     // endZoomGesture() must not stay on the low-DPI gesture ladder forever.
     if (m_zoomGestureActive && s_zoomUsesFullRender) {
         m_zoomGestureActive = false;
-        invalidatePdfCache();
+        m_scrollActive = false;
+        pruneStalePdfCacheDpi(effectivePdfDpi());
         update();
     }
     if (!m_document) {
@@ -5229,9 +5228,11 @@ void DocumentViewport::endZoomGesture()
     if (s_zoomUsesFullRender) {
         if (m_zoomGestureActive) {
             m_zoomGestureActive = false;
-            // Upgrade from the quantized gesture DPI to the settled full DPI:
-            // one clean repaint, then the usual settle-time preloading.
-            invalidatePdfCache();
+            // Upgrade from the quantized gesture DPI to the settled full DPI.
+            // Do NOT clear the cache: the low-DPI frame remains as a fallback
+            // until the crisp frame is ready, so the PDF never blinks blank.
+            m_scrollActive = false;
+            pruneStalePdfCacheDpi(effectivePdfDpi());
             update();
         }
         updatePdfCacheCapacity();
@@ -5672,6 +5673,74 @@ QPixmap DocumentViewport::lookupCachedPdfPage(const QString& sourceId, int pageI
     return QPixmap();  // Miss - caller decides whether to render synchronously
 }
 
+QPixmap DocumentViewport::lookupAnyCachedPdfPage(const QString& sourceId, int pageIndex) const
+{
+    QMutexLocker locker(&m_pdfCacheMutex);
+    const PdfCacheEntry* best = nullptr;
+    for (const PdfCacheEntry& entry : m_pdfCache) {
+        if (entry.sourceId != sourceId || entry.pageIndex != pageIndex ||
+            entry.pixmap.isNull()) {
+            continue;
+        }
+        if (!best || entry.dpi > best->dpi) {
+            best = &entry;
+        }
+    }
+    return best ? best->pixmap : QPixmap();
+}
+
+void DocumentViewport::pruneStalePdfCacheDpi(qreal keepDpi)
+{
+    QMutexLocker locker(&m_pdfCacheMutex);
+    if (m_pdfCache.size() <= m_pdfCacheCapacity && m_pdfCache.size() <= 2) {
+        return;
+    }
+
+    QVector<PdfCacheEntry> kept;
+    QSet<QPair<QString, int>> seenPages;
+    for (const PdfCacheEntry& entry : m_pdfCache) {
+        const auto key = qMakePair(entry.sourceId, entry.pageIndex);
+        if (seenPages.contains(key)) {
+            continue;
+        }
+        seenPages.insert(key);
+
+        const PdfCacheEntry* exact = nullptr;
+        const PdfCacheEntry* fallback = nullptr;
+        qreal fallbackDistance = 0;
+        for (const PdfCacheEntry& candidate : m_pdfCache) {
+            if (candidate.sourceId != entry.sourceId ||
+                candidate.pageIndex != entry.pageIndex ||
+                candidate.pixmap.isNull()) {
+                continue;
+            }
+            const bool matches = (keepDpi > 0 && candidate.dpi > 0)
+                ? qFuzzyCompare(candidate.dpi, keepDpi)
+                : (candidate.dpi == keepDpi);
+            if (matches) {
+                exact = &candidate;
+            } else {
+                const qreal distance = qAbs(candidate.dpi - keepDpi);
+                if (!fallback || distance < fallbackDistance) {
+                    fallback = &candidate;
+                    fallbackDistance = distance;
+                }
+            }
+        }
+        if (exact) {
+            kept.append(*exact);
+        }
+        // Always keep one nearby DPI per page as a no-blank fallback while
+        // the settled high-DPI render is in flight.
+        if (fallback) {
+            kept.append(*fallback);
+        }
+    }
+    m_pdfCache = kept;
+    m_cachedDpi = keepDpi;
+    evictFurthestCacheEntries();
+}
+
 QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageIndex, qreal dpi)
 {
     if (!m_document) {
@@ -5706,7 +5775,9 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
     // Render the page (expensive operation - done outside mutex)
     QImage pdfImage = m_document->renderPdfPageToImage(sourceId, pageIndex, dpi);
     if (pdfImage.isNull()) {
-        return QPixmap();
+        // Never blank the PDF background: fall back to any already-rendered
+        // DPI of this page while the requested resolution fails/retries.
+        return lookupAnyCachedPdfPage(sourceId, pageIndex);
     }
 
     // Apply HSL lightness inversion for PDF dark mode
@@ -5718,8 +5789,15 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
         DarkModeUtils::invertImageLightness(pdfImage, imgRegions);
     }
     
-    m_document->trimPdfStore();
-    
+    // Throttle MuPDF store shrinking: calling fz_shrink_store(m_ctx, 0) after
+    // every single zoom frame throws away decoded images/glyphs and makes
+    // consecutive renders much slower (especially on iPad Air).
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (nowMs - m_lastPdfStoreTrimMs >= 1500) {
+        m_document->trimPdfStore();
+        m_lastPdfStoreTrimMs = nowMs;
+    }
+
     QPixmap pixmap = QPixmap::fromImage(pdfImage);
     
     // Add to cache (thread-safe)
@@ -5738,6 +5816,32 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
     entry.dpi = dpi;
     entry.pixmap = pixmap;
     
+    // Keep at most one stale-DPI fallback per page so multiple zoom levels
+    // of the same page do not crowd out other visible pages (each pixmap is
+    // large at high zoom).
+    int keepFallbackIndex = -1;
+    qreal bestDistance = 0;
+    for (int i = 0; i < m_pdfCache.size(); ++i) {
+        const PdfCacheEntry& e = m_pdfCache[i];
+        if (e.sourceId == sourceId && e.pageIndex == pageIndex &&
+            !e.matches(sourceId, pageIndex, dpi) && !e.pixmap.isNull()) {
+            const qreal dist = qAbs(e.dpi - dpi);
+            if (keepFallbackIndex < 0 || dist < bestDistance) {
+                keepFallbackIndex = i;
+                bestDistance = dist;
+            }
+        }
+    }
+    const bool keepFallback = (m_pdfCache.size() < m_pdfCacheCapacity);
+    for (int i = m_pdfCache.size() - 1; i >= 0; --i) {
+        const PdfCacheEntry& e = m_pdfCache[i];
+        if (e.sourceId == sourceId && e.pageIndex == pageIndex &&
+            !e.matches(sourceId, pageIndex, dpi)) {
+            if (keepFallback && i == keepFallbackIndex) continue;
+            m_pdfCache.removeAt(i);
+        }
+    }
+
     // If cache is full, evict the page FURTHEST from current page (smart eviction)
     // This prevents evicting pages we're about to need (like the next visible page)
     if (m_pdfCache.size() >= m_pdfCacheCapacity) {
@@ -20902,7 +21006,13 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                     QPixmap pdfPixmap = isScrolling()
                         ? lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi)
                         : getCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
-                    
+                    // Even on a cache-only paint, reuse a lower-DPI frame of
+                    // the same page rather than flashing an empty background.
+                    if (pdfPixmap.isNull()) {
+                        pdfPixmap = lookupAnyCachedPdfPage(page->pdfSourceId,
+                                                           page->pdfPageNumber);
+                    }
+
                     if (!pdfPixmap.isNull()) {
                         if (page->hasPdfMargins()) {
                             // Blank canvas: keep the PDF at its original size and

@@ -253,6 +253,44 @@ QSizeF MuPdfProvider::pageSize(int pageIndex) const
 // Rendering
 // ============================================================================
 
+float MuPdfProvider::safeRenderScale(float requestedScale,
+                                     float pageWidthPt,
+                                     float pageHeightPt)
+{
+    // A full-page 300 DPI A4 render is ~8.7 MP (~35 MB BGRA) and is untouched.
+    // Poster / engineering sheets at high zoom can exceed the raster backend's
+    // safe budget; downsample smoothly instead of returning a null image, which
+    // used to make the PDF background blink out when zooming in far.
+    constexpr int    kMaxAxis   = 30000;             // raster-backend safe
+    constexpr qint64 kMaxPixels = 32LL * 1024 * 1024; // ~32 MP (~128 MB BGRA)
+    if (!qIsFinite(requestedScale) || requestedScale <= 0.0f ||
+        !qIsFinite(pageWidthPt) || pageWidthPt <= 0.0f ||
+        !qIsFinite(pageHeightPt) || pageHeightPt <= 0.0f) {
+        return requestedScale;
+    }
+
+    float scale = requestedScale;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const int w = qCeil(pageWidthPt * scale);
+        const int h = qCeil(pageHeightPt * scale);
+        const qint64 pixels = qint64(w) * qint64(h);
+        if (w > 0 && h > 0 && w <= kMaxAxis && h <= kMaxAxis &&
+            pixels <= kMaxPixels) {
+            return scale;
+        }
+        qreal axisRatio = 1.0;
+        if (w > kMaxAxis) axisRatio = qMin(axisRatio, qreal(kMaxAxis) / qreal(w));
+        if (h > kMaxAxis) axisRatio = qMin(axisRatio, qreal(kMaxAxis) / qreal(h));
+        const qreal pixelRatio = (pixels > kMaxPixels)
+            ? qSqrt(qreal(kMaxPixels) / qreal(pixels)) : 1.0;
+        const float next = static_cast<float>(
+            scale * qMin(axisRatio, pixelRatio) * 0.98);
+        if (next <= 0.0f || next >= scale) break;
+        scale = next;
+    }
+    return scale;
+}
+
 QImage MuPdfProvider::renderPageToImage(int pageIndex, qreal dpi) const
 {
     // Thread safety: MuPDF context is not thread-safe, so we need to serialize access
@@ -272,43 +310,32 @@ QImage MuPdfProvider::renderPageToImage(int pageIndex, qreal dpi) const
     
     // Scale factor: PDF points are 72 dpi
     float scale = dpi / 72.0f;
-    
+
     fz_page* page = nullptr;
     fz_pixmap* pix = nullptr;
     QImage result;
-    
+
     fz_try(m_ctx) {
         // Load page
         page = fz_load_page(m_ctx, m_doc, pageIndex);
         if (!page) {
             fz_throw(m_ctx, FZ_ERROR_GENERIC, "Failed to load page %d", pageIndex);
         }
-        
-        // Create transformation matrix
-        fz_matrix ctm = fz_scale(scale, scale);
-        
-        // Get page bounds at this scale
+
+        // Get page bounds and clamp the scale into the safe pixel budget before
+        // allocating the pixmap. Never blank the page when zooming in far.
         fz_rect bounds = fz_bound_page(m_ctx, page);
+        scale = safeRenderScale(scale, fz_rect_width(bounds), fz_rect_height(bounds));
+        fz_matrix ctm = fz_scale(scale, scale);
         fz_irect bbox = fz_round_rect(fz_transform_rect(bounds, ctm));
-        
-        // Bounds guard. Render DPI is already capped upstream (effectivePdfDpi()
-        // caps at 300 DPI), so a full-page render is inherently memory-bounded by
-        // the page's physical size. We only reject degenerate bounds and
-        // genuinely pathological (poster-sized) pages here. The previous per-axis
-        // 10000 px limit wrongly blanked tall/narrow pages (e.g. 2112 x 10328) at
-        // >120% zoom; we keep full resolution so clarity is preserved.
+
         const int imgWidth  = bbox.x1 - bbox.x0;
         const int imgHeight = bbox.y1 - bbox.y0;
-        constexpr int    kMaxAxis   = 30000;                  // raster-backend safe
-        constexpr qint64 kMaxPixels = 64LL * 1024 * 1024;     // ~64 MP (~256 MB BGRA)
-        const qint64 totalPixels = qint64(imgWidth) * qint64(imgHeight);
-        if (imgWidth <= 0 || imgHeight <= 0 ||
-            imgWidth > kMaxAxis || imgHeight > kMaxAxis ||
-            totalPixels > kMaxPixels) {
-            qWarning() << "MuPdfProvider: Invalid page bounds" << imgWidth << "x" << imgHeight;
+        if (imgWidth <= 0 || imgHeight <= 0) {
+            qWarning() << "MuPdfProvider: Degenerate page bounds" << imgWidth << "x" << imgHeight;
             fz_throw(m_ctx, FZ_ERROR_GENERIC, "Invalid page bounds");
         }
-        
+
         // Create pixmap (BGRA for Qt compatibility)
         pix = fz_new_pixmap_with_bbox(m_ctx, fz_device_bgr(m_ctx), bbox, nullptr, 1);
         if (!pix) {
@@ -422,7 +449,6 @@ QVector<QRect> MuPdfProvider::imageRegions(int pageIndex, qreal dpi) const
         return result;
 
     float scale = dpi / 72.0f;
-    fz_matrix ctm = fz_scale(scale, scale);
     fz_page* page = nullptr;
 
     // fz_new_derived_device macro internally references a bare 'ctx' variable
@@ -432,6 +458,12 @@ QVector<QRect> MuPdfProvider::imageRegions(int pageIndex, qreal dpi) const
 
     fz_try(ctx) {
         page = fz_load_page(ctx, m_doc, pageIndex);
+
+        // Match renderPageToImage()'s adaptive downsampling so dark-mode
+        // image masks line up even on poster-sized pages at high zoom.
+        fz_rect bounds = fz_bound_page(ctx, page);
+        scale = safeRenderScale(scale, fz_rect_width(bounds), fz_rect_height(bounds));
+        fz_matrix ctm = fz_scale(scale, scale);
 
         // Create a lightweight device that only records image positions
         ImageCollector* collector =

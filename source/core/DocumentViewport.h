@@ -4027,6 +4027,7 @@ private:
     // ===== PDF Cache State (Task 1.3.6) =====
     QVector<PdfCacheEntry> m_pdfCache;
     qreal m_cachedDpi = 0;       ///< DPI at which cache was rendered
+    qint64 m_lastPdfStoreTrimMs = 0;  ///< Throttle fz_shrink_store during zoom
     mutable QMutex m_pdfCacheMutex;  ///< Mutex for thread-safe cache access
     
     // ===== Async PDF Preloading =====
@@ -4345,7 +4346,20 @@ private:
      * it is safe to call on the paint path while scrolling (see isScrolling()).
      */
     QPixmap lookupCachedPdfPage(const QString& sourceId, int pageIndex, qreal dpi) const;
-    
+
+    /**
+     * @brief Cache-only fallback lookup for any DPI of a given page.
+     * Prevents a blank PDF flash while a higher-DPI frame is rendering or
+     * when MuPDF declines an oversized raster. Picks the highest-DPI entry.
+     */
+    QPixmap lookupAnyCachedPdfPage(const QString& sourceId, int pageIndex) const;
+
+    /**
+     * @brief Drop extra stale-DPI cache entries after settle, keeping the
+     * current DPI plus one fallback per page (bounded by m_pdfCacheCapacity).
+     */
+    void pruneStalePdfCacheDpi(qreal keepDpi);
+
     /**
      * @brief Request PDF preload (debounced).
      * Called during scroll - actual preload happens after delay.

@@ -13,6 +13,7 @@
 #include "Document.h"
 #include "ObjectConstraints.h"
 #include "Page.h"
+#include "../pdf/MuPdfProvider.h"
 #include "../objects/ImageObject.h"
 #include "../objects/LinkObject.h"
 #include "../objects/OcrTextObject.h"
@@ -862,6 +863,104 @@ public:
         viewport.onScrollSettled();
         if (viewport.m_zoomGestureActive)
             return fail("onScrollSettled did not clear stuck DPI budget");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        DocumentViewport::setZoomUsesFullRender(savedPath);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v47: zooming far in must never blank the PDF background, and
+     * oversized pages must downsample instead of failing to render.
+     */
+    static bool testPdfCacheFallbackAcrossDpi() {
+        printf("  testPdfCacheFallbackAcrossDpi... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        // A4 at 300 DPI (~8.7 MP) keeps full quality; a poster sheet that
+        // would exceed the 32 MP budget is scaled down smoothly.
+        const float a4Scale = 300.0f / 72.0f;
+        if (!qFuzzyCompare(MuPdfProvider::safeRenderScale(a4Scale, 595.0f, 842.0f),
+                           a4Scale))
+            return fail("A4 at 300 DPI should keep full scale");
+        const float posterScale =
+            MuPdfProvider::safeRenderScale(a4Scale, 5000.0f, 7000.0f);
+        if (!(posterScale > 0.0f && posterScale < a4Scale))
+            return fail("oversized poster page should downsample smoothly");
+        const qint64 posterPixels =
+            qint64(qCeil(5000.0f * posterScale)) * qCeil(7000.0f * posterScale);
+        if (posterPixels > 32LL * 1024 * 1024)
+            return fail("downsampled poster still exceeds pixel budget");
+        if (!qFuzzyCompare(MuPdfProvider::safeRenderScale(-1.0f, 595.0f, 842.0f),
+                           -1.0f))
+            return fail("invalid scale should pass through unchanged");
+
+        auto doc = Document::createNew("PDF fallback");
+        doc->addPage();
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+
+        QPixmap low(8, 8);
+        low.fill(Qt::red);
+        QPixmap high(16, 16);
+        high.fill(Qt::blue);
+
+        {
+            QMutexLocker locker(&viewport.m_pdfCacheMutex);
+            viewport.m_pdfCache.clear();
+            viewport.m_pdfCacheCapacity = 4;
+            for (const qreal dpi : {96.0, 120.0, 144.0}) {
+                PdfCacheEntry e;
+                e.sourceId = "src";
+                e.pageIndex = 0;
+                e.dpi = dpi;
+                e.pixmap = (dpi == 144.0) ? high : low;
+                viewport.m_pdfCache.append(e);
+            }
+        }
+
+        if (!viewport.lookupCachedPdfPage("src", 0, 120.0).isNull())
+            return fail("exact lookup should match requested DPI");
+        const QPixmap bestFrame = viewport.lookupAnyCachedPdfPage("src", 0);
+        if (bestFrame.isNull() || bestFrame.width() != 16)
+            return fail("fallback lookup should pick highest-DPI frame");
+        if (!viewport.lookupAnyCachedPdfPage("other", 0).isNull())
+            return fail("fallback lookup should not cross PDF sources");
+
+        // Settled pruning keeps the current DPI plus one nearby fallback.
+        viewport.pruneStalePdfCacheDpi(144.0);
+        {
+            QMutexLocker locker(&viewport.m_pdfCacheMutex);
+            if (viewport.m_pdfCache.size() != 2)
+                return fail("prune should keep exact DPI plus one fallback");
+        }
+        if (viewport.lookupCachedPdfPage("src", 0, 144.0).isNull())
+            return fail("prune should keep exact DPI frame");
+        if (viewport.lookupAnyCachedPdfPage("src", 0).isNull())
+            return fail("prune should keep a fallback frame");
+
+        // Full-render zoom must not clear cached frames or re-close scroll gate.
+        const bool savedPath = DocumentViewport::zoomUsesFullRender();
+        DocumentViewport::setZoomUsesFullRender(true);
+        viewport.beginZoomGesture(QPointF(400, 300));
+        viewport.updateZoomGesture(1.25, QPointF(400, 300));
+        if (viewport.m_pdfCache.isEmpty())
+            return fail("zoom step cleared cached PDF frames");
+        viewport.endZoomGesture();
+        if (viewport.m_scrollActive)
+            return fail("endZoomGesture left cache-only scroll gate");
+        if (viewport.lookupAnyCachedPdfPage("src", 0).isNull())
+            return fail("endZoomGesture dropped the no-blank fallback");
 
         viewport.hide();
         viewport.setDocument(nullptr);
@@ -8502,6 +8601,7 @@ public:
         runTest(testPasteMimePriority, "testPasteMimePriority");
         runTest(testPastedTextWidth, "testPastedTextWidth");
         runTest(testPencilSqueezeLogic, "testPencilSqueezeLogic");
+        runTest(testPdfCacheFallbackAcrossDpi, "testPdfCacheFallbackAcrossDpi");
         runTest(testTextPressEditsExistingBox, "testTextPressEditsExistingBox");
         runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
         runTest(testPasteSelectionState, "testPasteSelectionState");
