@@ -29,15 +29,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Both slices are built on Apple Silicon runners: the x86_64 one is
-          # cross-compiled (Qt ships universal frameworks, MuPDF is built with
-          # -arch x86_64). The retired Intel runners are ~10x slower and
-          # Homebrew no longer provides bottles for them.
+          # arm64 needs Apple Silicon; x86_64 runs natively on macos-15-intel
+          # to sidestep the chronic macos-latest queue. No Homebrew packages
+          # are installed here (Qt comes from aqtinstall's universal archive,
+          # MuPDF from our own script), so Intel's lack of bottles is a
+          # non-issue and native compilation is faster than cross-compiling.
           - arch: arm64
             runner: macos-latest
             artifact_suffix: arm64
           - arch: x86_64
-            runner: macos-latest
+            runner: macos-15-intel
             artifact_suffix: x86_64
     env:
       # compile-mac.sh and macos/build-mupdf.sh build for this slice.
