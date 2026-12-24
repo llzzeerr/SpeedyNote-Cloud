@@ -325,7 +325,7 @@ QImage MuPdfProvider::renderPageToImage(int pageIndex, qreal dpi) const
         // Get page bounds and clamp the scale into the safe pixel budget before
         // allocating the pixmap. Never blank the page when zooming in far.
         fz_rect bounds = fz_bound_page(m_ctx, page);
-        scale = safeRenderScale(scale, fz_rect_width(bounds), fz_rect_height(bounds));
+        scale = safeRenderScale(scale, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
         fz_matrix ctm = fz_scale(scale, scale);
         fz_irect bbox = fz_round_rect(fz_transform_rect(bounds, ctm));
 
@@ -462,7 +462,7 @@ QVector<QRect> MuPdfProvider::imageRegions(int pageIndex, qreal dpi) const
         // Match renderPageToImage()'s adaptive downsampling so dark-mode
         // image masks line up even on poster-sized pages at high zoom.
         fz_rect bounds = fz_bound_page(ctx, page);
-        scale = safeRenderScale(scale, fz_rect_width(bounds), fz_rect_height(bounds));
+        scale = safeRenderScale(scale, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
         fz_matrix ctm = fz_scale(scale, scale);
 
         // Create a lightweight device that only records image positions
