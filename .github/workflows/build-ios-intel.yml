@@ -63,21 +63,40 @@ jobs:
           fi
           echo "OK: Qt iOS toolchain present"
 
-      - name: Install build tooling
+      - name: Install prebuilt tooling (no Homebrew, no source builds)
         run: |
           set -euo pipefail
-          # librsvg deliberately omitted: on Intel macOS runners Homebrew
-          # no longer ships bottles and it would compile ~30 packages
-          # (including llvm and rust) from source. The 1024px app icon is
-          # committed in ios/Assets.xcassets so generate-icons.sh reuses it.
-          brew install ldid dpkg
-          if ! command -v pod &>/dev/null; then
-            brew install cocoapods
+          # On Intel macOS runners Homebrew has no bottles for ldid/dpkg and
+          # compiles ~40 formulae (llvm, rust, openssl@3, ...) from source.
+          # Both tools are prebuilt here instead:
+          #   - ldid: ProcursusTeam/ldid v2.1.5-procursus8 macosx_x86_64
+          #   - dpkg-deb: Python stdlib shim implementing the subset used by CI
+          TOOLS="${GITHUB_WORKSPACE}/tools/macos-x86_64"
+          EXPECTED="d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6"
+          ACTUAL=$(shasum -a 256 "${TOOLS}/ldid" | awk '{print $1}')
+          if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+            echo "ERROR: prebuilt ldid checksum mismatch: ${ACTUAL}"
+            exit 1
           fi
-          echo "ldid:      $(brew list --versions ldid)"
-          DPKG_RAW=$(dpkg-deb --version)
-          echo "dpkg-deb:  ${DPKG_RAW%%$'\n'*}"
-          echo "cocoapods: $(pod --version)"
+          chmod +x "${TOOLS}/ldid" "${TOOLS}/dpkg-deb"
+          echo "${TOOLS}" >> "${GITHUB_PATH}"
+          echo "ldid:      $("${TOOLS}/ldid" -version | head -1)"
+          echo "dpkg-deb:  $("${TOOLS}/dpkg-deb" --version)"
+
+          # Self-test the dpkg-deb shim on the runner itself (build/info/field/extract).
+          TMP_DEB=$(mktemp -d)
+          mkdir -p "${TMP_DEB}/staging/DEBIAN" "${TMP_DEB}/staging/var/jb/Applications"
+          printf 'Package: test\nVersion: 0.0.0\nArchitecture: iphoneos-arm64\n' \
+            > "${TMP_DEB}/staging/DEBIAN/control"
+          printf 'hello\n' > "${TMP_DEB}/staging/var/jb/Applications/payload.txt"
+          "${TOOLS}/dpkg-deb" --root-owner-group -Zxz -b "${TMP_DEB}/staging" "${TMP_DEB}/test.deb"
+          "${TOOLS}/dpkg-deb" -I "${TMP_DEB}/test.deb" | grep -q '^Package: test$'
+          "${TOOLS}/dpkg-deb" -f "${TMP_DEB}/test.deb" Architecture | grep -q '^iphoneos-arm64$'
+          "${TOOLS}/dpkg-deb" -x "${TMP_DEB}/test.deb" "${TMP_DEB}/out"
+          cmp -s "${TMP_DEB}/staging/var/jb/Applications/payload.txt" \
+            "${TMP_DEB}/out/var/jb/Applications/payload.txt"
+          rm -rf "${TMP_DEB}"
+          echo "dpkg-deb self-test: OK"
 
       - name: Record toolchain identity
         id: toolchain
@@ -111,12 +130,15 @@ jobs:
       - name: Generate app icon and asset catalog
         run: ./ios/generate-icons.sh
 
+      # MuPDF/ML Kit build arm64 iOS artifacts: host architecture (arm64 vs
+      # x86_64) is irrelevant, so reuse the exact cache produced by the M1
+      # workflow instead of recompiling MuPDF or running pod install here.
       - name: Restore MuPDF cache
         id: cache-mupdf
         uses: actions/cache@v4
         with:
           path: ios/mupdf-build
-          key: ios-mupdf-intel-${{ env.MUPDF_VERSION }}-xcode${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('ios/build-mupdf.sh') }}
+          key: ios-mupdf-${{ env.MUPDF_VERSION }}-xcode26.6-${{ hashFiles('ios/build-mupdf.sh') }}
 
       - name: Build MuPDF for device (skipped on cache hit)
         if: steps.cache-mupdf.outputs.cache-hit != 'true'
@@ -127,7 +149,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/mlkit-build
-          key: ios-mlkit-intel-${{ env.MLKIT_VERSION }}-xcode${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('ios/fetch-mlkit.sh') }}
+          key: ios-mlkit-${{ env.MLKIT_VERSION }}-xcode26.6-${{ hashFiles('ios/fetch-mlkit.sh') }}
+
+      - name: Install CocoaPods (only if ML Kit cache missed)
+        if: steps.cache-mlkit.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v pod &>/dev/null; then
+            brew install cocoapods
+          fi
 
       - name: Fetch ML Kit frameworks (skipped on cache hit)
         if: steps.cache-mlkit.outputs.cache-hit != 'true'
