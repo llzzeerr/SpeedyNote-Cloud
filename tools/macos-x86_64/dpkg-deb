@@ -1,0 +1,3 @@
+#!/bin/sh
+# Dependency-free dpkg-deb shim for CI (no Homebrew, no source builds).
+exec python3 "$(cd "$(dirname "$0")/.." && pwd)/dpkg-deb.py" "$@"
