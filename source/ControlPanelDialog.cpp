@@ -2405,6 +2405,42 @@ void ControlPanelDialog::createStylusTab() {
     sideButtonNote->setStyleSheet("color: gray; font-size: 10px;");
     layout->addWidget(sideButtonNote);
 
+#ifdef Q_OS_IOS
+    // --- Apple Pencil Pro squeeze (iPadOS 17.5+) ---
+    layout->addSpacing(8);
+    QFrame *pencilSeparator = new QFrame(stylusTab);
+    pencilSeparator->setFrameShape(QFrame::HLine);
+    pencilSeparator->setFrameShadow(QFrame::Sunken);
+    layout->addWidget(pencilSeparator);
+    layout->addSpacing(8);
+
+    QLabel *pencilSqueezeLabel = new QLabel(tr("Apple Pencil Squeeze"), stylusTab);
+    pencilSqueezeLabel->setStyleSheet("font-weight: bold; font-size: 14px;");
+    layout->addWidget(pencilSqueezeLabel);
+
+    QComboBox *pencilSqueezeCombo = new QComboBox(stylusTab);
+    pencilSqueezeCombo->addItems({
+        tr("Follow iPadOS setting"),
+        tr("Always switch eraser"),
+        tr("Off")
+    });
+    pencilSqueezeCombo->setCurrentIndex(mainWindowRef->getPencilSqueezeMode());
+    layout->addWidget(pencilSqueezeCombo);
+
+    QLabel *pencilSqueezeNote = new QLabel(
+        tr("Squeeze requires Apple Pencil Pro and iPadOS 17.5 or later. "
+           "\"Follow iPadOS setting\" honours Settings > Apple Pencil > Actions > Squeeze "
+           "(choose Switch Eraser or Switch Previous Tool). "
+           "\"Always switch eraser\" toggles between the current tool and the eraser "
+           "regardless of the system preference."), stylusTab);
+    pencilSqueezeNote->setWordWrap(true);
+    pencilSqueezeNote->setStyleSheet("color: gray; font-size: 10px;");
+    layout->addWidget(pencilSqueezeNote);
+
+    connect(pencilSqueezeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int index) { mainWindowRef->setPencilSqueezeMode(index); });
+#endif
+
     // --- Apply immediately ---
     connect(stylusButtonMappingCheckbox, &QCheckBox::toggled, this, [this](bool checked) {
         mainWindowRef->setStylusButtonMappingEnabled(checked);

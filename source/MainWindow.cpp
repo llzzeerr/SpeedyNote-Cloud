@@ -5827,7 +5827,8 @@ void MainWindow::loadUserSettings() {
 
     // Load stylus side-button mappings (all platforms)
     loadStylusButtonSettings();
-    
+    loadPencilSqueezeSettings();
+
     // Load theme settings
     loadThemeSettings();
 }
@@ -6116,6 +6117,49 @@ void MainWindow::handleStylusTabletButtons(Qt::MouseButtons buttons,
 
     processButton(true, aPressEdge, aReleaseEdge);
     processButton(false, bPressEdge, bReleaseEdge);
+}
+
+// ==================== Apple Pencil Pro squeeze ====================
+
+void MainWindow::loadPencilSqueezeSettings() {
+    QSettings settings("SpeedyNote", "App");
+    const int raw = settings.value(
+        "pencilSqueeze/mode",
+        static_cast<int>(PencilSqueezeLogic::Mode::FollowSystem)).toInt();
+    m_pencilSqueezeMode = (raw >= 0 && raw <= 2)
+        ? static_cast<PencilSqueezeLogic::Mode>(raw)
+        : PencilSqueezeLogic::Mode::FollowSystem;
+}
+
+void MainWindow::savePencilSqueezeSettings() {
+    QSettings settings("SpeedyNote", "App");
+    settings.setValue("pencilSqueeze/mode", static_cast<int>(m_pencilSqueezeMode));
+    settings.sync();
+}
+
+void MainWindow::setPencilSqueezeMode(int mode) {
+    if (mode < 0 || mode > 2) return;
+    m_pencilSqueezeMode = static_cast<PencilSqueezeLogic::Mode>(mode);
+    savePencilSqueezeSettings();
+}
+
+void MainWindow::handlePencilSqueeze(int systemAction) {
+    DocumentViewport* vp = currentViewport();
+    if (!vp) return;
+
+    // A Hold/Toggle side-button mapping must not cancel the squeeze switch.
+    if (m_stylusButtonAActive) revertStylusButtonMapping(m_stylusButtonAQt);
+    if (m_stylusButtonBActive) revertStylusButtonMapping(m_stylusButtonBQt);
+
+    const auto action = static_cast<PencilSqueezeLogic::Action>(
+        qBound(0, systemAction, 2));
+    ToolType target = vp->currentTool();
+    if (!PencilSqueezeLogic::applySqueeze(
+            m_pencilSqueezeState, vp->currentTool(), action,
+            m_pencilSqueezeMode, target)) {
+        return;
+    }
+    vp->setCurrentTool(target);
 }
 
 void MainWindow::wheelEvent(QWheelEvent *event) {

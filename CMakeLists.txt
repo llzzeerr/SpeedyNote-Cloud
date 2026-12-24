@@ -1124,6 +1124,7 @@ if(IOS)
         source/ios/IOSShareHelper.mm
         source/ios/IOSPlatformHelper.mm
         source/ios/IOSTouchTracker.mm
+        source/ios/IOSPencilInteraction.mm
         source/ui/dialogs/SaveDocumentDialog.cpp  # Reuse Android's touch-friendly save dialog
     )
     # Enable Objective-C++ compilation for .mm files
@@ -1133,6 +1134,7 @@ if(IOS)
         source/ios/IOSShareHelper.mm
         source/ios/IOSPlatformHelper.mm
         source/ios/IOSTouchTracker.mm
+        source/ios/IOSPencilInteraction.mm
         PROPERTIES LANGUAGE OBJCXX
     )
 endif()

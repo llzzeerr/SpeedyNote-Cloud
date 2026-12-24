@@ -44,6 +44,7 @@
 #ifdef Q_OS_IOS
 #include "ios/IOSPlatformHelper.h"
 #include "ios/IOSTouchTracker.h"
+#include "ios/IOSPencilInteraction.h"
 #endif
 
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
@@ -1506,7 +1507,16 @@ int main(int argc, char* argv[])
         fileOpenFilter.setMainWindow(w);
 #elif defined(Q_OS_IOS)
         inboxWatcher.setMainWindow(w);
-        QTimer::singleShot(0, []{ IOSPlatformHelper::disableEditMenuOverlay(); });
+        QTimer::singleShot(0, [w]{
+            IOSPlatformHelper::disableEditMenuOverlay();
+            QPointer<MainWindow> guard(w);
+            IOSPencilInteraction::install([guard](int action) {
+                QMetaObject::invokeMethod(qApp, [guard, action]() {
+                    if (guard)
+                        guard->handlePencilSqueeze(action);
+                }, Qt::QueuedConnection);
+            });
+        });
 #endif
         (void)w;
     };
