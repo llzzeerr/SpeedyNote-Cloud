@@ -1,0 +1,192 @@
+name: Build SpeedyNote iPadOS (Intel runner fallback)
+
+# Fallback for periods when the macos-latest (M1 arm64) runner pool is
+# saturated and the primary Build SpeedyNote iPadOS job is repeatedly
+# cancelled while waiting in queue. macos-15-intel is a separate runner pool.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to upload the built .ipa/.deb to (leave empty for artifact only)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  QT_VERSION: 6.9.3
+  MUPDF_VERSION: 1.24.10
+  MLKIT_VERSION: 8.0.0
+
+jobs:
+  build-ios-intel:
+    name: Build iPadOS (.ipa + .deb) on Intel runner
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Qt for iOS (and matching host Qt)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: ios
+          dir: /Users/runner
+          extra: '--autodesktop'
+          cache: true
+          cache-key-prefix: qt-ios-intel-${{ env.QT_VERSION }}
+
+      - name: Verify Qt layout matches what the build scripts expect
+        run: |
+          set -euo pipefail
+          QT_IOS="${HOME}/Qt/${QT_VERSION}/ios"
+          QT_HOST="${HOME}/Qt/${QT_VERSION}/macos"
+          echo "  iOS target: ${QT_IOS}"
+          echo "  Host:       ${QT_HOST}"
+          if [ ! -x "${QT_IOS}/bin/qt-cmake" ]; then
+            echo "ERROR: qt-cmake not found at ${QT_IOS}/bin/qt-cmake"
+            ls -la "${HOME}/Qt" 2>/dev/null || true
+            exit 1
+          fi
+          if [ ! -x "${QT_HOST}/bin/lrelease" ]; then
+            echo "::warning::Host lrelease missing; the committed .qm files will be used as-is"
+          fi
+          if [ ! -d "${QT_IOS}/lib/cmake/Qt6Svg" ]; then
+            echo "ERROR: Qt6Svg not found in the iOS Qt install."
+            exit 1
+          fi
+          echo "OK: Qt iOS toolchain present"
+
+      - name: Install build tooling
+        run: |
+          set -euo pipefail
+          brew install ldid dpkg librsvg
+          if ! command -v pod &>/dev/null; then
+            brew install cocoapods
+          fi
+          echo "ldid:      $(brew list --versions ldid)"
+          DPKG_RAW=$(dpkg-deb --version)
+          echo "dpkg-deb:  ${DPKG_RAW%%$'\n'*}"
+          echo "rsvg:      $(rsvg-convert --version)"
+          echo "cocoapods: $(pod --version)"
+
+      - name: Record toolchain identity
+        id: toolchain
+        run: |
+          set -euo pipefail
+          XCODE_RAW=$(xcodebuild -version)
+          XCODE_LINE=${XCODE_RAW%%$'\n'*}
+          XCODE=${XCODE_LINE##* }
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          if [ -z "${XCODE}" ] || [ -z "${SDK}" ]; then
+            echo "ERROR: could not determine toolchain version: ${XCODE_RAW}"
+            exit 1
+          fi
+          echo "xcode=${XCODE}" >> "$GITHUB_OUTPUT"
+          echo "sdk=${SDK}" >> "$GITHUB_OUTPUT"
+          echo "Xcode ${XCODE}, iphoneos SDK ${SDK}"
+
+      - name: Extract version from CMakeLists.txt
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(grep "project(SpeedyNote VERSION" CMakeLists.txt \
+            | sed -n 's/.*VERSION \([0-9.]*\).*/\1/p')
+          if [ -z "${VERSION}" ]; then
+            echo "ERROR: could not parse version from CMakeLists.txt"
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "App version: ${VERSION}"
+
+      - name: Generate app icon and asset catalog
+        run: ./ios/generate-icons.sh
+
+      - name: Restore MuPDF cache
+        id: cache-mupdf
+        uses: actions/cache@v4
+        with:
+          path: ios/mupdf-build
+          key: ios-mupdf-intel-${{ env.MUPDF_VERSION }}-xcode${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('ios/build-mupdf.sh') }}
+
+      - name: Build MuPDF for device (skipped on cache hit)
+        if: steps.cache-mupdf.outputs.cache-hit != 'true'
+        run: ./ios/build-mupdf.sh
+
+      - name: Restore ML Kit cache
+        id: cache-mlkit
+        uses: actions/cache@v4
+        with:
+          path: ios/mlkit-build
+          key: ios-mlkit-intel-${{ env.MLKIT_VERSION }}-xcode${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('ios/fetch-mlkit.sh') }}
+
+      - name: Fetch ML Kit frameworks (skipped on cache hit)
+        if: steps.cache-mlkit.outputs.cache-hit != 'true'
+        run: ./ios/fetch-mlkit.sh
+
+      - name: Verify ML Kit frameworks are present
+        run: |
+          set -euo pipefail
+          COUNT=$(find ios/mlkit-build/Frameworks -maxdepth 1 -name '*.xcframework' 2>/dev/null | wc -l | tr -d ' ')
+          echo "xcframeworks: ${COUNT}"
+          if [ "${COUNT}" -eq 0 ]; then
+            echo "ERROR: no ML Kit xcframeworks; the build would silently drop handwriting OCR."
+            exit 1
+          fi
+
+      - name: Build SpeedyNote for iPadOS (ad-hoc)
+        run: ./ios/build-device.sh
+
+      - name: Package .ipa (TrollStore)
+        run: ./ios/build-ipa.sh
+
+      - name: Package .deb (rootless, Sileo)
+        run: ./ios/build-deb.sh
+
+      - name: Audit packaged entitlements
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          DEB="ios/dist/SpeedyNote_${VERSION}_iphoneos-arm64.deb"
+          CHECK=$(mktemp -d)
+          dpkg-deb -x "${DEB}" "${CHECK}"
+          BIN="${CHECK}/var/jb/Applications/SpeedyNote.app/speedynote"
+          dpkg-deb -I "${DEB}"
+          ldid -e "${BIN}"
+          ./ios/verify-signature.sh "${BIN}"
+          rm -rf "${CHECK}"
+
+      - name: Upload iPadOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpeedyNote-${{ steps.version.outputs.version }}-iPadOS-intel
+          path: |
+            ios/dist/SpeedyNote_*.ipa
+            ios/dist/SpeedyNote_*_iphoneos-arm64.deb
+          if-no-files-found: error
+
+      - name: Upload to Release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          if [[ "${RELEASE_TAG}" == v${VERSION}* ]]; then
+            SUFFIX="${RELEASE_TAG#v${VERSION}}"
+            if [ -n "${SUFFIX}" ]; then
+              shopt -s nullglob
+              for f in ios/dist/SpeedyNote_*.ipa ios/dist/SpeedyNote_*.deb; do
+                mv "$f" "${f/${VERSION}/${VERSION}${SUFFIX}}"
+              done
+            fi
+          fi
+          gh release upload "${RELEASE_TAG}" \
+            ios/dist/SpeedyNote_*.ipa \
+            ios/dist/SpeedyNote_*_iphoneos-arm64.deb \
+            --clobber
