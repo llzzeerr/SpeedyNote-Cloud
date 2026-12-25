@@ -1729,5 +1729,5 @@ C=1900×1058 第26页(31 笔迹 + 34 文本框)）定位两处根因：
 CI：Unit Tests 66 passed / 0 failed；Windows / Linux / Android / macOS x86_64 / iPadOS 全部 success
 （iPadOS 首次因 macOS arm64 runner 排队超时被取消，重跑 8m46s 通过）。release v1.6.3-v48 已含 11 个资产
 并写入说明（含各资产 SHA-256），Publish download manifest 已更新 docs/latest.json 指向 v1.6.3-v48。
-本机 macOS x86_64：已用 release 的 dm g 干净安装到 /Applications/SpeedyNote.app（二进制 SHA-256
+本机 macOS x86_64：已用 release 的 dmg 干净安装到 /Applications/SpeedyNote.app（二进制 SHA-256
 c03b457b...aab371e1 与 dmg 内一致），旧版备份在 /tmp/SpeedyNote_prev.app，安装后已重启应用。
