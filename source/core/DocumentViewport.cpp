@@ -425,6 +425,8 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     // noticeably slower than later ones. Prebuilding off the input path keeps
     // first input as fast as subsequent ones without delaying this constructor.
     QTimer::singleShot(0, this, &DocumentViewport::prewarmTextBoxControls);
+
+    startZoomBenchIfRequested();
 }
 
 DocumentViewport::~DocumentViewport()
@@ -555,6 +557,10 @@ void DocumentViewport::setDocument(Document* doc)
     m_redoStack.clear();
     
     m_document = doc;
+    // Invalidate in-flight background PDF renders of the outgoing document.
+    ++m_documentGeneration;
+    // Gesture snapshots belong to the outgoing document's pages.
+    clearGestureContentSnapshots();
     
     // Emit selection changed signal after document change
     if (hadSelection) {
@@ -1574,6 +1580,7 @@ void DocumentViewport::onScrollSettled()
     // endZoomGesture() must not stay on the low-DPI gesture ladder forever.
     if (m_zoomGestureActive && s_zoomUsesFullRender) {
         m_zoomGestureActive = false;
+        clearGestureContentSnapshots();
         m_scrollActive = false;
         pruneStalePdfCacheDpi(effectivePdfDpi());
         update();
@@ -5228,6 +5235,9 @@ void DocumentViewport::endZoomGesture()
     if (s_zoomUsesFullRender) {
         if (m_zoomGestureActive) {
             m_zoomGestureActive = false;
+            // Drop the gesture ink snapshot: the repaint below re-renders
+            // strokes and objects crisp at the final zoom.
+            clearGestureContentSnapshots();
             // Upgrade from the quantized gesture DPI to the settled full DPI.
             // Do NOT clear the cache: the low-DPI frame remains as a fallback
             // until the crisp frame is ready, so the PDF never blinks blank.
@@ -5673,7 +5683,8 @@ QPixmap DocumentViewport::lookupCachedPdfPage(const QString& sourceId, int pageI
     return QPixmap();  // Miss - caller decides whether to render synchronously
 }
 
-QPixmap DocumentViewport::lookupAnyCachedPdfPage(const QString& sourceId, int pageIndex) const
+QPixmap DocumentViewport::lookupAnyCachedPdfPage(const QString& sourceId, int pageIndex,
+                                                 qreal* outDpi) const
 {
     QMutexLocker locker(&m_pdfCacheMutex);
     const PdfCacheEntry* best = nullptr;
@@ -5686,7 +5697,13 @@ QPixmap DocumentViewport::lookupAnyCachedPdfPage(const QString& sourceId, int pa
             best = &entry;
         }
     }
-    return best ? best->pixmap : QPixmap();
+    if (!best) {
+        return QPixmap();
+    }
+    if (outDpi) {
+        *outDpi = best->dpi;
+    }
+    return best->pixmap;
 }
 
 void DocumentViewport::pruneStalePdfCacheDpi(qreal keepDpi)
@@ -5773,7 +5790,15 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
 #endif
     
     // Render the page (expensive operation - done outside mutex)
+    QElapsedTimer benchRenderTimer;
+    if (m_benchMode) {
+        benchRenderTimer.start();
+    }
     QImage pdfImage = m_document->renderPdfPageToImage(sourceId, pageIndex, dpi);
+    if (m_benchMode) {
+        m_benchPdfRenderNs += benchRenderTimer.nsecsElapsed();
+        m_benchPdfRenders += 1;
+    }
     if (pdfImage.isNull()) {
         // Never blank the PDF background: fall back to any already-rendered
         // DPI of this page while the requested resolution fails/retries.
@@ -5800,22 +5825,51 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
 
     QPixmap pixmap = QPixmap::fromImage(pdfImage);
     
-    // Add to cache (thread-safe)
-    QMutexLocker locker(&m_pdfCacheMutex);
-    
-    // Double-check it wasn't added by another thread while we were rendering
-    for (const PdfCacheEntry& entry : m_pdfCache) {
-        if (entry.matches(sourceId, pageIndex, dpi)) {
-            return entry.pixmap;  // Another thread added it
+    // If another render of the same (page, dpi) finished first, keep its
+    // pixmap. Otherwise insert ours through the shared retention policy.
+    {
+        QMutexLocker locker(&m_pdfCacheMutex);
+        for (const PdfCacheEntry& entry : m_pdfCache) {
+            if (entry.matches(sourceId, pageIndex, dpi)) {
+                return entry.pixmap;  // Another thread added it
+            }
         }
     }
-    
+    insertPdfCacheEntry(sourceId, pageIndex, dpi, pixmap);
+    return pixmap;
+}
+
+// ===== Async PDF raster upgrade (v48) =====
+
+QString DocumentViewport::asyncPdfKey(const QString& sourceId, int pageIndex, qreal dpi)
+{
+    // dpi is always one of a small set of values (96, 120, 144, 168, up to
+    // 300), so two decimals is plenty to keep keys stable and unique.
+    return sourceId + QLatin1Char('|') + QString::number(pageIndex)
+         + QLatin1Char('|') + QString::number(dpi, 'f', 2);
+}
+
+void DocumentViewport::insertPdfCacheEntry(const QString& sourceId, int pageIndex,
+                                           qreal dpi, const QPixmap& pixmap)
+{
+    if (pixmap.isNull()) {
+        return;
+    }
+    QMutexLocker locker(&m_pdfCacheMutex);
+
+    // Exact frame already present: nothing to do.
+    for (const PdfCacheEntry& entry : m_pdfCache) {
+        if (entry.matches(sourceId, pageIndex, dpi)) {
+            return;
+        }
+    }
+
     PdfCacheEntry entry;
     entry.sourceId = sourceId;
     entry.pageIndex = pageIndex;
     entry.dpi = dpi;
     entry.pixmap = pixmap;
-    
+
     // Keep at most one stale-DPI fallback per page so multiple zoom levels
     // of the same page do not crowd out other visible pages (each pixmap is
     // large at high zoom).
@@ -5826,7 +5880,9 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
         if (e.sourceId == sourceId && e.pageIndex == pageIndex &&
             !e.matches(sourceId, pageIndex, dpi) && !e.pixmap.isNull()) {
             const qreal dist = qAbs(e.dpi - dpi);
-            if (keepFallbackIndex < 0 || dist < bestDistance) {
+            if (keepFallbackIndex < 0 || dist < bestDistance
+                || (qFuzzyCompare(dist + 1.0, bestDistance + 1.0)
+                    && e.dpi > m_pdfCache[keepFallbackIndex].dpi)) {
                 keepFallbackIndex = i;
                 bestDistance = dist;
             }
@@ -5856,11 +5912,92 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
         }
         m_pdfCache.removeAt(evictIndex);
     }
-    
+
     m_pdfCache.append(entry);
     m_cachedDpi = dpi;
-    
-    return pixmap;
+}
+
+void DocumentViewport::requestAsyncPdfRender(const QString& sourceId, int pageIndex, qreal dpi)
+{
+    if (!m_document || !qIsFinite(dpi) || dpi <= 0.0) {
+        return;
+    }
+    const QString key = asyncPdfKey(sourceId, pageIndex, dpi);
+    if (m_pendingAsyncPdf.contains(key)) {
+        return;
+    }
+    // Exact frame already cached (e.g. it arrived while we were deciding).
+    if (!lookupCachedPdfPage(sourceId, pageIndex, dpi).isNull()) {
+        return;
+    }
+
+    const QString pdfPath = m_document->pdfPathForSource(sourceId);
+    if (pdfPath.isEmpty()) {
+        return;
+    }
+    const int renderPageNum = m_document->resolveSourcePageIndex(sourceId, pageIndex);
+    if (renderPageNum < 0) {
+        return;
+    }
+
+    // Snapshot the rendering options and generations at request time. Dark
+    // mode inversion and image-region masking run in the worker thread: both
+    // only touch the worker's own QImage and its own thread-local provider,
+    // so the GUI thread never pays for them when the result lands.
+    const bool applyDarkInvert = m_isDarkMode && m_pdfDarkModeEnabled;
+    const bool maskImages = applyDarkInvert && !m_skipImageMasking;
+    const quint64 docGen = m_documentGeneration;
+    const quint64 cacheEpoch = m_pdfCacheEpoch;
+
+    auto* watcher = new QFutureWatcher<QImage>(this);
+    m_pendingAsyncPdf.insert(key);
+    m_activePdfWatchers.append(watcher);
+
+    connect(watcher, &QFutureWatcher<QImage>::finished, this,
+            [this, watcher, key, sourceId, pageIndex, dpi, docGen, cacheEpoch]() {
+        m_activePdfWatchers.removeOne(watcher);
+        m_pendingAsyncPdf.remove(key);
+        QImage pdfImage;
+        if (!watcher->isCanceled()) {
+            pdfImage = watcher->result();
+        }
+        delete watcher;
+
+        if (pdfImage.isNull() || !m_document) {
+            return;
+        }
+        if (docGen != m_documentGeneration || cacheEpoch != m_pdfCacheEpoch) {
+            return;  // Document switched or cache invalidated meanwhile
+        }
+
+        // QPixmap::fromImage must happen on the GUI thread (one blit, no
+        // MuPDF work). Cache insertion takes the mutex itself.
+        insertPdfCacheEntry(sourceId, pageIndex, dpi, QPixmap::fromImage(pdfImage));
+        // Repaint so the sharper frame replaces the scaled fallback.
+        update();
+    });
+
+    QFuture<QImage> future = QtConcurrent::run(
+        [renderPageNum, dpi, pdfPath, applyDarkInvert, maskImages]() -> QImage {
+            ThreadPdfCache& cache = s_threadPdfCache.localData();
+            PdfProvider* threadPdf = cache.getOrCreate(pdfPath);
+            if (!threadPdf || !threadPdf->isValid()) {
+                return QImage();
+            }
+            QImage result = threadPdf->renderPageToImage(renderPageNum, dpi);
+            if (result.isNull()) {
+                return result;
+            }
+            if (applyDarkInvert) {
+                QVector<QRect> imgRegions;
+                if (maskImages) {
+                    imgRegions = threadPdf->imageRegions(renderPageNum, dpi);
+                }
+                DarkModeUtils::invertImageLightness(result, imgRegions);
+            }
+            return result;
+        });
+    watcher->setFuture(future);
 }
 
 void DocumentViewport::preloadPdfCache()
@@ -5922,6 +6059,9 @@ void DocumentViewport::doAsyncPdfPreload()
             }
             if (alreadyCached) {
                 continue;
+            }
+            if (m_pendingAsyncPdf.contains(asyncPdfKey(sourceId, pdfPageNum, dpi))) {
+                continue;  // Already being rendered by the zoom/paint upgrade path
             }
             
             QString path = m_document->pdfPathForSource(sourceId);
@@ -6082,6 +6222,8 @@ void DocumentViewport::invalidatePdfCache()
     for (QFutureWatcher<QImage>* watcher : m_activePdfWatchers) {
         watcher->cancel();
     }
+    // Any render that was already running must not reseed the fresh cache.
+    ++m_pdfCacheEpoch;
     
     // Thread-safe cache clear
     QMutexLocker locker(&m_pdfCacheMutex);
@@ -6096,6 +6238,9 @@ void DocumentViewport::invalidatePdfCache()
 
 void DocumentViewport::invalidatePdfCachePage(const QString& sourceId, int pageIndex)
 {
+    // In-flight renders of this page started before the invalidation must not
+    // land in the cache afterwards.
+    ++m_pdfCacheEpoch;
     // Thread-safe page removal
     QMutexLocker locker(&m_pdfCacheMutex);
     m_pdfCache.erase(
@@ -20939,6 +21084,158 @@ DocumentViewport::PerfContext DocumentViewport::perfContext() const
     return ctx;
 }
 
+// ===== Gesture content snapshot (v48) =====
+
+void DocumentViewport::clearGestureContentSnapshots()
+{
+    m_gestureSnapshots.clear();
+    m_gestureSnapshotDocGen = m_documentGeneration;
+}
+
+bool DocumentViewport::pageHasGestureSnapshotContent(Page* page) const
+{
+    if (!page) {
+        return false;
+    }
+    for (const auto& entry : page->objectsByAffinity) {
+        for (InsertedObject* obj : entry.second) {
+            if (obj && obj->visible) {
+                return true;
+            }
+        }
+    }
+    for (int i = 0; i < page->layerCount(); ++i) {
+        VectorLayer* layer = page->layer(i);
+        if (layer && layer->visible && !layer->isEmpty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const DocumentViewport::GestureContentSnapshot*
+DocumentViewport::ensureGestureContentSnapshot(Page* page, int pageIndex, qreal dpr)
+{
+    if (!page || dpr <= 0.0) {
+        return nullptr;
+    }
+    if (m_gestureSnapshotDocGen != m_documentGeneration) {
+        m_gestureSnapshots.clear();
+        m_gestureSnapshotDocGen = m_documentGeneration;
+    }
+    auto it = m_gestureSnapshots.find(pageIndex);
+    if (it != m_gestureSnapshots.end()) {
+        return &it.value();
+    }
+
+    // A pinch is centred on one spot, so at most a couple of pages ever
+    // request a snapshot. Drop the whole cache if the gesture wanders further
+    // instead of growing it without bound.
+    if (m_gestureSnapshots.size() >= 4) {
+        m_gestureSnapshots.clear();
+    }
+
+    GestureContentSnapshot snap;
+    const QSizeF pageSize = page->size;
+    const qreal maxPageDim = qMax(pageSize.width(), pageSize.height());
+    if (pageSize.width() < 1.0 || pageSize.height() < 1.0 || maxPageDim < 1.0) {
+        return &m_gestureSnapshots.insert(pageIndex, snap).value();
+    }
+
+    snap.hasInk = pageHasGestureSnapshotContent(page);
+    if (snap.hasInk) {
+        // Render at the pinch-start zoom so the first frames are as sharp as
+        // the settled view was, but never allocate more than ~64 MB for one
+        // page (4096 x 4096 x 4 B): past the cap the snapshot is upscaled
+        // during the gesture and the release repaint restores full crispness.
+        constexpr qreal kMaxSnapshotDimPx = 4096.0;
+        const qreal scale = qMin(m_zoomLevel, kMaxSnapshotDimPx / (maxPageDim * dpr));
+        const int pw = qMax(1, qCeil(pageSize.width() * scale * dpr));
+        const int ph = qMax(1, qCeil(pageSize.height() * scale * dpr));
+        QPixmap pixmap(pw, ph);
+        if (!pixmap.isNull()) {
+            pixmap.fill(Qt::transparent);
+            QPainter p(&pixmap);
+            if (p.isActive()) {
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                p.scale(scale * dpr, scale * dpr);
+                p.setClipRect(QRectF(QPointF(0, 0), pageSize));
+
+                // Same order and same exclusions as renderPage(): objects
+                // under every layer first, then per layer its strokes
+                // followed by the objects tied to it. No eraser stroke uses
+                // a composition mode over page content (erasers cut stroke
+                // geometry), so compositing the ink on transparent and
+                // drawing it over the live PDF background is pixel-equivalent
+                // to drawing directly onto the page.
+                QSet<QString> objectExcludeIds;
+                if (m_skipSelectedObjectRendering) {
+                    for (InsertedObject* obj : m_selectedObjects) {
+                        if (obj) {
+                            objectExcludeIds.insert(obj->id);
+                        }
+                    }
+                }
+                const QSet<QString>* objectExcludePtr =
+                    objectExcludeIds.isEmpty() ? nullptr : &objectExcludeIds;
+                const QString suppressedTextObjectId =
+                    m_inlineEditSession.active
+                    && m_inlineEditSession.document == m_document
+                    && m_inlineEditSession.pageIndex == pageIndex
+                        ? m_inlineEditSession.objectId
+                        : QString();
+
+                VectorLayer* layer0 = page->layer(0);
+                const bool layer0Visible = layer0 && layer0->visible;
+                page->renderObjectsWithAffinity(p, 1.0, -1, layer0Visible,
+                                                objectExcludePtr,
+                                                suppressedTextObjectId);
+                // Same lasso rule as renderPage(): strokes selected on the
+                // source layer are hidden here and drawn by the transform
+                // overlay instead, so they must not be baked in twice.
+                const bool hasSelectionOnThisPage =
+                    m_lassoSelection.isValid()
+                    && m_lassoSelection.sourcePageIndex == pageIndex;
+                const QSet<QString> excludeIds =
+                    hasSelectionOnThisPage ? m_lassoSelection.getSelectedIds()
+                                           : QSet<QString>();
+                const QRectF pageRect(QPointF(0, 0), pageSize);
+                for (int layerIdx = 0; layerIdx < page->layerCount(); ++layerIdx) {
+                    VectorLayer* layer = page->layer(layerIdx);
+                    if (layer && layer->visible && !layer->isEmpty()) {
+                        // renderDirectClipped() leaves pen/brush state on the
+                        // painter after the last stroke, so isolate it.
+                        p.save();
+                        if (hasSelectionOnThisPage
+                            && layerIdx == m_lassoSelection.sourceLayerIndex) {
+                            layer->renderDirectExcludingClipped(p, excludeIds, pageRect);
+                        } else {
+                            layer->renderDirectClipped(p, pageRect);
+                        }
+                        p.restore();
+                    }
+                    VectorLayer* nextLayer = page->layer(layerIdx + 1);
+                    const bool nextLayerVisible = nextLayer ? nextLayer->visible : true;
+                    page->renderObjectsWithAffinity(p, 1.0, layerIdx,
+                                                    nextLayerVisible,
+                                                    objectExcludePtr,
+                                                    suppressedTextObjectId);
+                }
+                p.end();
+                snap.pixmap = pixmap;
+                snap.scale = scale;
+            } else {
+                snap.hasInk = false;
+            }
+        } else {
+            snap.hasInk = false;
+        }
+    }
+
+    return &m_gestureSnapshots.insert(pageIndex, snap).value();
+}
+
 // ===== Rendering Helpers (Task 1.3.3) =====
 
 VectorLayer::RenderTier
@@ -20998,19 +21295,47 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                 // and, since nulls aren't cached, retry on every repaint. Draw blank.
                 const int resolvedPage = m_document->resolveSourcePageIndex(page->pdfSourceId, page->pdfPageNumber);
                 if (prov && prov->isValid() && resolvedPage >= 0 && resolvedPage < prov->pageCount()) {
+                    QElapsedTimer benchStage;
+                    if (m_benchMode) benchStage.start();
                     qreal dpi = effectivePdfDpi();
-                    // SP2: never render synchronously while scrolling - draw the
-                    // cached pixmap if present, else fall back to the page
-                    // background (already filled above). The settle handler
-                    // renders the final visible pages once scrolling stops.
-                    QPixmap pdfPixmap = isScrolling()
-                        ? lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi)
-                        : getCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
-                    // Even on a cache-only paint, reuse a lower-DPI frame of
-                    // the same page rather than flashing an empty background.
-                    if (pdfPixmap.isNull()) {
-                        pdfPixmap = lookupAnyCachedPdfPage(page->pdfSourceId,
-                                                           page->pdfPageNumber);
+                    QPixmap pdfPixmap;
+                    if (isScrolling()) {
+                        // SP2: never render synchronously while scrolling - draw
+                        // the cached pixmap if present (any DPI), else fall back
+                        // to the page background (already filled above). The
+                        // settle handler renders the final visible pages once
+                        // scrolling stops.
+                        pdfPixmap = lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
+                        if (pdfPixmap.isNull()) {
+                            pdfPixmap = lookupAnyCachedPdfPage(page->pdfSourceId,
+                                                               page->pdfPageNumber);
+                        }
+                    } else {
+                        pdfPixmap = lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
+                        if (pdfPixmap.isNull()) {
+                            // v48: any frame of this page at another DPI beats a
+                            // 50-300 ms MuPDF raster on the GUI thread. Draw it
+                            // scaled (never blank) and let a worker render a
+                            // sharper frame when even the best cached one is
+                            // below the target DPI. A frame at or above the
+                            // target is already at least as sharp (downscaled
+                            // in hardware), so zooming out needs no render at
+                            // all. Only a page with no cached frame (very first
+                            // paint) still rasterises synchronously.
+                            qreal fallbackDpi = 0.0;
+                            pdfPixmap = lookupAnyCachedPdfPage(page->pdfSourceId,
+                                                               page->pdfPageNumber,
+                                                               &fallbackDpi);
+                            if (!pdfPixmap.isNull()) {
+                                if (fallbackDpi + 0.5 < dpi) {
+                                    requestAsyncPdfRender(page->pdfSourceId,
+                                                          page->pdfPageNumber, dpi);
+                                }
+                            } else {
+                                pdfPixmap = getCachedPdfPage(page->pdfSourceId,
+                                                              page->pdfPageNumber, dpi);
+                            }
+                        }
                     }
 
                     if (!pdfPixmap.isNull()) {
@@ -21029,6 +21354,9 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                             // Legacy: stretch the PDF over the whole page rect.
                             painter.drawPixmap(pageRect.toRect(), pdfPixmap);
                         }
+                    }
+                    if (m_benchMode) {
+                        m_benchStagePdfNs += benchStage.nsecsElapsed();
                     }
                 }
             }
@@ -21072,92 +21400,139 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
             break;
     }
     
-    // 3. Render objects with affinity = -1 (below all stroke layers)
-    // This is for objects like pasted test paper images that should appear
-    // underneath all strokes.
-    // Phase O3.5.8: Objects with affinity -1 are tied to Layer 0, so check Layer 0 visibility
-    VectorLayer* layer0 = page->layer(0);
-    bool layer0Visible = layer0 && layer0->visible;
-    
-    // Phase O4.1: Prepare object exclude set for background snapshot capture
-    QSet<QString> objectExcludeIds;
-    if (m_skipSelectedObjectRendering) {
-        for (InsertedObject* obj : m_selectedObjects) {
-            if (obj) objectExcludeIds.insert(obj->id);
+    // 2b. v48: Gesture content snapshot.
+    // While a pinch/zoom gesture runs, every step changes the zoom, so the
+    // layers would re-trace all strokes (Direct tier) and every text box would
+    // re-rasterise its QTextDocument at the new scale - 15-45 ms per frame on
+    // an annotation-dense page. Composite strokes and objects once into a
+    // page-local pixmap on the first gesture frame and scale-blit it per
+    // frame instead. The PDF background above stays live from the cache; the
+    // snapshot is dropped in endZoomGesture(), which repaints crisp.
+    bool usedGestureSnapshot = false;
+    if (s_zoomUsesFullRender && m_zoomGestureActive) {
+        const GestureContentSnapshot* snap =
+            ensureGestureContentSnapshot(page, pageIndex, devicePixelRatioF());
+        if (snap) {
+            if (snap->hasInk && !snap->pixmap.isNull()) {
+                QElapsedTimer benchSnap;
+                if (m_benchMode) benchSnap.start();
+                painter.save();
+                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                painter.drawPixmap(QRectF(QPointF(0, 0), pageSize), snap->pixmap,
+                                   QRectF(0, 0, snap->pixmap.width(),
+                                          snap->pixmap.height()));
+                painter.restore();
+                if (m_benchMode) m_benchStageObjectsNs += benchSnap.nsecsElapsed();
+            }
+            usedGestureSnapshot = true;
         }
     }
-    const QSet<QString>* objectExcludePtr = objectExcludeIds.isEmpty() ? nullptr : &objectExcludeIds;
-    const QString suppressedTextObjectId =
-        m_inlineEditSession.active
-        && m_inlineEditSession.document == m_document
-        && m_inlineEditSession.pageIndex == pageIndex
-            ? m_inlineEditSession.objectId
-            : QString();
-    
-    page->renderObjectsWithAffinity(
-        painter, 1.0, -1, layer0Visible, objectExcludePtr,
-        suppressedTextObjectId);
-    
-    // 4. Render vector layers with ZOOM-AWARE stroke cache, interleaved with objects
-    // The cache is built at pageSize * zoom * dpr physical pixels, ensuring
-    // sharp rendering at any zoom level. The cache's devicePixelRatio is set
-    // to zoom * dpr, so Qt handles coordinate mapping correctly.
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    qreal dpr = devicePixelRatioF();
-    
-    // CR-2B-7: Check if this page has selected strokes that should be excluded
-    bool hasSelectionOnThisPage = m_lassoSelection.isValid() && 
-                                   m_lassoSelection.sourcePageIndex == pageIndex;
-    QSet<QString> excludeIds;
-    if (hasSelectionOnThisPage) {
-        excludeIds = m_lassoSelection.getSelectedIds();
-    }
-    
-    // Pre-compute the tile-local viewport and tier choice once per page;
-    // every layer on the same page gets the same tier and the same focus
-    // rect (they share size and origin).
-    const QPointF pageOrigin = pagePosition(pageIndex);
-    const QRectF tileLocalVp = visibleRect().translated(-pageOrigin);
-    QRectF focusRect;
-    const VectorLayer::RenderTier tier =
-        chooseRenderTier(pageSize, tileLocalVp, &focusRect);
 
-    for (int layerIdx = 0; layerIdx < page->layerCount(); ++layerIdx) {
-        VectorLayer* layer = page->layer(layerIdx);
-        bool layerIsVisible = layer && layer->visible;
-        
-        if (layerIsVisible) {
-            // When we won't draw from the capped pixmap this paint, free it
-            // outright - holding a 4096^2 pixmap per layer per page burns
-            // ~67 MB without serving any frame.
-            if (tier != VectorLayer::RenderTier::Capped &&
-                layer->hasStrokeCacheAllocated()) {
-                layer->releaseStrokeCache();
-            }
-
-            // CR-2B-7: If this layer contains selected strokes, render with
-            // exclusion so the originals don't double-render under the lasso
-            // overlay. The tiered excluder also gets the high-zoom path under
-            // viewport clipping (fixes the previous "DPI cap bypassed when
-            // something is selected" symptom). Both dispatchers manage their
-            // own painter save/restore, so no extra wrapping needed here.
-            if (hasSelectionOnThisPage && layerIdx == m_lassoSelection.sourceLayerIndex) {
-                layer->renderExcludingTiered(painter, excludeIds,
-                                             pageSize, m_zoomLevel, dpr,
-                                             tier, focusRect);
-            } else {
-                layer->renderTiered(painter, pageSize, m_zoomLevel, dpr,
-                                    tier, focusRect);
+    if (!usedGestureSnapshot) {
+        // 3. Render objects with affinity = -1 (below all stroke layers)
+        // This is for objects like pasted test paper images that should appear
+        // underneath all strokes.
+        // Phase O3.5.8: Objects with affinity -1 are tied to Layer 0, so check Layer 0 visibility
+        VectorLayer* layer0 = page->layer(0);
+        bool layer0Visible = layer0 && layer0->visible;
+    
+        // Phase O4.1: Prepare object exclude set for background snapshot capture
+        QSet<QString> objectExcludeIds;
+        if (m_skipSelectedObjectRendering) {
+            for (InsertedObject* obj : m_selectedObjects) {
+                if (obj) objectExcludeIds.insert(obj->id);
             }
         }
+        const QSet<QString>* objectExcludePtr = objectExcludeIds.isEmpty() ? nullptr : &objectExcludeIds;
+        const QString suppressedTextObjectId =
+            m_inlineEditSession.active
+            && m_inlineEditSession.document == m_document
+            && m_inlineEditSession.pageIndex == pageIndex
+                ? m_inlineEditSession.objectId
+                : QString();
+    
+        {
+            QElapsedTimer benchObj;
+            if (m_benchMode) benchObj.start();
+            page->renderObjectsWithAffinity(
+                painter, 1.0, -1, layer0Visible, objectExcludePtr,
+                suppressedTextObjectId);
+            if (m_benchMode) m_benchStageObjectsNs += benchObj.nsecsElapsed();
+        }
+    
+        // 4. Render vector layers with ZOOM-AWARE stroke cache, interleaved with objects
+        // The cache is built at pageSize * zoom * dpr physical pixels, ensuring
+        // sharp rendering at any zoom level. The cache's devicePixelRatio is set
+        // to zoom * dpr, so Qt handles coordinate mapping correctly.
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        qreal dpr = devicePixelRatioF();
+    
+        // CR-2B-7: Check if this page has selected strokes that should be excluded
+        bool hasSelectionOnThisPage = m_lassoSelection.isValid() && 
+                                       m_lassoSelection.sourcePageIndex == pageIndex;
+        QSet<QString> excludeIds;
+        if (hasSelectionOnThisPage) {
+            excludeIds = m_lassoSelection.getSelectedIds();
+        }
+    
+        // Pre-compute the tile-local viewport and tier choice once per page;
+        // every layer on the same page gets the same tier and the same focus
+        // rect (they share size and origin).
+        const QPointF pageOrigin = pagePosition(pageIndex);
+        const QRectF tileLocalVp = visibleRect().translated(-pageOrigin);
+        QRectF focusRect;
+        const VectorLayer::RenderTier tier =
+            chooseRenderTier(pageSize, tileLocalVp, &focusRect);
+
+        for (int layerIdx = 0; layerIdx < page->layerCount(); ++layerIdx) {
+            VectorLayer* layer = page->layer(layerIdx);
+            bool layerIsVisible = layer && layer->visible;
         
-        // Phase O3.5.8: Render objects with affinity = layerIdx
-        // Objects with affinity K are tied to Layer K+1, so check visibility of Layer K+1
-        VectorLayer* nextLayer = page->layer(layerIdx + 1);
-        bool nextLayerVisible = nextLayer ? nextLayer->visible : true;  // If no next layer, show objects
-        page->renderObjectsWithAffinity(
-            painter, 1.0, layerIdx, nextLayerVisible,
-            objectExcludePtr, suppressedTextObjectId);
+            if (layerIsVisible) {
+                // When we won't draw from the capped pixmap this paint, free it
+                // outright - holding a 4096^2 pixmap per layer per page burns
+                // ~67 MB without serving any frame.
+                if (tier != VectorLayer::RenderTier::Capped &&
+                    layer->hasStrokeCacheAllocated()) {
+                    layer->releaseStrokeCache();
+                }
+
+                // CR-2B-7: If this layer contains selected strokes, render with
+                // exclusion so the originals don't double-render under the lasso
+                // overlay. The tiered excluder also gets the high-zoom path under
+                // viewport clipping (fixes the previous "DPI cap bypassed when
+                // something is selected" symptom). Both dispatchers manage their
+                // own painter save/restore, so no extra wrapping needed here.
+                if (hasSelectionOnThisPage && layerIdx == m_lassoSelection.sourceLayerIndex) {
+                    QElapsedTimer benchStroke;
+                    if (m_benchMode) benchStroke.start();
+                    layer->renderExcludingTiered(painter, excludeIds,
+                                                 pageSize, m_zoomLevel, dpr,
+                                                 tier, focusRect);
+                    if (m_benchMode) m_benchStageStrokesNs += benchStroke.nsecsElapsed();
+                } else {
+                    QElapsedTimer benchStroke;
+                    if (m_benchMode) benchStroke.start();
+                    layer->renderTiered(painter, pageSize, m_zoomLevel, dpr,
+                                        tier, focusRect);
+                    if (m_benchMode) m_benchStageStrokesNs += benchStroke.nsecsElapsed();
+                }
+            }
+        
+            // Phase O3.5.8: Render objects with affinity = layerIdx
+            // Objects with affinity K are tied to Layer K+1, so check visibility of Layer K+1
+            VectorLayer* nextLayer = page->layer(layerIdx + 1);
+            bool nextLayerVisible = nextLayer ? nextLayer->visible : true;  // If no next layer, show objects
+            {
+                QElapsedTimer benchObj;
+                if (m_benchMode) benchObj.start();
+                page->renderObjectsWithAffinity(
+                    painter, 1.0, layerIdx, nextLayerVisible,
+                    objectExcludePtr, suppressedTextObjectId);
+                if (m_benchMode) m_benchStageObjectsNs += benchObj.nsecsElapsed();
+            }
+        }
+    
     }
     
     // 5. Render text selection overlay (Phase A: Highlighter tool)
@@ -21846,4 +22221,233 @@ void DocumentViewport::emitScrollFractions()
     
     emit horizontalScrollChanged(hFraction);
     emit verticalScrollChanged(vFraction);
+}
+
+// ===== Pinch-zoom profiling harness (env SPEEDYNOTE_ZOOM_BENCH=1) =====
+// Development-only: drives updateZoomGesture() through a scripted pinch and
+// reports per-frame cost so optimisations are measured, not guessed. The
+// script mirrors what a macOS trackpad pinch does: one ZoomNativeGesture per
+// step (~2% scale), a synchronous paint right after each step, then the
+// EndNativeGesture settle at 3.0x, then the reverse pinch back to 1.0x, and a
+// second pinch-in on the now-warm cache. Output goes to stderr as [ZOOMBENCH].
+// Optional env: SPEEDYNOTE_ZOOM_BENCH_BIGWIN=1 (resize to desktop-like window),
+// SPEEDYNOTE_ZOOM_BENCH_PAGE=<n> (jump to page n first).
+void DocumentViewport::startZoomBenchIfRequested()
+{
+    if (!qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH")) {
+        return;
+    }
+    m_benchMode = true;
+    auto* poll = new QTimer(this);
+    poll->setInterval(100);
+    connect(poll, &QTimer::timeout, this, [this, poll]() {
+        if (!m_document || m_document->pageCount() == 0 || !isVisible()
+            || width() < 200 || height() < 200) {
+            return;
+        }
+        poll->stop();
+        poll->deleteLater();
+        QTimer::singleShot(1500, this, [this]() { runZoomBench(); });
+    });
+    poll->start();
+}
+
+void DocumentViewport::runZoomBench()
+{
+    FILE* out = stderr;
+    const QPointF center(width() * 0.5, height() * 0.45);
+
+    if (qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH_BIGWIN")) {
+        if (QWidget* w = window()) {
+            w->resize(1900, 1150);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+    }
+    if (qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH_PAGE")) {
+        bool ok = false;
+        const int pg = qEnvironmentVariableIntValue("SPEEDYNOTE_ZOOM_BENCH_PAGE", &ok);
+        if (ok && m_document && pg >= 0 && pg < m_document->pageCount()) {
+            scrollToPage(pg);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+    }
+
+    auto resetCounters = [this]() {
+        m_benchPdfRenderNs = 0;
+        m_benchPdfRenders = 0;
+        m_benchStagePdfNs = 0;
+        m_benchStageStrokesNs = 0;
+        m_benchStageObjectsNs = 0;
+    };
+
+    struct Row { qreal paint; qreal handler; qreal pdfRender; qreal stroke; };
+    QVector<Row> rows;
+
+    auto oneStep = [&](const char* tag, qreal factor, int idx) {
+        resetCounters();
+        QElapsedTimer ht;
+        ht.start();
+        updateZoomGesture(factor, center);
+        const qreal handlerMs = ht.nsecsElapsed() / 1e6;
+        QElapsedTimer pt;
+        pt.start();
+        repaint();
+        const qreal paintMs = pt.nsecsElapsed() / 1e6;
+        rows.append(Row{paintMs, handlerMs, m_benchPdfRenderNs / 1e6,
+                        m_benchStageStrokesNs / 1e6});
+        fprintf(out,
+                "[ZOOMBENCH] %s %02d zoom=%.3f dpi=%.0f handler=%.2f paint=%.2f "
+                "pdfRender=%.2f(%d) pdfStage=%.2f strokes=%.2f objs=%.2f\n",
+                tag, idx, m_zoomLevel, effectivePdfDpi(),
+                handlerMs, paintMs, m_benchPdfRenderNs / 1e6, m_benchPdfRenders,
+                m_benchStagePdfNs / 1e6, m_benchStageStrokesNs / 1e6,
+                m_benchStageObjectsNs / 1e6);
+        fflush(out);
+    };
+
+    auto settleStep = [&](const char* tag) {
+        resetCounters();
+        QElapsedTimer ht;
+        ht.start();
+        endZoomGesture();
+        const qreal handlerMs = ht.nsecsElapsed() / 1e6;
+        QElapsedTimer pt;
+        pt.start();
+        repaint();
+        const qreal paintMs = pt.nsecsElapsed() / 1e6;
+        const qreal pdfRenderMs = m_benchPdfRenderNs / 1e6;
+        const int pdfRenders = m_benchPdfRenders;
+        const qreal strokeMs = m_benchStageStrokesNs / 1e6;
+        // Wait (bounded) for any background PDF upgrades to land, then paint
+        // once more to see what the settled frame costs once crisp.
+        QElapsedTimer wt;
+        wt.start();
+        while (!m_pendingAsyncPdf.isEmpty() && wt.elapsed() < 3000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        const qreal sharpenMs = wt.nsecsElapsed() / 1e6;
+        resetCounters();
+        QElapsedTimer st;
+        st.start();
+        repaint();
+        const qreal sharpPaintMs = st.nsecsElapsed() / 1e6;
+        fprintf(out,
+                "[ZOOMBENCH] %s zoom=%.3f dpi=%.0f handler=%.2f paint=%.2f "
+                "pdfRender=%.2f(%d) strokes=%.2f sharpenWait=%.0fms pending=%d "
+                "sharpPaint=%.2f\n",
+                tag, m_zoomLevel, effectivePdfDpi(), handlerMs, paintMs,
+                pdfRenderMs, pdfRenders, strokeMs, sharpenMs,
+                int(m_pendingAsyncPdf.size()), sharpPaintMs);
+        fflush(out);
+    };
+
+    auto summarize = [&](const char* label) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        QVector<qreal> paints;
+        qreal pdfSum = 0.0, strokeSum = 0.0, strokeMax = 0.0;
+        int renders = 0;
+        int over16 = 0;
+        for (const Row& r : rows) {
+            paints.append(r.paint);
+            pdfSum += r.pdfRender;
+            strokeSum += r.stroke;
+            strokeMax = qMax(strokeMax, r.stroke);
+            if (r.pdfRender > 0.0) {
+                ++renders;
+            }
+            if (r.paint > 16.0) {
+                ++over16;
+            }
+        }
+        std::sort(paints.begin(), paints.end());
+        qreal sum = 0.0;
+        for (qreal v : paints) {
+            sum += v;
+        }
+        const int n = paints.size();
+        fprintf(out,
+                "[ZOOMBENCH] summary %s frames=%d paintMs avg=%.2f p50=%.2f "
+                "p90=%.2f max=%.2f over16ms=%d | pdfRenderTotal=%.0fms renders=%d | "
+                "stroke avg=%.2f max=%.2f\n",
+                label, n, sum / n, paints[n / 2], paints[(n * 9) / 10],
+                paints[n - 1], over16, pdfSum, renders, strokeSum / n, strokeMax);
+        fflush(out);
+        rows.clear();
+    };
+
+    repaint();  // settled baseline frame
+    fprintf(out,
+            "[ZOOMBENCH] viewport=%dx%d window=%dx%d dpr=%.2f zoom=%.3f dpi=%.1f pages=%d\n",
+            width(), height(), window() ? window()->width() : 0,
+            window() ? window()->height() : 0, devicePixelRatioF(), m_zoomLevel,
+            effectivePdfDpi(), m_document ? m_document->pageCount() : -1);
+    fflush(out);
+
+    if (qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH_VERIFY")) {
+        // v48 verification: starting a gesture at the settled zoom makes the
+        // snapshot blit 1:1, so that frame must match the normal render
+        // pixel-for-pixel (modulo 8-bit premultiply rounding).
+        repaint();
+        const QPixmap settled = grab();
+        updateZoomGesture(1.0, center);
+        repaint();
+        const QPixmap snapFrame = grab();
+        endZoomGesture();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        const QImage a = settled.toImage().convertToFormat(QImage::Format_ARGB32);
+        const QImage b = snapFrame.toImage().convertToFormat(QImage::Format_ARGB32);
+        int differing = 0;
+        int big = 0;
+        int maxDiff = 0;
+        if (a.size() == b.size()) {
+            for (int y = 0; y < a.height(); ++y) {
+                const QRgb* ra = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+                const QRgb* rb = reinterpret_cast<const QRgb*>(b.constScanLine(y));
+                for (int x = 0; x < a.width(); ++x) {
+                    const int d = qMax(qMax(qAbs(qRed(ra[x]) - qRed(rb[x])),
+                                            qAbs(qGreen(ra[x]) - qGreen(rb[x]))),
+                                       qAbs(qBlue(ra[x]) - qBlue(rb[x])));
+                    if (d > 0) ++differing;
+                    if (d > 16) ++big;
+                    if (d > maxDiff) maxDiff = d;
+                }
+            }
+        }
+        fprintf(out,
+                "[ZOOMBENCH] verify size=%dx%d/%dx%d differing=%d big=%d maxDiff=%d\n",
+                a.width(), a.height(), b.width(), b.height(), differing, big, maxDiff);
+        fflush(out);
+        if (qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH_VERIFY_DUMP")) {
+            settled.save(QStringLiteral("/tmp/zoombench_settled.png"));
+            snapFrame.save(QStringLiteral("/tmp/zoombench_gesture.png"));
+        }
+        QCoreApplication::quit();
+        return;
+    }
+
+    const qreal inFactor = 1.02;
+    const qreal startZoom = m_zoomLevel;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        // Pinch IN: startZoom -> 3.0x, then release.
+        int idx = 0;
+        while (m_zoomLevel < 3.0 - 1e-6 && idx < 200) {
+            oneStep("in ", inFactor, idx++);
+        }
+        settleStep("settle@3x");
+        summarize(pass == 0 ? "in-cold" : "in-warm");
+
+        // Pinch OUT: 3.0x -> startZoom, then release.
+        idx = 0;
+        while (m_zoomLevel > startZoom + 1e-4 && idx < 200) {
+            oneStep("out", 1.0 / inFactor, idx++);
+        }
+        settleStep("settle@1x");
+        summarize(pass == 0 ? "out-cold" : "out-warm");
+    }
+
+    fflush(out);
+    QCoreApplication::quit();
 }

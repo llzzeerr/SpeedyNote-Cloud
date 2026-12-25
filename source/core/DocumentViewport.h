@@ -38,6 +38,7 @@ enum class TouchGestureMode {
 #include <QStack>
 #include <QMap>
 #include <QSet>
+#include <QHash>
 
 class QContextMenuEvent;
 class QMenu;
@@ -3287,7 +3288,47 @@ private:
     /// 150ms single-shot. Restarted on every setPanOffset / setZoomLevel.
     /// On timeout, clears m_focusCacheSuspended and triggers an update().
     QTimer* m_focusRebuildTimer = nullptr;
-    
+
+    // ===== Pinch-zoom profiling harness (env SPEEDYNOTE_ZOOM_BENCH=1) =====
+    // Drives updateZoomGesture() over a scripted pinch (in then out) on the
+    // first loaded document and prints per-frame timings to stderr. Inert
+    // unless the env var is set, so it costs one bool check in normal runs.
+    bool m_benchMode = false;
+    qint64 m_benchPdfRenderNs = 0;   ///< Time inside sync PDF rasterisation
+    int m_benchPdfRenders = 0;       ///< Sync PDF rasterisations this frame
+    qint64 m_benchStagePdfNs = 0;    ///< renderPage: PDF lookup + blit
+    qint64 m_benchStageStrokesNs = 0;///< renderPage: vector layer render
+    qint64 m_benchStageObjectsNs = 0;///< renderPage: inserted objects
+    void startZoomBenchIfRequested();
+    void runZoomBench();
+
+    // ===== Async PDF raster upgrade =====
+    /// Keys ("sourceId|page|dpi") of background PDF renders in flight.
+    QSet<QString> m_pendingAsyncPdf;
+    /// Bumped by setDocument() so late background renders of the previous
+    /// document are discarded instead of entering the new document's cache.
+    quint64 m_documentGeneration = 0;
+    /// Bumped by invalidatePdfCache()/invalidatePdfCachePage(): a render that
+    /// started before a cache invalidation (dark-mode toggle, PDF reload) must
+    /// not reseed the fresh cache with stale pixels.
+    quint64 m_pdfCacheEpoch = 0;
+
+    // ===== Gesture content snapshot (v48) =====
+    // During a trackpad pinch every step changes the zoom, so strokes (Direct
+    // tier) and text boxes (QTextDocument) would be re-rasterised from
+    // scratch on every frame - 15-45 ms per frame on annotation-dense pages
+    // even after v48 moved PDF rasterisation off the GUI thread. While
+    // m_zoomGestureActive is set, renderPage() composites everything above
+    // the page background into one page-local pixmap on the first gesture
+    // frame and only scale-blits that pixmap per frame. endZoomGesture()
+    // drops the snapshots and repaints crisp at the final zoom.
+    struct GestureContentSnapshot {
+        QPixmap pixmap;       ///< Page-local device pixels, transparent bg
+        qreal scale = 0.0;    ///< Device pixels per page logical unit
+        bool hasInk = false;  ///< false: page has no strokes/objects to cache
+    };
+    QHash<int, GestureContentSnapshot> m_gestureSnapshots;
+    quint64 m_gestureSnapshotDocGen = 0;
     // ===== Pan Tool State =====
     bool m_isPanToolDragging = false;
     QPointF m_panToolLastPos;
@@ -4350,15 +4391,67 @@ private:
     /**
      * @brief Cache-only fallback lookup for any DPI of a given page.
      * Prevents a blank PDF flash while a higher-DPI frame is rendering or
-     * when MuPDF declines an oversized raster. Picks the highest-DPI entry.
+     * when MuPDF declines an oversized raster. Picks the highest-DPI entry
+     * and, when @p outDpi is given, reports that entry's DPI so the caller
+     * can tell whether it is already as sharp as the target.
      */
-    QPixmap lookupAnyCachedPdfPage(const QString& sourceId, int pageIndex) const;
+    QPixmap lookupAnyCachedPdfPage(const QString& sourceId, int pageIndex,
+                                   qreal* outDpi = nullptr) const;
 
     /**
      * @brief Drop extra stale-DPI cache entries after settle, keeping the
      * current DPI plus one fallback per page (bounded by m_pdfCacheCapacity).
      */
     void pruneStalePdfCacheDpi(qreal keepDpi);
+
+    // ===== Async PDF raster upgrade (v48) =====
+    //
+    // MuPDF full-page rasters take 50-300 ms on desktop CPUs. Doing that on
+    // the GUI thread inside a pinch frame (or on release) is what made
+    // trackpad zoom stutter even after the DPI ladder bounded how many
+    // renders happen. The paint path therefore never blocks on a raster when
+    // any frame of the page is already cached: it draws that frame (scaled)
+    // and hands the target DPI to a worker thread, which inserts the crisp
+    // pixmap when it lands. The GUI thread only converts QImage -> QPixmap.
+
+    /**
+     * @brief Insert a rendered page into the PDF cache.
+     * Deduplicates exact (source, page, dpi) entries, keeps at most one
+     * stale-DPI fallback per page and evicts the page furthest from the
+     * current one when the cache is full. Takes m_pdfCacheMutex itself.
+     */
+    void insertPdfCacheEntry(const QString& sourceId, int pageIndex, qreal dpi,
+                             const QPixmap& pixmap);
+
+    /**
+     * @brief Render one page at @p dpi on a worker thread and cache it.
+     * Coalesces duplicate requests (including ones already in flight from
+     * doAsyncPdfPreload) and drops results that arrive after the document or
+     * PDF cache changed. Never blocks the caller.
+     */
+    void requestAsyncPdfRender(const QString& sourceId, int pageIndex, qreal dpi);
+
+    /// Key used to coalesce in-flight async renders for (source, page, dpi).
+    static QString asyncPdfKey(const QString& sourceId, int pageIndex, qreal dpi);
+
+    // ===== Gesture content snapshot (v48) =====
+
+    /// Drop every cached gesture snapshot (called on gesture end, document
+    /// change and as the onScrollSettled() safety net).
+    void clearGestureContentSnapshots();
+
+    /// True when the page has at least one visible stroke layer with strokes
+    /// or one visible inserted object; pages with neither need no snapshot.
+    bool pageHasGestureSnapshotContent(Page* page) const;
+
+    /**
+     * @brief Return the gesture snapshot for @p pageIndex, building it on
+     *        first use at the current zoom (capped to ~4096 px max dimension).
+     * Returns nullptr only on degenerate input; a page with nothing to cache
+     * yields a snapshot with hasInk == false and a null pixmap.
+     */
+    const GestureContentSnapshot* ensureGestureContentSnapshot(
+        Page* page, int pageIndex, qreal dpr);
 
     /**
      * @brief Request PDF preload (debounced).

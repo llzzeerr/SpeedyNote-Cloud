@@ -1678,3 +1678,49 @@ manifest：publish-latest-json run 50471594399 success；GitHub API 实测
   SHA-256 eaa14bdcaea1d315f8924dd4aaa2870cf93749236fc28e75a803bcabf03b6d5d
   与 API digest 一致。覆盖安装 → 去 quarantine → open -a 启动，PID 7976 运行中。
   v42 备份仍在 /Applications/SpeedyNote-v42-backup.app。本机现为 v44。
+
+【v45–v47 补记】
+v45：Apple Pencil Pro 挤压切换橡皮（iPadOS）；v46：macOS x86_64 改 Intel runner 原生构建，
+避免排队；v47：高倍缩放 PDF 不空白（safeRenderScale 像素预算、fz_rect 跨版本兼容、
+手势期 DPI 阶梯量化 + 松手升级、缓存按 (source,page,dpi) 保留不清空）+ Intel 图标
+librsvg 跳过。上述标签与发布已在此前完成，仅补记。
+
+【v48 双指缩放深度优化：异步 PDF 升级 + 手势内容快照 —— 2026-12-25】
+用户反馈：本地 macOS 触控板双指缩放仍很卡。用 dev bench harness（DocumentViewport.cpp
+末尾，SPEEDYNOTE_ZOOM_BENCH=1；脚本按 1.02× 步进驱动 updateZoomGesture：1.0→3.0 松手→
+1.0 松手，往返两遍；每步 repaint 计时。A=默认窗口 692×392 第43页，B=1900×1058 第43页，
+C=1900×1058 第26页(31 笔迹 + 34 文本框)）定位两处根因：
+- 根因①（尖峰）：renderPage() 每帧同步做 MuPDF 整页光栅（50–300ms/次）。v47 基线：
+  A paint max 213ms / B max 658ms / C max 195ms，松手首帧 292–710ms。
+- 根因②（持续开销）：无 PDF 尖峰后 C 页每帧仍 27–65ms——笔迹走 Direct tier 每帧按新
+  zoom 重描（5.5→23ms），34 个 TextBoxObject 每帧 QTextDocument::drawContents 重栅格化
+  （15–26ms）。
+- 修复①（异步 PDF 升级）：新增 insertPdfCacheEntry()（精确去重；每页只保留一个新 DPI +
+  一个最近低 DPI 回退，平局取高 DPI；满时淘汰距当前页最远者）、requestAsyncPdfRender()
+  （QtConcurrent worker 用线程独立 PdfProvider 渲染，暗色反相也在 worker 做，主线程只
+  QPixmap::fromImage；以 m_documentGeneration / m_pdfCacheEpoch 丢弃过期结果；m_pendingAsyncPdf
+  合并重复请求）、renderPage() PDF 分支改为：精确 DPI 命中直接用；否则画任意 DPI 缓存帧
+  （缩放显示、不空白）且低于目标 DPI 时发起异步升级；只有完全无缓存才同步渲染。
+  doAsyncPdfPreload 跳过已在 pending 的请求。
+- 修复②（手势内容快照）：新增 m_gestureSnapshots（QHash<int,GestureContentSnapshot>，
+  最多 4 页；setDocument / endZoomGesture / onScrollSettled 兜底时清空）。手势期间
+  renderPage() 跳过对象与图层循环，只平滑缩放 blit 一张 page-local 透明快照：首个手势
+  帧按正常渲染完全相同的顺序与排除规则（m_skipSelectedObjectRendering、inline edit
+  suppressed、lasso 选中笔迹排除）用 renderDirectClipped / renderObjectsWithAffinity
+  合成笔迹+对象；快照 scale = min(当前 zoom, 4096/页面最大边)，单页物理像素封顶，不超
+  ~64MB。PDF 背景仍由缓存帧实时绘制。endZoomGesture() 丢弃快照并整帧重绘清晰版。
+- 基准（本机 Intel i9-9880H；注：基准进程 dpr=1.0，Retina 逻辑分辨率下的物理像素量与本
+  基准相近）：
+  A：in-cold avg 26.2→2.0ms，max 41→26ms，over16ms 52→1（仅手势首帧建快照）；
+  B：in-cold avg 45.0→5.7ms，max 73.9→38.4ms，over16ms 56→1；
+  C：in-cold avg 30.4→6.6ms，p50 30.1→6.4ms，over16ms 56→1，笔迹耗时归 0；
+     settle@3x paint 324→21ms，sharpenWait 355ms（后台升级，不阻塞界面）。
+  三组 PDF 同步渲染 pdfRender=0；松手后 sharpPaint 4–12ms；out 反向同样每帧 2–8ms。
+  手势中每帧耗时只剩 PDF 缓存帧 blit（0.7–1.5ms）+ 快照 blit（2–3ms）。
+- 像素校验：SPEEDYNOTE_ZOOM_BENCH_VERIFY=1 在 settled zoom 起手势（快照 1:1 blit）与正常
+  渲染 grab 对比：1900×1058 中 differing 80,324 / big(>16) 31,935 / maxDiff 180，来自
+  ceil(pixmap) 的 <1px 重采样与字形抗锯齿边缘；肉眼对比两图一致，笔迹/文本框/叠放顺序无
+  误，空白页无遗漏。
+- 测试：新增 testAsyncPdfCacheEntryRetention、testGestureContentSnapshot（空页 hasInk=false；
+  加笔迹后快照含不透明像素且 ≤4096px；二次调用复用 cacheKey；6× zoom 仍封顶；
+  updateZoomGesture 后有快照、endZoomGesture 后清空）。本地不跑单测，交由 GitHub Actions。

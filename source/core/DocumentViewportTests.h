@@ -971,6 +971,197 @@ public:
     }
 
     /**
+     * @brief v48: worker-rendered PDF frames enter the cache through
+     * insertPdfCacheEntry(); the paint path must therefore be able to rely on
+     * its dedupe / retention rules, and requests without a PDF source must
+     * not leave a pending entry behind.
+     */
+    static bool testAsyncPdfCacheEntryRetention() {
+        printf("  testAsyncPdfCacheEntryRetention... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Async PDF cache");
+        doc->addPage();
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+
+        auto solid = [](int side, const QColor& color) {
+            QPixmap pixmap(side, side);
+            pixmap.fill(color);
+            return pixmap;
+        };
+        const QPixmap low = solid(8, Qt::red);
+        const QPixmap mid = solid(12, Qt::green);
+        const QPixmap high = solid(16, Qt::blue);
+
+        viewport.m_pdfCache.clear();
+        viewport.m_pdfCacheCapacity = 4;
+        viewport.insertPdfCacheEntry("src", 0, 96.0, low);
+        viewport.insertPdfCacheEntry("src", 0, 192.0, high);
+        if (viewport.m_pdfCache.size() != 2)
+            return fail("two distinct DPIs should both be cached");
+
+        // Exact duplicate is ignored and keeps the original pixmap.
+        viewport.insertPdfCacheEntry("src", 0, 96.0, high);
+        if (viewport.m_pdfCache.size() != 2)
+            return fail("duplicate insert should be ignored");
+        if (viewport.lookupCachedPdfPage("src", 0, 96.0).width() != 8)
+            return fail("duplicate insert replaced the existing frame");
+
+        // A third DPI keeps the new frame plus exactly one fallback, and the
+        // tie between 96 and 192 is broken towards the sharper frame.
+        viewport.insertPdfCacheEntry("src", 0, 144.0, mid);
+        if (viewport.m_pdfCache.size() != 2)
+            return fail("per-page cache should keep new DPI plus one fallback");
+        if (viewport.lookupCachedPdfPage("src", 0, 144.0).isNull())
+            return fail("newly inserted DPI missing");
+        if (viewport.lookupCachedPdfPage("src", 0, 192.0).isNull())
+            return fail("tie-breaking should keep the sharper 192 DPI fallback");
+        if (viewport.lookupAnyCachedPdfPage("src", 0).width() != 16)
+            return fail("fallback lookup should prefer the highest DPI frame");
+
+        // Null pixmaps never enter the cache.
+        viewport.insertPdfCacheEntry("src", 1, 144.0, QPixmap());
+        if (!viewport.lookupAnyCachedPdfPage("src", 1).isNull())
+            return fail("null pixmap should not be cached");
+
+        // Keys distinguish source, page and DPI.
+        if (DocumentViewport::asyncPdfKey("a", 1, 144.0)
+            == DocumentViewport::asyncPdfKey("a", 2, 144.0))
+            return fail("async keys should differ by page");
+        if (DocumentViewport::asyncPdfKey("a", 1, 144.0)
+            == DocumentViewport::asyncPdfKey("a", 1, 168.0))
+            return fail("async keys should differ by DPI");
+        if (DocumentViewport::asyncPdfKey("a", 1, 144.0)
+            == DocumentViewport::asyncPdfKey("b", 1, 144.0))
+            return fail("async keys should differ by source");
+
+        // A page with no PDF provider cannot be rendered asynchronously and
+        // must not leave a pending entry behind.
+        viewport.requestAsyncPdfRender("missing-source", 0, 192.0);
+        if (!viewport.m_pendingAsyncPdf.isEmpty())
+            return fail("request without a PDF path left a pending entry");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v48: gesture content snapshots are built once per page, skipped
+     *        for pages with nothing to cache, bounded to a 4096 px side, and
+     *        dropped by endZoomGesture() so release repaints crisp.
+     */
+    static bool testGestureContentSnapshot() {
+        printf("  testGestureContentSnapshot... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Gesture snapshot");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (!page || !page->activeLayer())
+            return fail("new document has no first page/layer");
+
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.m_zoomLevel = 1.0;
+
+        // An empty page needs no pixmap: the snapshot reports hasInk=false
+        // so renderPage() knows there is nothing to blit.
+        const auto* empty = viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (!empty || empty->hasInk || !empty->pixmap.isNull())
+            return fail("empty page should yield a hasInk=false snapshot");
+
+        // Adding a stroke makes the page take the snapshot path; drop the
+        // cached empty entry so the page is rebuilt with its new content.
+        VectorStroke stroke;
+        stroke.color = Qt::black;
+        stroke.baseThickness = 4.0;
+        for (int i = 0; i <= 10; ++i) {
+            StrokePoint pt;
+            pt.pos = QPointF(60.0 + i * 20.0, 120.0);
+            pt.pressure = 1.0;
+            stroke.points.append(pt);
+        }
+        stroke.updateBoundingBox();
+        page->activeLayer()->addStroke(stroke);
+        viewport.clearGestureContentSnapshots();
+
+        const auto* snap = viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (!snap || !snap->hasInk || snap->pixmap.isNull())
+            return fail("page with a stroke should produce an ink snapshot");
+        if (snap->pixmap.width() > 4096 || snap->pixmap.height() > 4096)
+            return fail("snapshot exceeded the 4096 px cap");
+        if (snap->scale <= 0.0)
+            return fail("snapshot scale not recorded");
+
+        // The stroke must actually be baked in (non-transparent pixels), and
+        // a second call for the same page must reuse the cached pixmap.
+        const QImage img =
+            snap->pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+        bool hasOpaque = false;
+        for (int y = 0; y < img.height() && !hasOpaque; ++y) {
+            const QRgb* row = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                if (qAlpha(row[x]) > 0) {
+                    hasOpaque = true;
+                    break;
+                }
+            }
+        }
+        if (!hasOpaque)
+            return fail("snapshot pixmap has no ink pixels");
+        const qint64 cacheKey = snap->pixmap.cacheKey();
+        const auto* again = viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (!again || again->pixmap.cacheKey() != cacheKey)
+            return fail("snapshot should be reused for the same page");
+
+        // High zoom keeps the pixmap capped instead of allocating a huge one
+        // (the upscaled frames are a deliberate mid-gesture trade-off).
+        viewport.m_zoomLevel = 6.0;
+        viewport.clearGestureContentSnapshots();
+        const auto* big = viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (!big || !big->hasInk || big->pixmap.isNull())
+            return fail("high-zoom snapshot missing");
+        if (big->pixmap.width() > 4096 || big->pixmap.height() > 4096)
+            return fail("high-zoom snapshot exceeded the 4096 px cap");
+
+        // Ending a full-render zoom gesture drops the snapshot so release
+        // repaints crisp from the live layers.
+        viewport.m_zoomLevel = 1.0;
+        viewport.clearGestureContentSnapshots();
+        viewport.updateZoomGesture(1.5, QPointF(400, 300));
+        if (!viewport.m_zoomGestureActive)
+            return fail("updateZoomGesture did not arm the gesture");
+        viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (viewport.m_gestureSnapshots.isEmpty())
+            return fail("snapshot was not cached during the gesture");
+        viewport.endZoomGesture();
+        if (!viewport.m_gestureSnapshots.isEmpty())
+            return fail("endZoomGesture left gesture snapshots behind");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Test left/current and right/alternate ObjectSelect mode resolution.
      */
     static bool testObjectAlternateMouseMode() {
@@ -8602,6 +8793,8 @@ public:
         runTest(testPastedTextWidth, "testPastedTextWidth");
         runTest(testPencilSqueezeLogic, "testPencilSqueezeLogic");
         runTest(testPdfCacheFallbackAcrossDpi, "testPdfCacheFallbackAcrossDpi");
+        runTest(testAsyncPdfCacheEntryRetention, "testAsyncPdfCacheEntryRetention");
+        runTest(testGestureContentSnapshot, "testGestureContentSnapshot");
         runTest(testTextPressEditsExistingBox, "testTextPressEditsExistingBox");
         runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
         runTest(testPasteSelectionState, "testPasteSelectionState");
