@@ -8,7 +8,7 @@
 #pragma once
 
 #include "DocumentViewport.h"
-#include "PencilSqueezeLogic.h"
+#include "PencilTapLogic.h"
 #include "DarkModeUtils.h"
 #include "Document.h"
 #include "ObjectConstraints.h"
@@ -6712,67 +6712,83 @@ public:
     }
 
     /**
-     * @brief Apple Pencil Pro squeeze: eraser toggle, previous-tool toggle,
-     * system preference follow, and the app-level override modes.
+     * @brief Apple Pencil double-tap: eraser toggle, previous-tool toggle,
+     * system preference mapping, and the app-level override modes.
      */
-    static bool testPencilSqueezeLogic() {
-        printf("  testPencilSqueezeLogic... ");
+    static bool testPencilTapLogic() {
+        printf("  testPencilTapLogic... ");
         auto fail = [](const char* message) {
             printf("FAILED: %s\n", message);
             return false;
         };
-        using namespace PencilSqueezeLogic;
+        using namespace PencilTapLogic;
         State st;
         ToolType target = ToolType::Pen;
 
+        // System preference mapping: only SwitchEraser / SwitchPrevious drive
+        // tool changes; Ignore, palette and shortcut actions map to Ignore.
+        if (actionFromRaw(0) != Action::Ignore)
+            return fail("system Ignore did not map to Ignore");
+        if (actionFromRaw(1) != Action::SwitchEraser)
+            return fail("system SwitchEraser did not map to SwitchEraser");
+        if (actionFromRaw(2) != Action::SwitchPrevious)
+            return fail("system SwitchPrevious did not map to SwitchPrevious");
+        if (actionFromRaw(3) != Action::Ignore
+            || actionFromRaw(4) != Action::Ignore
+            || actionFromRaw(5) != Action::Ignore
+            || actionFromRaw(6) != Action::Ignore
+            || actionFromRaw(-1) != Action::Ignore
+            || actionFromRaw(99) != Action::Ignore)
+            return fail("palette / shortcut / unknown action did not map to Ignore");
+
         // FollowSystem + SwitchEraser: Pen -> Eraser -> Pen, and Marker -> Eraser -> Marker.
         st.previousTool = ToolType::Pen;
-        if (!applySqueeze(st, ToolType::Pen, Action::SwitchEraser,
-                          Mode::FollowSystem, target)
+        if (!applyTap(st, ToolType::Pen, Action::SwitchEraser,
+                      Mode::FollowSystem, target)
             || target != ToolType::Eraser)
-            return fail("squeeze SwitchEraser did not switch to eraser");
-        if (!applySqueeze(st, ToolType::Eraser, Action::SwitchEraser,
-                          Mode::FollowSystem, target)
+            return fail("double-tap SwitchEraser did not switch to eraser");
+        if (!applyTap(st, ToolType::Eraser, Action::SwitchEraser,
+                      Mode::FollowSystem, target)
             || target != ToolType::Pen)
-            return fail("squeeze SwitchEraser did not restore previous tool");
-        if (!applySqueeze(st, ToolType::Marker, Action::SwitchEraser,
-                          Mode::FollowSystem, target)
+            return fail("double-tap SwitchEraser did not restore previous tool");
+        if (!applyTap(st, ToolType::Marker, Action::SwitchEraser,
+                      Mode::FollowSystem, target)
             || target != ToolType::Eraser)
-            return fail("squeeze SwitchEraser from Marker failed");
-        if (!applySqueeze(st, ToolType::Eraser, Action::SwitchEraser,
-                          Mode::FollowSystem, target)
+            return fail("double-tap SwitchEraser from Marker failed");
+        if (!applyTap(st, ToolType::Eraser, Action::SwitchEraser,
+                      Mode::FollowSystem, target)
             || target != ToolType::Marker)
-            return fail("squeeze SwitchEraser did not restore Marker");
+            return fail("double-tap SwitchEraser did not restore Marker");
 
         // FollowSystem honours Ignore / palette actions (no tool change).
-        if (applySqueeze(st, ToolType::Pen, Action::Ignore,
-                         Mode::FollowSystem, target))
-            return fail("squeeze changed the tool despite system Ignore");
+        if (applyTap(st, ToolType::Pen, Action::Ignore,
+                     Mode::FollowSystem, target))
+            return fail("double-tap changed the tool despite system Ignore");
 
         // ForceEraser overrides system Ignore.
-        if (!applySqueeze(st, ToolType::Highlighter, Action::Ignore,
-                          Mode::ForceEraser, target)
+        if (!applyTap(st, ToolType::Highlighter, Action::Ignore,
+                      Mode::ForceEraser, target)
             || target != ToolType::Eraser)
             return fail("ForceEraser did not override system Ignore");
-        if (!applySqueeze(st, ToolType::Eraser, Action::Ignore,
-                          Mode::ForceEraser, target)
+        if (!applyTap(st, ToolType::Eraser, Action::Ignore,
+                      Mode::ForceEraser, target)
             || target != ToolType::Highlighter)
             return fail("ForceEraser did not restore Highlighter");
 
         // SwitchPrevious exchanges current and remembered tool.
         st.previousTool = ToolType::Lasso;
-        if (!applySqueeze(st, ToolType::Pen, Action::SwitchPrevious,
-                          Mode::FollowSystem, target)
+        if (!applyTap(st, ToolType::Pen, Action::SwitchPrevious,
+                      Mode::FollowSystem, target)
             || target != ToolType::Lasso)
             return fail("SwitchPrevious did not switch to remembered tool");
-        if (!applySqueeze(st, ToolType::Lasso, Action::SwitchPrevious,
-                          Mode::FollowSystem, target)
+        if (!applyTap(st, ToolType::Lasso, Action::SwitchPrevious,
+                      Mode::FollowSystem, target)
             || target != ToolType::Pen)
             return fail("SwitchPrevious did not toggle back");
 
         // Disabled never changes the tool.
-        if (applySqueeze(st, ToolType::Pen, Action::SwitchEraser,
-                         Mode::Disabled, target))
+        if (applyTap(st, ToolType::Pen, Action::SwitchEraser,
+                     Mode::Disabled, target))
             return fail("Disabled mode still switched the tool");
 
         printf("PASSED\n");
@@ -8791,7 +8807,7 @@ public:
         runTest(testUniversalPasteArbitration, "testUniversalPasteArbitration");
         runTest(testPasteMimePriority, "testPasteMimePriority");
         runTest(testPastedTextWidth, "testPastedTextWidth");
-        runTest(testPencilSqueezeLogic, "testPencilSqueezeLogic");
+        runTest(testPencilTapLogic, "testPencilTapLogic");
         runTest(testPdfCacheFallbackAcrossDpi, "testPdfCacheFallbackAcrossDpi");
         runTest(testAsyncPdfCacheEntryRetention, "testAsyncPdfCacheEntryRetention");
         runTest(testGestureContentSnapshot, "testGestureContentSnapshot");

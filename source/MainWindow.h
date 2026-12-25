@@ -40,7 +40,7 @@
 #include "ui/TabManager.h"
 #include "core/DocumentManager.h"
 #include "core/ToolType.h"
-#include "core/PencilSqueezeLogic.h"
+#include "core/PencilTapLogic.h"
 
 // Toolbar extraction includes
 #include "ui/NavigationBar.h"
@@ -162,11 +162,12 @@ public:
     Qt::MouseButton getStylusButtonBQt() const { return m_stylusButtonBQt; }
     void setStylusButtonBQt(Qt::MouseButton button);
 
-    // Apple Pencil Pro squeeze (iPadOS 17.5+). `systemAction` is a
-    // PencilSqueezeLogic::Action int reported by UIKit.
-    int getPencilSqueezeMode() const { return static_cast<int>(m_pencilSqueezeMode); }
-    void setPencilSqueezeMode(int mode);
-    void handlePencilSqueeze(int systemAction);
+    // Apple Pencil double-tap (iPadOS 12.1+). `systemAction` is a raw
+    // UIPencilPreferredAction int reported by UIKit; PencilTapLogic::actionFromRaw
+    // maps it to a tool-switching action.
+    int getPencilTapMode() const { return static_cast<int>(m_pencilTapMode); }
+    void setPencilTapMode(int mode);
+    void handlePencilTap(int systemAction);
 
     // Scroll-bar placement settings (Plan SB4); delegate to SplitViewManager.
     // Page-axis (vertical) bar: false = left edge, true = right edge.
@@ -1032,11 +1033,11 @@ private:
     // same pane even in split view. QPointer so a closed tab cannot dangle.
     QPointer<DocumentViewport> m_stylusButtonMappedViewport;
 
-    // Apple Pencil squeeze settings and toggle state.
-    PencilSqueezeLogic::Mode m_pencilSqueezeMode = PencilSqueezeLogic::Mode::FollowSystem;
-    PencilSqueezeLogic::State m_pencilSqueezeState;
-    void loadPencilSqueezeSettings();
-    void savePencilSqueezeSettings();
+    // Apple Pencil double-tap settings and toggle state.
+    PencilTapLogic::Mode m_pencilTapMode = PencilTapLogic::Mode::FollowSystem;
+    PencilTapLogic::State m_pencilTapState;
+    void loadPencilTapSettings();
+    void savePencilTapSettings();
 };
 
 #endif // MAINWINDOW_H

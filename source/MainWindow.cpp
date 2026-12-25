@@ -5827,7 +5827,7 @@ void MainWindow::loadUserSettings() {
 
     // Load stylus side-button mappings (all platforms)
     loadStylusButtonSettings();
-    loadPencilSqueezeSettings();
+    loadPencilTapSettings();
 
     // Load theme settings
     loadThemeSettings();
@@ -6119,44 +6119,43 @@ void MainWindow::handleStylusTabletButtons(Qt::MouseButtons buttons,
     processButton(false, bPressEdge, bReleaseEdge);
 }
 
-// ==================== Apple Pencil Pro squeeze ====================
+// ==================== Apple Pencil double-tap ====================
 
-void MainWindow::loadPencilSqueezeSettings() {
+void MainWindow::loadPencilTapSettings() {
     QSettings settings("SpeedyNote", "App");
     const int raw = settings.value(
-        "pencilSqueeze/mode",
-        static_cast<int>(PencilSqueezeLogic::Mode::FollowSystem)).toInt();
-    m_pencilSqueezeMode = (raw >= 0 && raw <= 2)
-        ? static_cast<PencilSqueezeLogic::Mode>(raw)
-        : PencilSqueezeLogic::Mode::FollowSystem;
+        "pencilTap/mode",
+        static_cast<int>(PencilTapLogic::Mode::FollowSystem)).toInt();
+    m_pencilTapMode = (raw >= 0 && raw <= 2)
+        ? static_cast<PencilTapLogic::Mode>(raw)
+        : PencilTapLogic::Mode::FollowSystem;
 }
 
-void MainWindow::savePencilSqueezeSettings() {
+void MainWindow::savePencilTapSettings() {
     QSettings settings("SpeedyNote", "App");
-    settings.setValue("pencilSqueeze/mode", static_cast<int>(m_pencilSqueezeMode));
+    settings.setValue("pencilTap/mode", static_cast<int>(m_pencilTapMode));
     settings.sync();
 }
 
-void MainWindow::setPencilSqueezeMode(int mode) {
+void MainWindow::setPencilTapMode(int mode) {
     if (mode < 0 || mode > 2) return;
-    m_pencilSqueezeMode = static_cast<PencilSqueezeLogic::Mode>(mode);
-    savePencilSqueezeSettings();
+    m_pencilTapMode = static_cast<PencilTapLogic::Mode>(mode);
+    savePencilTapSettings();
 }
 
-void MainWindow::handlePencilSqueeze(int systemAction) {
+void MainWindow::handlePencilTap(int systemAction) {
     DocumentViewport* vp = currentViewport();
     if (!vp) return;
 
-    // A Hold/Toggle side-button mapping must not cancel the squeeze switch.
+    // A Hold/Toggle side-button mapping must not cancel the double-tap switch.
     if (m_stylusButtonAActive) revertStylusButtonMapping(m_stylusButtonAQt);
     if (m_stylusButtonBActive) revertStylusButtonMapping(m_stylusButtonBQt);
 
-    const auto action = static_cast<PencilSqueezeLogic::Action>(
-        qBound(0, systemAction, 2));
+    const auto action = PencilTapLogic::actionFromRaw(systemAction);
     ToolType target = vp->currentTool();
-    if (!PencilSqueezeLogic::applySqueeze(
-            m_pencilSqueezeState, vp->currentTool(), action,
-            m_pencilSqueezeMode, target)) {
+    if (!PencilTapLogic::applyTap(
+            m_pencilTapState, vp->currentTool(), action,
+            m_pencilTapMode, target)) {
         return;
     }
     vp->setCurrentTool(target);

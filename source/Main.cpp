@@ -1513,7 +1513,7 @@ int main(int argc, char* argv[])
             IOSPencilInteraction::install([guard](int action) {
                 QMetaObject::invokeMethod(qApp, [guard, action]() {
                     if (guard)
-                        guard->handlePencilSqueeze(action);
+                        guard->handlePencilTap(action);
                 }, Qt::QueuedConnection);
             });
         });

@@ -2406,7 +2406,7 @@ void ControlPanelDialog::createStylusTab() {
     layout->addWidget(sideButtonNote);
 
 #ifdef Q_OS_IOS
-    // --- Apple Pencil Pro squeeze (iPadOS 17.5+) ---
+    // --- Apple Pencil double-tap (iPadOS 12.1+) ---
     layout->addSpacing(8);
     QFrame *pencilSeparator = new QFrame(stylusTab);
     pencilSeparator->setFrameShape(QFrame::HLine);
@@ -2414,31 +2414,31 @@ void ControlPanelDialog::createStylusTab() {
     layout->addWidget(pencilSeparator);
     layout->addSpacing(8);
 
-    QLabel *pencilSqueezeLabel = new QLabel(tr("Apple Pencil Squeeze"), stylusTab);
-    pencilSqueezeLabel->setStyleSheet("font-weight: bold; font-size: 14px;");
-    layout->addWidget(pencilSqueezeLabel);
+    QLabel *pencilTapLabel = new QLabel(tr("Apple Pencil Double-Tap"), stylusTab);
+    pencilTapLabel->setStyleSheet("font-weight: bold; font-size: 14px;");
+    layout->addWidget(pencilTapLabel);
 
-    QComboBox *pencilSqueezeCombo = new QComboBox(stylusTab);
-    pencilSqueezeCombo->addItems({
+    QComboBox *pencilTapCombo = new QComboBox(stylusTab);
+    pencilTapCombo->addItems({
         tr("Follow iPadOS setting"),
         tr("Always switch eraser"),
         tr("Off")
     });
-    pencilSqueezeCombo->setCurrentIndex(mainWindowRef->getPencilSqueezeMode());
-    layout->addWidget(pencilSqueezeCombo);
+    pencilTapCombo->setCurrentIndex(mainWindowRef->getPencilTapMode());
+    layout->addWidget(pencilTapCombo);
 
-    QLabel *pencilSqueezeNote = new QLabel(
-        tr("Squeeze requires Apple Pencil Pro and iPadOS 17.5 or later. "
-           "\"Follow iPadOS setting\" honours Settings > Apple Pencil > Actions > Squeeze "
-           "(choose Switch Eraser or Switch Previous Tool). "
+    QLabel *pencilTapNote = new QLabel(
+        tr("Double-tap requires Apple Pencil (2nd generation) or later on iPadOS 12.1+. "
+           "\"Follow iPadOS setting\" honours Settings > Apple Pencil > Double Tap "
+           "(choose Switch Eraser or Switch Previous Tool; other actions are ignored). "
            "\"Always switch eraser\" toggles between the current tool and the eraser "
            "regardless of the system preference."), stylusTab);
-    pencilSqueezeNote->setWordWrap(true);
-    pencilSqueezeNote->setStyleSheet("color: gray; font-size: 10px;");
-    layout->addWidget(pencilSqueezeNote);
+    pencilTapNote->setWordWrap(true);
+    pencilTapNote->setStyleSheet("color: gray; font-size: 10px;");
+    layout->addWidget(pencilTapNote);
 
-    connect(pencilSqueezeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int index) { mainWindowRef->setPencilSqueezeMode(index); });
+    connect(pencilTapCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int index) { mainWindowRef->setPencilTapMode(index); });
 #endif
 
     // --- Apply immediately ---

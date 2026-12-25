@@ -33,7 +33,7 @@ env:
 
 jobs:
   # Fast, queue-free validation of core logic on Linux. The viewport-unit
-  # suite covers the Apple Pencil squeeze logic and the zoom-gesture PDF DPI
+  # suite covers the Apple Pencil double-tap logic and the zoom-gesture PDF DPI
   # budget, and does not need the macOS system font stack.
   unit-tests-linux:
     name: Offscreen unit tests (Linux, core)
@@ -73,7 +73,7 @@ jobs:
           set -eu
           BIN=build-tests/speedynote
           "$BIN" --test-viewport-unit | tee /tmp/viewport-tests.log
-          grep -E 'testPencilSqueezeLogic|testZoomGestureDpiBudget|=== Results' /tmp/viewport-tests.log
+          grep -E 'testPencilTapLogic|testZoomGestureDpiBudget|=== Results' /tmp/viewport-tests.log
 
   # Full macOS suite (incl. font-dependent format-bar / font-combobox tests).
   # Run manually via workflow_dispatch to avoid the crowded macOS runner queue
