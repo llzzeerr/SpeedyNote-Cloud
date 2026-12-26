@@ -1978,3 +1978,15 @@ v53：Zoom Window 交互重构（按 v53 审阅原型 r2 实施；本地零编�
    自动前进（右移 58% / 整框换行零重叠 / 宽框直接换行）、页底保持、8 手柄缩放
    与行吸附、最小宽高、钳制、保存恢复、重置、底窗高度钳制。
    验证：仅 GitHub Actions（Linux 单测 + 后续跨平台）。本地零编译。
+
+E. v53 Actions 验证结果（commit 836ed95，本地零编译）：
+   - Push 触发的 SpeedyNote Unit Tests（run 51948005220, Linux offscreen）green：
+     Build ✓、Run viewport unit tests ✓，testPencilTapLogic /
+     testLaserTabletPointerEvent / testZoomWindowLogic 均 PASSED，
+     Result: 68 passed, 0 failed。
+   - 期间修复 2 个单测/逻辑问题：测试窗口 640×360 比默认框窄导致倍率 <1（改 900×420）、
+     贴页边时行吸附把北侧手柄从 0 弹回 8pt（吸附在边界不再回退，保证四边可贴边）。
+   - Build SpeedyNote iPadOS（run 51948583748）首次因 macOS arm64 runner 排队超时
+     cancelled，重跑 attempt 2 success：Compile / Package / Entitlements 审计 / 上传
+     全部通过，产物 SpeedyNote-1.6.3-iPadOS（约 80 MB，分支预校验 artifact）。
+   - 尚未打 v1.6.3-v53 tag、未做五平台发布；v52 保持用户指定的跳过后状态（不补说明/manifest）。
