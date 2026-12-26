@@ -11,7 +11,7 @@
  *   0 = Ignore / palette / other, 1 = SwitchEraser, 2 = SwitchPrevious.
  *
  * @see source/core/PencilTapLogic.h
- * @see source/Main.cpp (installation after the first window exists)
+ * @see source/Main.cpp (global callback), source/MainWindow.cpp (attach)
  */
 
 #include <QtGlobal>
@@ -19,24 +19,32 @@
 
 #ifdef Q_OS_IOS
 
+#include <QString>
+
 namespace IOSPencilInteraction {
 
 /**
- * @brief Attach a UIPencilInteraction to the key window and register callback.
+ * @brief Register the global callback and/or (re)attach the interaction.
  *
- * No-op on iPadOS < 12.1 or when no UIWindow exists yet; in the latter case
- * retries briefly on the main queue. Safe to call multiple times: re-attaches
- * if the key window changed (e.g. Launcher -> MainWindow).
- *
- * @param callback Invoked on the main thread with a PencilTapLogic::Action int.
+ * Pass a callback once at startup to route taps; pass no callback to simply
+ * ensure the interaction is attached to the current frontmost view (called
+ * from MainWindow's constructor so the Launcher -> Notebook path works too).
+ * Attaches to rootViewController.view when available (Apple HIG recommends a
+ * view rather than the UIWindow itself), falling back to keyWindow.
+ * Re-attaches automatically on app activation and window changes.
  */
-void install(std::function<void(int)> callback);
+void install(std::function<void(int)> callback = nullptr);
 
 /**
  * @brief Current system preferred double-tap action as a PencilTapLogic::Action int.
  * Returns 0 (Ignore) on iPadOS < 12.1.
  */
 int preferredTapAction();
+
+/**
+ * @brief Human-readable state for the in-app diagnostics panel.
+ */
+QString diagnosticSummary();
 
 } // namespace IOSPencilInteraction
 

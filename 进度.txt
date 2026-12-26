@@ -1774,3 +1774,35 @@ docs/latest.json 更新为 v1.6.3-v49。
 本机 macOS 应用未替换：尝试正常退出 /Applications/SpeedyNote.app 时系统返回“用户已取消”(-128)，
 进程仍在运行，未强行结束以免丢失未保存内容；v49 对 macOS 桌面无功能改动（仅 iPadOS 双击逻辑与
 设置项），如需更新手动退出后装 SpeedyNote_v1.6.3-v49_macOS_x86_64.dmg 即可。
+
+【v50 开发：Apple Pencil 双击挂载加固 + 激光笔 Apple Pencil 修复 + iOS 布局/输入自愈】
+用户确认设备 iPad Air 5 (2022) + Apple Pencil A2051（2 代），GoodNotes 双击切橡皮正常，说明硬件与
+系统设置无问题；问题出在 SpeedyNote 的 UIPencilInteraction 集成。本轮全程只用 GitHub Actions
+验证，本地零编译。
+
+1. 双击挂载加固（主要根因）：v49 只在 Main.cpp 冷启动 MainWindow 时调用一次
+   IOSPencilInteraction::install()，若从 Launcher 打开笔记本或 Qt 重建窗口，交互从未挂载或已脱离。
+   - IOSPencilInteraction::install(callback = nullptr)：可只触发挂载；全局回调改为经
+     MainWindow::activeMainWindow() 路由，不再捕获冷启动时的单个 QPointer。
+   - MainWindow 构造末尾（setupUi 结束）也调用 install()，覆盖 Launcher -> Notebook 路径。
+   - 优先挂到 keyWindow.rootViewController.view（Apple HIG 推荐 view 而非 UIWindow），
+     找不到时回退 keyWindow；窗口变化时先 removeInteraction 再重挂。
+   - 注册 UIApplicationDidBecomeActiveNotification 观察器，应用每次激活重检挂载；
+     找不到窗口时按 100ms 间隔重试最多 30 次。
+   - 新增 diagnosticSummary()：挂载状态/目标、系统双击动作、收到双击次数与最近时间；
+     触控笔设置页新增「Double-Tap Diagnostics」分组与 Refresh 按钮，可在 iPad 上自查。
+2. 激光笔用 Apple Pencil 只出一个点（确认 bug）：handlePointerEvent() 的 Laser 分支绕过
+   handlePointerPress()，m_pointerActive 一直为 false；tabletEvent() 的 hover 分支把每次带
+   LeftButton 的 TabletMove 都合成新 Press，导致反复 beginStroke() 只剩一个点。
+   - 新增纯函数 DocumentViewport::laserTabletPointerEvent() 与成员 m_laserStylusDown，
+     在进入 hover 分支前单独处理激光 tablet 序列（一次 Press、多次 Move、一次 Release，
+     兼容缺失 Press/Release 的驱动）；离开 Laser 工具与 showEvent 时清零。
+   - 单测 testLaserTabletPointerEvent 覆盖正常序列、悬停、缺失 Press/Release 与重复 Release。
+3. 偶发蓝色栏半隐藏 + 写字无反应 + 底部黑块：
+   - MainWindow 新增 scheduleIosLayoutRefresh()（iOS），在全屏切换、WindowStateChange、
+     showEvent、标签栏显隐后延迟 150ms 强制 centralWidget 布局失效/激活、updateGeometry、
+     processEvents、updateActionBarPosition 与重绘；全屏按钮状态改为反映 isFullScreen() 实际值。
+   - ControlPanelDialog::done() 的 150ms 延迟关闭标志由进程级 static 改为每实例成员
+     m_deferringClose，避免对话框在延迟期内被销毁后污染后续实例。
+   - DocumentViewport::showEvent 清理 m_touchSequenceOnChild / m_laserTouchActive /
+     m_laserStylusDown，避免隐藏期间丢失 TouchEnd 导致输入状态卡住。

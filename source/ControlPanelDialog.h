@@ -150,6 +150,10 @@ private:
     QLabel *stylusButtonBLabel = nullptr;
     void createStylusTab();
     void detectStylusButton(bool isButtonA);
+
+    // v50: per-dialog deferred close state (a process-wide static could stay
+    // armed if this dialog was destroyed before the 150ms timer fired).
+    bool m_deferringClose = false;
 };
 
 #endif // CONTROLPANELDIALOG_H

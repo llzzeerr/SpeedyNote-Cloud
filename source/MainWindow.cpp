@@ -42,10 +42,14 @@
 #include <cmath>       // For std::floor in renderEdgelessThumbnail
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QLayout>
 #include <QScreen>
 #include <QApplication>
 #ifdef Q_OS_WIN
 #include <windows.h>  // For MSG struct in nativeEvent (theme change detection)
+#endif
+#ifdef Q_OS_IOS
+#include "ios/IOSPencilInteraction.h"
 #endif
 #include <QGuiApplication>
 #include <QTabletEvent>   // Stylus side-button (barrel button) detection in eventFilter
@@ -490,6 +494,11 @@ MainWindow::MainWindow(QWidget *parent)
         if (QWidget* tbc = m_splitViewManager ? m_splitViewManager->tabBarContainer() : nullptr) {
             tbc->setVisible(total >= 2);
         }
+#ifdef Q_OS_IOS
+        // v50: hiding/showing the tab bar changes the central layout height;
+        // let Qt settle it so no black gap or shifted touch area remains.
+        scheduleIosLayoutRefresh();
+#endif
     });
 
     // ML-1 FIX: Connect tabCloseRequested to clean up Document when tab closes
@@ -1176,6 +1185,9 @@ void MainWindow::setupUi() {
         if (m_splitViewManager && m_splitViewManager->tabBarContainer()) {
             QWidget* tbc = m_splitViewManager->tabBarContainer();
             tbc->setVisible(!tbc->isVisible());
+#ifdef Q_OS_IOS
+            scheduleIosLayoutRefresh();
+#endif
         }
     });
     connect(m_navigationBar, &NavigationBar::fullscreenToggled, this, [this]() {
@@ -1426,6 +1438,13 @@ void MainWindow::setupUi() {
     // ShortcutManager QAction handler that runs before the first focusInEvent
     // can still resolve activeMainWindow() to a valid pointer.
     s_activeMainWindow = this;
+
+#ifdef Q_OS_IOS
+    // v50: attach the Apple Pencil double-tap interaction from MainWindow
+    // itself (not only Main.cpp's cold-start path), so opening a notebook
+    // from the Launcher also wires up the gesture. Re-attaches on activation.
+    IOSPencilInteraction::install();
+#endif
 }
 
 // ============================================================================
@@ -5157,6 +5176,12 @@ void MainWindow::changeEvent(QEvent *event) {
     // internally, so this won't recurse into toggleFullscreen().
     if (event->type() == QEvent::WindowStateChange && m_navigationBar) {
         m_navigationBar->setFullscreenChecked(isFullScreen());
+#ifdef Q_OS_IOS
+        // v50: Qt's iOS root view can settle a frame late after a fullscreen
+        // transition, leaving the bar half-hidden and a black strip at the
+        // bottom with misaligned touch coordinates.
+        scheduleIosLayoutRefresh();
+#endif
 #if defined(Q_OS_MACOS)
         // Native fullscreen recreates the window's backing surface. On some
         // Intel Macs the first frame after the transition is never drawn, so
@@ -5192,6 +5217,28 @@ void MainWindow::switchToTabIndex(int index) {
 }
 
 
+void MainWindow::scheduleIosLayoutRefresh()
+{
+#ifdef Q_OS_IOS
+    QPointer<MainWindow> guard(this);
+    QTimer::singleShot(150, this, [guard]() {
+        MainWindow* w = guard.data();
+        if (!w || !w->isVisible()) return;
+        if (QWidget* central = w->centralWidget()) {
+            if (QLayout* layout = central->layout()) {
+                layout->invalidate();
+                layout->activate();
+            }
+        }
+        w->updateGeometry();
+        QApplication::processEvents();
+        w->updateActionBarPosition();
+        if (DocumentViewport* vp = w->currentViewport()) vp->update();
+        w->update();
+    });
+#endif
+}
+
 void MainWindow::toggleFullscreen() {
     bool goingFullscreen = !isFullScreen();
     if (goingFullscreen) {
@@ -5200,8 +5247,13 @@ void MainWindow::toggleFullscreen() {
         showNormal();
     }
     if (m_navigationBar) {
-        m_navigationBar->setFullscreenChecked(goingFullscreen);
+        // v50: reflect the actual window state rather than the requested one;
+        // if iOS rejects or delays the transition the button won't drift.
+        m_navigationBar->setFullscreenChecked(isFullScreen());
     }
+#ifdef Q_OS_IOS
+    scheduleIosLayoutRefresh();
+#endif
 }
 
 void MainWindow::showJumpToPageDialog() {
@@ -9127,6 +9179,7 @@ void MainWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
 #ifdef Q_OS_IOS
     QTimer::singleShot(0, []{ IOSPlatformHelper::disableEditMenuOverlay(); });
+    scheduleIosLayoutRefresh();
 #endif
 }
 

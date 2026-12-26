@@ -6796,6 +6796,59 @@ public:
     }
 
     /**
+     * @brief v50: Apple Pencil laser tablet events must map to one Press, many
+     * Moves and one Release, not a synthetic Press on every move (which used
+     * to reduce a laser drag to a single dot on iPadOS).
+     */
+    static bool testLaserTabletPointerEvent() {
+        printf("  testLaserTabletPointerEvent... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        bool down = false;
+        PointerEvent::Type type = PointerEvent::Move;
+
+        // Pen-down -> drag -> lift sequence (iPadOS TabletMove carries
+        // LeftButton on every move while the tip is down).
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletPress, Qt::LeftButton, down, type)
+            || type != PointerEvent::Press || !down)
+            return fail("TabletPress did not emit Press");
+        for (int i = 0; i < 3; ++i) {
+            if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::LeftButton, down, type)
+                || type != PointerEvent::Move || !down)
+                return fail("TabletMove with tip down did not emit Move");
+        }
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletRelease, Qt::NoButton, down, type)
+            || type != PointerEvent::Release || down)
+            return fail("TabletRelease did not emit Release");
+
+        // Hover without contact emits nothing.
+        if (DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::NoButton, down, type)
+            || down)
+            return fail("hover emitted a laser event");
+
+        // Missing Press (driver emits only moves): first move synthesises
+        // Press, subsequent ones become Moves.
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::LeftButton, down, type)
+            || type != PointerEvent::Press || !down)
+            return fail("first move without Press did not synthesise Press");
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::LeftButton, down, type)
+            || type != PointerEvent::Move)
+            return fail("second move after synthesis was not Move");
+        // Missing Release (tip lifted with button mask dropped): final Move
+        // without LeftButton finalises the stroke; a later Release is ignored.
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::NoButton, down, type)
+            || type != PointerEvent::Release || down)
+            return fail("move without tip did not emit Release");
+        if (DocumentViewport::laserTabletPointerEvent(QEvent::TabletRelease, Qt::NoButton, down, type))
+            return fail("duplicate Release emitted");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief MIME priority for system paste: Excel-style text+image must paste
      * as text, a bare screenshot as an image, and non-image file URLs ignored.
      */
@@ -8808,6 +8861,7 @@ public:
         runTest(testPasteMimePriority, "testPasteMimePriority");
         runTest(testPastedTextWidth, "testPastedTextWidth");
         runTest(testPencilTapLogic, "testPencilTapLogic");
+        runTest(testLaserTabletPointerEvent, "testLaserTabletPointerEvent");
         runTest(testPdfCacheFallbackAcrossDpi, "testPdfCacheFallbackAcrossDpi");
         runTest(testAsyncPdfCacheEntryRetention, "testAsyncPdfCacheEntryRetention");
         runTest(testGestureContentSnapshot, "testGestureContentSnapshot");

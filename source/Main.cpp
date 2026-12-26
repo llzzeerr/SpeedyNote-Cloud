@@ -1507,13 +1507,15 @@ int main(int argc, char* argv[])
         fileOpenFilter.setMainWindow(w);
 #elif defined(Q_OS_IOS)
         inboxWatcher.setMainWindow(w);
-        QTimer::singleShot(0, [w]{
+        QTimer::singleShot(0, []{
             IOSPlatformHelper::disableEditMenuOverlay();
-            QPointer<MainWindow> guard(w);
-            IOSPencilInteraction::install([guard](int action) {
-                QMetaObject::invokeMethod(qApp, [guard, action]() {
-                    if (guard)
-                        guard->handlePencilTap(action);
+            // v50: route taps through activeMainWindow() instead of a single
+            // QPointer captured at cold start, so a MainWindow created later
+            // from the Launcher receives double-taps too.
+            IOSPencilInteraction::install([](int action) {
+                QMetaObject::invokeMethod(qApp, [action]() {
+                    if (MainWindow* w = MainWindow::activeMainWindow())
+                        w->handlePencilTap(action);
                 }, Qt::QueuedConnection);
             });
         });

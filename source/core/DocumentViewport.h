@@ -663,6 +663,20 @@ public:
     static void setLaserConfig(const LaserConfig& config) { s_laserConfig = config; }
     static LaserConfig laserConfig() { return s_laserConfig; }
 
+    /**
+     * @brief v50: translate a stylus tablet event into a laser overlay event.
+     *
+     * Laser bypasses handlePointerPress(), so m_pointerActive stays false and
+     * iPadOS TabletMove events carrying LeftButton would otherwise be
+     * synthesised into a fresh Press on every step (leaving a single dot).
+     * stylusDown tracks tip contact across events so we emit one Press, many
+     * Moves, and one Release. Returns false when nothing should be forwarded.
+     */
+    static bool laserTabletPointerEvent(QEvent::Type tabletType,
+                                        Qt::MouseButtons buttons,
+                                        bool& stylusDown,
+                                        PointerEvent::Type& outType);
+
     // ===== View State Getters =====
     
     /**
@@ -3738,6 +3752,7 @@ private:
     InlineTextBoxEditor* m_inlineTextBoxEditor = nullptr;
     LaserOverlay* m_laserOverlay = nullptr;  ///< Temporary presentation ink layer
     bool m_laserTouchActive = false;         ///< A single-finger laser stroke is in flight
+    bool m_laserStylusDown = false;          ///< v50: pen tip contact for laser tablet strokes
     InlineTextEditSession m_inlineEditSession;
     AdjustSession m_adjustSession;
     PositionLinkPairing m_positionPairing;

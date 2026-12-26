@@ -5,6 +5,9 @@
 #include "core/DocumentViewport.h"
 #include "core/NotebookLibrary.h"
 #include "objects/TextBoxObject.h"
+#ifdef Q_OS_IOS
+#include "ios/IOSPencilInteraction.h"
+#endif
 
 #include <QFontComboBox>
 #include <QVBoxLayout>
@@ -228,9 +231,9 @@ void ControlPanelDialog::done(int result)
     // Solution: Hide keyboard, clear focus, then defer the actual close by 150ms
     // to give the Android/iOS UI thread time to complete keyboard operations.
     
-    // Prevent re-entry if already deferring
-    static bool isDeferring = false;
-    if (isDeferring) {
+    // Prevent re-entry if already deferring (v50: per-dialog, not a process
+    // static, so a destroyed dialog cannot leave the flag stuck for later ones)
+    if (m_deferringClose) {
         QDialog::done(result);
         return;
     }
@@ -247,10 +250,10 @@ void ControlPanelDialog::done(int result)
     }
     
     // Defer the actual close
-    isDeferring = true;
+    m_deferringClose = true;
     int savedResult = result;
     QTimer::singleShot(150, this, [this, savedResult]() {
-        isDeferring = false;
+        m_deferringClose = false;
         QDialog::done(savedResult);
     });
     return;  // Don't call base done() immediately
@@ -2439,6 +2442,22 @@ void ControlPanelDialog::createStylusTab() {
 
     connect(pencilTapCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int index) { mainWindowRef->setPencilTapMode(index); });
+
+    // v50: in-app diagnostics so double-tap failures can be self-checked
+    // without connecting the iPad to a Mac (interaction attachment, resolved
+    // system action, and confirmed taps).
+    QGroupBox *tapDiagBox = new QGroupBox(tr("Double-Tap Diagnostics"), stylusTab);
+    QVBoxLayout *tapDiagLayout = new QVBoxLayout(tapDiagBox);
+    QLabel *tapDiagLabel = new QLabel(IOSPencilInteraction::diagnosticSummary(), tapDiagBox);
+    tapDiagLabel->setWordWrap(true);
+    tapDiagLabel->setStyleSheet("color: gray; font-size: 10px;");
+    tapDiagLayout->addWidget(tapDiagLabel);
+    QPushButton *tapDiagRefresh = new QPushButton(tr("Refresh"), tapDiagBox);
+    connect(tapDiagRefresh, &QPushButton::clicked, this, [tapDiagLabel]() {
+        tapDiagLabel->setText(IOSPencilInteraction::diagnosticSummary());
+    });
+    tapDiagLayout->addWidget(tapDiagRefresh);
+    layout->addWidget(tapDiagBox);
 #endif
 
     // --- Apply immediately ---

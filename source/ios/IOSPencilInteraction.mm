@@ -3,16 +3,18 @@
 #ifdef Q_OS_IOS
 
 #import <UIKit/UIKit.h>
+#include <QDateTime>
+#include <QString>
 #include <cstdio>
 
 // ============================================================================
-// Native Apple Pencil double-tap bridge.
+// Native Apple Pencil double-tap bridge (Apple Pencil 2 / Pro, iPadOS 12.1+).
 //
-// Apple Pencil (2nd generation and later) delivers double-taps on the flat
-// side of the barrel to views that have a UIPencilInteraction installed.
 // Apple HIG asks apps to honour the system-wide preferred double-tap action
 // (Settings > Apple Pencil > Double Tap), so we forward both the gesture and
-// the resolved preference to Qt.
+// the resolved preference to Qt. v50 hardens attachment: attach to the
+// rootViewController.view (rather than only the UIWindow), re-attach on app
+// activation / window changes, and expose in-app diagnostics.
 // ============================================================================
 
 #if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 120100
@@ -25,8 +27,12 @@ static std::function<void(int)> s_pencilTapCallback;
 #ifdef SN_HAS_PENCIL_TAP
 static UIPencilInteraction* s_pencilInteraction = nil;
 static __weak UIView* s_attachedView = nil;
-static int s_installRetries = 0;
 #endif
+static int s_attachState = 0;      // 0 = unavailable, 1 = waiting for window, 2 = attached
+static bool s_attachIsRootView = false;
+static int s_installRetries = 0;
+static int s_tapCount = 0;
+static qint64 s_lastTapMs = 0;
 
 // 0 = Ignore (incl. palette / shortcut actions), 1 = SwitchEraser,
 // 2 = SwitchPrevious -- the encoding PencilTapLogic::actionFromRaw expects.
@@ -49,9 +55,13 @@ static int systemTapAction()
 
 static void forwardTap()
 {
-    if (!s_pencilTapCallback)
-        return;
-    s_pencilTapCallback(systemTapAction());
+    const int action = systemTapAction();
+    ++s_tapCount;
+    s_lastTapMs = QDateTime::currentMSecsSinceEpoch();
+    fprintf(stderr, "[IOSPencilInteraction] double-tap received (systemAction=%d, count=%d)\n",
+            action, s_tapCount);
+    if (s_pencilTapCallback)
+        s_pencilTapCallback(action);
 }
 
 @interface SNPencilInteractionDelegate : NSObject <UIPencilInteractionDelegate>
@@ -83,45 +93,64 @@ static void forwardTap()
 
 static SNPencilInteractionDelegate* s_pencilDelegate = nil;
 
-namespace IOSPencilInteraction {
-
 #ifdef SN_HAS_PENCIL_TAP
-static UIView* findKeyView()
+static UIView* findTargetView(bool* outIsRootView)
 {
     UIApplication* app = UIApplication.sharedApplication;
-    if (app.keyWindow)
-        return app.keyWindow;
-    for (UIWindow* window in app.windows) {
-        if (window.isKeyWindow)
-            return window;
+    UIWindow* keyWindow = nil;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+    if (@available(iOS 13.0, *)) {
+        for (UIScene* scene in app.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene* ws = (UIWindowScene*)scene;
+            if (ws.activationState != UISceneActivationStateForegroundActive) continue;
+            for (UIWindow* window in ws.windows) {
+                if (window.isKeyWindow) {
+                    keyWindow = window;
+                    break;
+                }
+            }
+            if (keyWindow) break;
+        }
     }
-    return nil;
-}
 #endif
+    if (!keyWindow) keyWindow = app.keyWindow;
+#pragma clang diagnostic pop
+    if (!keyWindow) {
+        for (UIWindow* window in app.windows) {
+            if (window.isKeyWindow) {
+                keyWindow = window;
+                break;
+            }
+        }
+    }
+    if (!keyWindow) return nil;
 
-void install(std::function<void(int)> callback)
+    // UIKit delivers UIPencilInteraction through the hit-test view's
+    // responder chain. Attaching to the root view (instead of only the
+    // UIWindow) matches Apple's guidance and survives Qt window rebuilds.
+    UIView* rootView = keyWindow.rootViewController.view;
+    if (rootView) {
+        if (outIsRootView) *outIsRootView = true;
+        return rootView;
+    }
+    if (outIsRootView) *outIsRootView = false;
+    return keyWindow;
+}
+
+static void attachToCurrentWindow()
 {
-    s_pencilTapCallback = std::move(callback);
-
 #if SN_HAS_PENCIL_TAP
     if (@available(iOS 12.1, *)) {
-        UIView* view = findKeyView();
+        bool isRootView = false;
+        UIView* view = findTargetView(&isRootView);
         if (!view) {
-            // Qt's UIWindow may not exist yet at Main.cpp startup; retry on
-            // the main queue for a short window instead of silently losing it.
-            if (s_installRetries < 20) {
-                ++s_installRetries;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    install(s_pencilTapCallback);
-                });
-            } else {
-                fprintf(stderr, "[IOSPencilInteraction] no keyWindow after retries; double-tap disabled\n");
-            }
+            s_attachState = 1;
             return;
         }
-
-        if (s_attachedView == view && s_pencilInteraction)
-            return;
 
         if (!s_pencilDelegate)
             s_pencilDelegate = [[SNPencilInteractionDelegate alloc] init];
@@ -132,15 +161,67 @@ void install(std::function<void(int)> callback)
             s_pencilInteraction.delegate = s_pencilDelegate;
         }
 
+        UIView* attached = s_attachedView;
+        if (attached == view && attached.window && s_pencilInteraction) {
+            s_attachState = 2;
+            s_attachIsRootView = isRootView;
+            return;
+        }
+
+        if (attached && s_pencilInteraction)
+            [attached removeInteraction:s_pencilInteraction];
+
         [view addInteraction:s_pencilInteraction];
         s_attachedView = view;
+        s_attachIsRootView = isRootView;
+        s_attachState = 2;
         s_installRetries = 0;
-        fprintf(stderr, "[IOSPencilInteraction] double-tap interaction attached\n");
+        fprintf(stderr, "[IOSPencilInteraction] double-tap attached to %s\n",
+                isRootView ? "rootViewController.view" : "keyWindow");
+    }
+#endif
+}
+#endif // SN_HAS_PENCIL_TAP
+
+namespace IOSPencilInteraction {
+
+void install(std::function<void(int)> callback)
+{
+    if (callback) s_pencilTapCallback = std::move(callback);
+
+#if SN_HAS_PENCIL_TAP
+    if (@available(iOS 12.1, *)) {
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            // Qt may replace its UIWindow/root view on fullscreen, rotation or
+            // Launcher -> MainWindow transitions. Re-check on every activation
+            // so the interaction never silently detaches.
+            [NSNotificationCenter.defaultCenter
+                addObserverForName:UIApplicationDidBecomeActiveNotification
+                            object:nil
+                             queue:NSOperationQueue.mainQueue
+                        usingBlock:^(NSNotification* note) {
+                            Q_UNUSED(note);
+                            attachToCurrentWindow();
+                        }];
+        });
+
+        attachToCurrentWindow();
+        if (s_attachState != 2 && s_installRetries < 30) {
+            ++s_installRetries;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                               install(nullptr);
+                           });
+        } else if (s_attachState != 2) {
+            fprintf(stderr, "[IOSPencilInteraction] no keyWindow after retries; double-tap disabled\n");
+        }
     } else {
+        s_attachState = 0;
         fprintf(stderr, "[IOSPencilInteraction] iPadOS < 12.1, double-tap unavailable\n");
     }
 #else
-    Q_UNUSED(callback);
+    s_attachState = 0;
     fprintf(stderr, "[IOSPencilInteraction] built with older SDK, double-tap unavailable\n");
 #endif
 }
@@ -148,6 +229,46 @@ void install(std::function<void(int)> callback)
 int preferredTapAction()
 {
     return systemTapAction();
+}
+
+QString diagnosticSummary()
+{
+#if SN_HAS_PENCIL_TAP
+    if (@available(iOS 12.1, *))
+        attachToCurrentWindow();
+#endif
+    QString status;
+    switch (s_attachState) {
+    case 2:
+        status = s_attachIsRootView
+            ? QStringLiteral("Attached (root view)")
+            : QStringLiteral("Attached (window)");
+        break;
+    case 1:
+        status = QStringLiteral("Waiting for window");
+        break;
+    default:
+        status = QStringLiteral("Unavailable (SDK < 12.1)");
+        break;
+    }
+
+    const int action = systemTapAction();
+    const QString actionName = action == 1 ? QStringLiteral("Switch Eraser")
+                             : action == 2 ? QStringLiteral("Switch Previous Tool")
+                                           : QStringLiteral("Ignore / palette / other");
+
+    QString last = QStringLiteral("never");
+    if (s_lastTapMs > 0) {
+        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - s_lastTapMs;
+        last = elapsed < 1000 ? QStringLiteral("just now")
+                              : QStringLiteral("%1s ago").arg(elapsed / 1000);
+    }
+
+    return QStringLiteral("Interaction: %1\nSystem double-tap: %2 (%3)\nTaps received: %4, last: %5")
+        .arg(status, actionName)
+        .arg(action)
+        .arg(s_tapCount)
+        .arg(last);
 }
 
 } // namespace IOSPencilInteraction

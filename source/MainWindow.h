@@ -901,6 +901,7 @@ private:
     // Action Bar setup and positioning
     void setupActionBars();            // Create and connect action bars
     void updateActionBarPosition();    // Update position on viewport resize
+    void scheduleIosLayoutRefresh();   // v50: self-heal delayed iOS layout after fullscreen/safe-area changes
     void setupPagePanelActionBar();    // Page Panel: Task 5.3: Create and connect PagePanelActionBar
     void updatePagePanelActionBarVisibility();  // Page Panel: Task 5.4: Update visibility based on tab and document
     

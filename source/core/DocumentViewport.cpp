@@ -1060,6 +1060,7 @@ void DocumentViewport::setCurrentTool(ToolType tool)
     // Leaving the Laser tool clears any in-flight temporary ink immediately.
     if (previousTool == ToolType::Laser && tool != ToolType::Laser) {
         m_laserTouchActive = false;
+        m_laserStylusDown = false;
         clearLaserOverlay();
     }
     
@@ -4729,6 +4730,13 @@ void DocumentViewport::showEvent(QShowEvent* event)
     // for a brief period to let the system stabilize.
     m_touchCooldownActive = true;
     m_touchCooldownTimer.start();
+
+    // v50: self-heal any input state left behind by a sequence that lost its
+    // End/Cancel while the viewport was hidden (tab switch, fullscreen or
+    // control panel transition on iOS).
+    m_touchSequenceOnChild = false;
+    m_laserTouchActive = false;
+    m_laserStylusDown = false;
     
     // Also ensure touch handler is reset
     if (m_touchHandler) {
@@ -4811,6 +4819,39 @@ void DocumentViewport::leaveEvent(QEvent* event)
     }
     
     QWidget::leaveEvent(event);
+}
+
+bool DocumentViewport::laserTabletPointerEvent(QEvent::Type tabletType,
+                                               Qt::MouseButtons buttons,
+                                               bool& stylusDown,
+                                               PointerEvent::Type& outType)
+{
+    const bool tipDown = (buttons & Qt::LeftButton) != 0;
+    switch (tabletType) {
+    case QEvent::TabletPress:
+        stylusDown = true;
+        outType = PointerEvent::Press;
+        return true;
+    case QEvent::TabletMove:
+        if (tipDown) {
+            outType = stylusDown ? PointerEvent::Move : PointerEvent::Press;
+            stylusDown = true;
+            return true;
+        }
+        if (stylusDown) {
+            stylusDown = false;
+            outType = PointerEvent::Release;
+            return true;
+        }
+        return false;
+    case QEvent::TabletRelease:
+        if (!stylusDown) return false;
+        stylusDown = false;
+        outType = PointerEvent::Release;
+        return true;
+    default:
+        return false;
+    }
 }
 
 void DocumentViewport::tabletEvent(QTabletEvent* event)
@@ -4899,6 +4940,20 @@ void DocumentViewport::tabletEvent(QTabletEvent* event)
         }
     }
     
+    // v50: Laser overlay keeps its own transient stroke state and bypasses
+    // m_pointerActive, so the hover synthesis below would turn every pen move
+    // into a fresh Press (beginStroke) on iPadOS, leaving only a dot. Handle
+    // the laser's tablet sequence explicitly before the hover branch.
+    if (m_currentTool == ToolType::Laser) {
+        PointerEvent::Type laserType = PointerEvent::Move;
+        if (laserTabletPointerEvent(event->type(), event->buttons(),
+                                    m_laserStylusDown, laserType)) {
+            handlePointerEvent(tabletToPointerEvent(event, laserType));
+        }
+        event->accept();
+        return;
+    }
+
     // ===== Tablet Hover Tracking for Eraser Cursor =====
     // TabletMove events arrive even when the pen is hovering (not pressed).
     // We need to track position for eraser cursor even during hover.
