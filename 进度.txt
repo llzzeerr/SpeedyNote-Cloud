@@ -1814,3 +1814,16 @@ CI：Linux 单测 67 passed / 0 failed（testLaserTabletPointerEvent PASSED）�
 docs/latest.json 更新为 v1.6.3-v50（main 提交 d531918）。
 本机 macOS 应用未替换（v49 时正常退出 /Applications/SpeedyNote.app 返回 -128，未强杀；v50 主要修复 iPadOS，
 如需更新桌面版可手动退出后安装 SpeedyNote_v1.6.3-v50_macOS_x86_64.dmg）。
+
+【v51 开发：双击诊断显示 taps received 但不切橡皮】
+用户反馈 v50 的 Double-Tap Diagnostics 里 last: just now、taps received 增长，但双击侧键不切橡皮；其他问题已好。
+根因：v50 在 MainWindow 构造里调用 IOSPencilInteraction::install() 只挂载交互，Qt 回调仍只在 Main.cpp 冷启动路径
+（registerMainWindowWithPlatform）注册；从 Launcher 或 InboxWatcher 打开笔记本时 s_pencilTapCallback 为空，
+forwardTap() 计数并输出日志后无处投递。
+修复：
+- MainWindow 构造（Q_OS_IOS）改为 install(lambda) 同时注册回调与挂载交互；回调中 activeMainWindow() 为空时回退
+  findExistingMainWindow()，经 QMetaObject::invokeMethod 投递主线程。Main.cpp 的冷启动路径改为 install() 仅挂载。
+- IOSPencilInteraction 新增转发计数与回调状态：诊断面板显示 Qt callback: installed (forwarded/last) 或 MISSING，
+  并在系统动作非 SwitchEraser/SwitchPrevious 时给出「改系统设置或选 Always switch eraser」提示；无回调时输出告警日志。
+- MainWindow::handlePencilTap 增加 [PencilTap] 调试日志（systemAction/action/mode/current/target/applied）。
+- 仍按用户要求：本地零编译，仅用 GitHub Actions 验证。

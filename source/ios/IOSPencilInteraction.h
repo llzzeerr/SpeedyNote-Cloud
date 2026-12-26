@@ -11,7 +11,7 @@
  *   0 = Ignore / palette / other, 1 = SwitchEraser, 2 = SwitchPrevious.
  *
  * @see source/core/PencilTapLogic.h
- * @see source/Main.cpp (global callback), source/MainWindow.cpp (attach)
+ * @see source/MainWindow.cpp (callback + attach), source/Main.cpp (cold-start attach)
  */
 
 #include <QtGlobal>

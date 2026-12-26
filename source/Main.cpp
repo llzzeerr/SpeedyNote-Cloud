@@ -1509,15 +1509,10 @@ int main(int argc, char* argv[])
         inboxWatcher.setMainWindow(w);
         QTimer::singleShot(0, []{
             IOSPlatformHelper::disableEditMenuOverlay();
-            // v50: route taps through activeMainWindow() instead of a single
-            // QPointer captured at cold start, so a MainWindow created later
-            // from the Launcher receives double-taps too.
-            IOSPencilInteraction::install([](int action) {
-                QMetaObject::invokeMethod(qApp, [action]() {
-                    if (MainWindow* w = MainWindow::activeMainWindow())
-                        w->handlePencilTap(action);
-                }, Qt::QueuedConnection);
-            });
+            // v51: the tap callback is now installed by MainWindow's
+            // constructor so every entry path (Launcher, InboxWatcher and
+            // cold start) has a handler; here we only ensure attachment.
+            IOSPencilInteraction::install();
         });
 #endif
         (void)w;

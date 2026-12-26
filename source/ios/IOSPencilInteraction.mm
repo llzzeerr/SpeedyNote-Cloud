@@ -33,6 +33,8 @@ static bool s_attachIsRootView = false;
 static int s_installRetries = 0;
 static int s_tapCount = 0;
 static qint64 s_lastTapMs = 0;
+static int s_forwardedCount = 0;
+static qint64 s_lastForwardedMs = 0;
 
 // 0 = Ignore (incl. palette / shortcut actions), 1 = SwitchEraser,
 // 2 = SwitchPrevious -- the encoding PencilTapLogic::actionFromRaw expects.
@@ -58,10 +60,16 @@ static void forwardTap()
     const int action = systemTapAction();
     ++s_tapCount;
     s_lastTapMs = QDateTime::currentMSecsSinceEpoch();
-    fprintf(stderr, "[IOSPencilInteraction] double-tap received (systemAction=%d, count=%d)\n",
-            action, s_tapCount);
-    if (s_pencilTapCallback)
+    if (s_pencilTapCallback) {
+        ++s_forwardedCount;
+        s_lastForwardedMs = QDateTime::currentMSecsSinceEpoch();
+        fprintf(stderr, "[IOSPencilInteraction] double-tap received (systemAction=%d, count=%d, forwarded=%d)\n",
+                action, s_tapCount, s_forwardedCount);
         s_pencilTapCallback(action);
+    } else {
+        fprintf(stderr, "[IOSPencilInteraction] double-tap received (systemAction=%d, count=%d) but NO Qt callback installed\n",
+                action, s_tapCount);
+    }
 }
 
 @interface SNPencilInteractionDelegate : NSObject <UIPencilInteractionDelegate>
@@ -257,18 +265,30 @@ QString diagnosticSummary()
                              : action == 2 ? QStringLiteral("Switch Previous Tool")
                                            : QStringLiteral("Ignore / palette / other");
 
-    QString last = QStringLiteral("never");
-    if (s_lastTapMs > 0) {
-        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - s_lastTapMs;
-        last = elapsed < 1000 ? QStringLiteral("just now")
+    auto formatLast = [](qint64 ms) -> QString {
+        if (ms <= 0) return QStringLiteral("never");
+        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - ms;
+        return elapsed < 1000 ? QStringLiteral("just now")
                               : QStringLiteral("%1s ago").arg(elapsed / 1000);
-    }
+    };
+    const QString last = formatLast(s_lastTapMs);
 
-    return QStringLiteral("Interaction: %1\nSystem double-tap: %2 (%3)\nTaps received: %4, last: %5")
+    const QString callback = s_pencilTapCallback
+        ? QStringLiteral("installed (forwarded: %1, last: %2)")
+              .arg(s_forwardedCount).arg(formatLast(s_lastForwardedMs))
+        : QStringLiteral("MISSING (taps cannot reach the app)");
+
+    QString hint;
+    if (action != 1 && action != 2)
+        hint = QStringLiteral("\nHint: set iPadOS Double-Tap to Switch Eraser, or pick \"Always switch eraser\" above.");
+
+    return QStringLiteral("Interaction: %1\nSystem double-tap: %2 (%3)\nQt callback: %4\nTaps received: %5, last: %6%7")
         .arg(status, actionName)
         .arg(action)
+        .arg(callback)
         .arg(s_tapCount)
-        .arg(last);
+        .arg(last)
+        .arg(hint);
 }
 
 } // namespace IOSPencilInteraction

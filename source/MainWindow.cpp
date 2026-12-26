@@ -1440,10 +1440,19 @@ void MainWindow::setupUi() {
     s_activeMainWindow = this;
 
 #ifdef Q_OS_IOS
-    // v50: attach the Apple Pencil double-tap interaction from MainWindow
-    // itself (not only Main.cpp's cold-start path), so opening a notebook
-    // from the Launcher also wires up the gesture. Re-attaches on activation.
-    IOSPencilInteraction::install();
+    // v51: install BOTH the Qt callback and the UIKit interaction here.
+    // v50 only attached the interaction in MainWindow's constructor while
+    // the callback stayed in Main.cpp's cold-start registration, so the
+    // Launcher / InboxWatcher path counted taps but had no handler to switch
+    // tools. Installing the callback on every MainWindow construction makes
+    // all entry paths work; it is idempotent and routes via activeMainWindow().
+    IOSPencilInteraction::install([](int action) {
+        QMetaObject::invokeMethod(qApp, [action]() {
+            MainWindow* w = MainWindow::activeMainWindow();
+            if (!w) w = MainWindow::findExistingMainWindow();
+            if (w) w->handlePencilTap(action);
+        }, Qt::QueuedConnection);
+    });
 #endif
 }
 
@@ -6205,11 +6214,17 @@ void MainWindow::handlePencilTap(int systemAction) {
 
     const auto action = PencilTapLogic::actionFromRaw(systemAction);
     ToolType target = vp->currentTool();
-    if (!PencilTapLogic::applyTap(
-            m_pencilTapState, vp->currentTool(), action,
-            m_pencilTapMode, target)) {
-        return;
-    }
+    const bool applied = PencilTapLogic::applyTap(
+        m_pencilTapState, vp->currentTool(), action, m_pencilTapMode, target);
+#ifdef Q_OS_IOS
+    qDebug() << "[PencilTap] systemAction=" << systemAction
+             << "action=" << static_cast<int>(action)
+             << "mode=" << static_cast<int>(m_pencilTapMode)
+             << "current=" << static_cast<int>(vp->currentTool())
+             << "target=" << static_cast<int>(target)
+             << "applied=" << applied;
+#endif
+    if (!applied) return;
     vp->setCurrentTool(target);
 }
 
