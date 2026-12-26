@@ -2572,8 +2572,11 @@ public:
     ZoomWindowLogic::State zoomWindowState() const { return m_zoomWindowState; }
     void setZoomWindowState(const ZoomWindowLogic::State& state);
     void zoomWindowNewLine();
-    void setZoomWindowReturnHeight(qreal height);
+    void zoomWindowResetBox();
     void setZoomWindowAutoAdvance(bool enabled);
+    /// Panel height as a fraction of viewport height (clamped to 30%-60%).
+    void setZoomWindowPanelFraction(qreal fraction);
+    qreal zoomWindowPanelFraction() const;
     /// Called by ZoomWindowPanel with an already-mapped page-local pointer event.
     void forwardZoomWindowPointerEvent(const PointerEvent& pe);
     
@@ -3311,12 +3314,15 @@ private:
     bool m_skipImageMasking = false;   ///< Bypass image-region detection (invert everything)
     QColor m_backgroundColor = QColor(64, 64, 64);  ///< Cached background color
     
-    // ===== v52: Zoom Window =====
+    // ===== v52/v53: Zoom Window =====
     ZoomWindowPanel* m_zoomWindowPanel = nullptr;
     ZoomWindowLogic::State m_zoomWindowState;
     qreal m_zoomWindowWidthScale = 1.0;  ///< Scales brush thickness by 1/magnification
+    qreal m_zoomWindowPanelFraction = ZoomWindowLogic::kPanelDefaultFraction;
     bool m_zoomBoxHandleDragging = false;
-    int m_zoomBoxHandle = 0;             ///< 1 = corner resize, 2 = height resize, 3 = move
+    bool m_zoomBoxTouchDragging = false; ///< Single-finger drag on the Zoom Box
+    bool m_forwardingZoomWindowEvent = false; ///< Event comes from the bottom panel
+    int m_zoomBoxHandle = 0;             ///< ZoomWindowLogic::ResizeHandle bitmask
     QPointF m_zoomBoxDragStartPage;
     QRectF m_zoomBoxDragStartRect;
     void layoutZoomWindowPanel();
@@ -3325,6 +3331,7 @@ private:
     bool hitZoomWindowHandle(const QPointF& viewportPos, int& outHandle) const;
     void updateZoomWindowHandleDrag(const QPointF& viewportPos);
     void syncZoomWindowState();
+    void saveZoomWindowGeometry();
 
     // ===== View State =====
     qreal m_zoomLevel = 1.0;

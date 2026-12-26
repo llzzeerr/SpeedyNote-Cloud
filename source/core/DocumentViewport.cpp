@@ -5660,7 +5660,56 @@ bool DocumentViewport::event(QEvent* event)
             // widget that only handles mouse input.
             return QWidget::event(event);
         }
-        
+
+        // v53: Zoom Window page gesture mode. A single finger on the page
+        // moves the Zoom Box (interior) or resizes it (eight handles) and
+        // never pans the page; touches outside the box are swallowed because
+        // the page takes no ink while the Zoom Window is open. Two fingers
+        // still fall through to the normal pan/zoom gesture handler.
+        if (isZoomWindowVisible()) {
+            const int pointCount = SN_TOUCH_POINTS(touchEvent).size();
+            if (pointCount == 1) {
+                const QPointF pos = SN_TP_POS(SN_TOUCH_POINTS(touchEvent).first());
+                if (event->type() == QEvent::TouchBegin) {
+                    int handle = ZoomWindowLogic::HandleNone;
+                    m_zoomBoxTouchDragging = false;
+                    if (hitZoomWindowHandle(pos, handle)) {
+                        m_zoomBoxHandle = handle;
+                        m_zoomBoxHandleDragging = true;
+                        m_zoomBoxTouchDragging = true;
+                        m_zoomBoxDragStartPage = viewportToPage(pos).pagePoint;
+                        m_zoomBoxDragStartRect = m_zoomWindowState.box;
+                    }
+                    event->accept();
+                    update();
+                    return true;
+                }
+                if (event->type() == QEvent::TouchUpdate) {
+                    if (m_zoomBoxTouchDragging)
+                        updateZoomWindowHandleDrag(pos);
+                    event->accept();
+                    return true;
+                }
+                if (event->type() == QEvent::TouchEnd
+                    || event->type() == QEvent::TouchCancel) {
+                    if (m_zoomBoxTouchDragging) {
+                        m_zoomBoxTouchDragging = false;
+                        m_zoomBoxHandleDragging = false;
+                        saveZoomWindowGeometry();
+                        update();
+                    }
+                    event->accept();
+                    return true;
+                }
+            } else if (m_zoomBoxTouchDragging) {
+                // A second finger turns the gesture into pan/zoom: cancel the
+                // box drag so the box does not jump underneath the pinch.
+                m_zoomBoxTouchDragging = false;
+                m_zoomBoxHandleDragging = false;
+                update();
+            }
+        }
+
 #if !defined(Q_OS_IOS)
         // Laser pointer: a single finger paints temporary ink on non-iOS
         // devices; two or more fingers keep the normal pan/zoom gesture.
@@ -6817,6 +6866,10 @@ void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
         if (pe.source != PointerEvent::Stylus)
             return;
 #endif
+        // v53: while the Zoom Window is open the page takes no ink at all;
+        // laser strokes come only from the bottom Zoom Window panel.
+        if (!m_forwardingZoomWindowEvent && isZoomWindowVisible())
+            return;
         ensureLaserOverlay();
         if (pe.type == PointerEvent::Press) {
             // Pick up any runtime setting change (mode, color, width, fade,
@@ -6848,12 +6901,21 @@ void DocumentViewport::handlePointerPress(const PointerEvent& pe)
 {
     if (!m_document) return;
 
-    // v52: Zoom Box handle drag takes precedence over normal drawing.
-    if (hitZoomWindowHandle(pe.viewportPos, m_zoomBoxHandle)) {
-        m_zoomBoxHandleDragging = true;
-        m_zoomBoxDragStartPage = viewportToPage(pe.viewportPos).pagePoint;
-        m_zoomBoxDragStartRect = m_zoomWindowState.box;
-        m_pointerActive = true;
+    // v53: Zoom Window page gesture mode. The Zoom Box (interior = move,
+    // eight handles/edges = resize) is the only thing the pointer can grab
+    // on the page; outside the box pointer/Apple Pencil input is swallowed so
+    // it can never draw while the Zoom Window is open.
+    if (!m_forwardingZoomWindowEvent && isZoomWindowVisible()) {
+        int handle = ZoomWindowLogic::HandleNone;
+        if (hitZoomWindowHandle(pe.viewportPos, handle)) {
+            m_zoomBoxHandle = handle;
+            m_zoomBoxHandleDragging = true;
+            m_zoomBoxDragStartPage = viewportToPage(pe.viewportPos).pagePoint;
+            m_zoomBoxDragStartRect = m_zoomWindowState.box;
+            m_pointerActive = true;
+            m_activeSource = pe.source;
+            return;
+        }
         return;
     }
 
@@ -7165,8 +7227,11 @@ void DocumentViewport::handlePointerRelease(const PointerEvent& pe)
 
     if (m_zoomBoxHandleDragging) {
         m_zoomBoxHandleDragging = false;
+        m_zoomBoxTouchDragging = false;
         m_pointerActive = false;
         m_activeSource = PointerEvent::Unknown;
+        saveZoomWindowGeometry();
+        update();
         return;
     }
 
@@ -11020,25 +11085,35 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
                     this, [this]() { setZoomWindowVisible(false); });
             connect(m_zoomWindowPanel, &ZoomWindowPanel::newLineRequested,
                     this, &DocumentViewport::zoomWindowNewLine);
-            connect(m_zoomWindowPanel, &ZoomWindowPanel::returnHeightChanged,
-                    this, &DocumentViewport::setZoomWindowReturnHeight);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::resetRequested,
+                    this, &DocumentViewport::zoomWindowResetBox);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::panelFractionChanged,
+                    this, &DocumentViewport::setZoomWindowPanelFraction);
             connect(m_zoomWindowPanel, &ZoomWindowPanel::autoAdvanceChanged,
                     this, &DocumentViewport::setZoomWindowAutoAdvance);
         }
         if (!ZoomWindowLogic::isValid(m_zoomWindowState)
             || m_zoomWindowState.pageIndex != m_currentPageIndex) {
-            qreal pageW = 0.0, pageH = 0.0;
+            qreal pageW = 0.0, pageH = 0.0, lineStep = 32.0;
             Page* page = m_document ? m_document->page(m_currentPageIndex) : nullptr;
-            if (page && !m_document->isEdgeless()) {
-                pageW = page->size.width();
-                pageH = page->size.height();
+            if (page) {
+                lineStep = qBound(8.0, qreal(page->lineSpacing), 256.0);
+                if (!m_document->isEdgeless()) {
+                    pageW = page->size.width();
+                    pageH = page->size.height();
+                }
             }
             m_zoomWindowState = ZoomWindowLogic::initialState(
-                m_currentPageIndex, pageW, pageH,
-                ZoomWindowPanel::loadReturnHeight());
+                m_currentPageIndex, pageW, pageH, lineStep);
+            // Restore the last user-adjusted box (normalized page fractions).
+            QRectF frac;
+            if (ZoomWindowPanel::loadBoxFractions(&frac))
+                ZoomWindowLogic::applyBoxFractions(m_zoomWindowState, frac);
         }
-        m_zoomWindowState.returnHeight = ZoomWindowPanel::loadReturnHeight();
         m_zoomWindowState.autoAdvance = ZoomWindowPanel::loadAutoAdvance();
+        m_zoomWindowPanelFraction = ZoomWindowPanel::loadPanelFraction();
+        m_zoomWindowPanel->setPanelFraction(m_zoomWindowPanelFraction);
+        ZoomWindowLogic::normalize(m_zoomWindowState);
         ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
         syncZoomWindowState();
         m_zoomWindowPanel->show();
@@ -11046,9 +11121,13 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         layoutZoomWindowPanel();
         emit zoomWindowVisibilityChanged(true);
     } else if (m_zoomWindowPanel) {
+        if (m_zoomWindowPanel->isVisible())
+            saveZoomWindowGeometry();
         m_zoomWindowPanel->hide();
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
         m_zoomWindowWidthScale = 1.0;
         m_zoomBoxHandleDragging = false;
+        m_zoomBoxTouchDragging = false;
         emit zoomWindowVisibilityChanged(false);
     }
     update();
@@ -11087,25 +11166,65 @@ void DocumentViewport::syncZoomWindowState()
 void DocumentViewport::layoutZoomWindowPanel()
 {
     if (!m_zoomWindowPanel) return;
-    const int h = qBound(150, static_cast<int>(height() * 0.48), 340);
+    const qreal frac = ZoomWindowLogic::clampPanelFraction(m_zoomWindowPanelFraction);
+    int h = qRound(height() * frac);
+    h = qBound(qMin(120, height()), h, height());
     m_zoomWindowPanel->setGeometry(0, height() - h, width(), h);
+    m_zoomWindowPanel->setPanelFraction(frac);
     const qreal mag = ZoomWindowLogic::magnification(
         m_zoomWindowPanel->size(), m_zoomWindowState);
     m_zoomWindowWidthScale = mag > 0.0 ? 1.0 / mag : 1.0;
 }
 
+qreal DocumentViewport::zoomWindowPanelFraction() const
+{
+    return m_zoomWindowPanelFraction;
+}
+
+void DocumentViewport::setZoomWindowPanelFraction(qreal fraction)
+{
+    const qreal frac = ZoomWindowLogic::clampPanelFraction(fraction);
+    if (qAbs(frac - m_zoomWindowPanelFraction) < 0.0005) return;
+    m_zoomWindowPanelFraction = frac;
+    if (m_zoomWindowPanel) m_zoomWindowPanel->setPanelFraction(frac);
+    layoutZoomWindowPanel();
+    if (isZoomWindowVisible())
+        ZoomWindowPanel::savePanelFraction(frac);
+}
+
+void DocumentViewport::saveZoomWindowGeometry()
+{
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    const QRectF frac = ZoomWindowLogic::boxFractions(m_zoomWindowState);
+    if (frac.isValid())
+        ZoomWindowPanel::saveBoxFractions(frac);
+    ZoomWindowPanel::savePanelFraction(m_zoomWindowPanelFraction);
+}
+
 void DocumentViewport::zoomWindowNewLine()
 {
     if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
-    if (ZoomWindowLogic::newLine(m_zoomWindowState))
+    if (ZoomWindowLogic::newLine(m_zoomWindowState)) {
+        if (m_zoomWindowPanel)
+            m_zoomWindowPanel->setAdvanceHighlighted(false);
         syncZoomWindowState();
+        saveZoomWindowGeometry();
+    } else if (m_zoomWindowPanel) {
+        m_zoomWindowPanel->showNotice(
+            tr("Page bottom: no room for another full window"));
+    }
 }
 
-void DocumentViewport::setZoomWindowReturnHeight(qreal height)
+void DocumentViewport::zoomWindowResetBox()
 {
-    m_zoomWindowState.returnHeight = ZoomWindowLogic::clamp(height, 4.0, 200.0);
-    ZoomWindowPanel::saveReturnHeight(m_zoomWindowState.returnHeight);
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    ZoomWindowLogic::resetBoxToDefault(m_zoomWindowState);
+    if (m_zoomWindowPanel)
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
     syncZoomWindowState();
+    saveZoomWindowGeometry();
+    if (m_zoomWindowPanel)
+        m_zoomWindowPanel->showNotice(tr("Default Zoom Box restored"));
 }
 
 void DocumentViewport::setZoomWindowAutoAdvance(bool enabled)
@@ -11126,22 +11245,40 @@ void DocumentViewport::forwardZoomWindowPointerEvent(const PointerEvent& pe)
         m_zoomWindowPanel->size(), m_zoomWindowState);
     m_zoomWindowWidthScale = mag > 0.0 ? 1.0 / mag : 1.0;
 
-    if (pe.type == PointerEvent::Press) {
+    if (pe.type == PointerEvent::Press)
         m_zoomWindowPanel->setAdvanceHighlighted(false);
-    }
 
+    // Forwarded ink must bypass the page's Zoom Box handle hit-testing (the
+    // mapped point always lies inside the box) and go straight to the normal
+    // document stroke pipeline.
+    m_forwardingZoomWindowEvent = true;
     handlePointerEvent(pe);
+    m_forwardingZoomWindowEvent = false;
+    // Repaint the magnified panel so newly inked strokes show up live in the
+    // Zoom Window (its paintEvent grabs the mapped page region).
+    m_zoomWindowPanel->update();
 
-    if (pe.type == PointerEvent::Move && m_zoomWindowState.autoAdvance
-        && m_pointerActive && !m_zoomBoxHandleDragging) {
-        if (ZoomWindowLogic::advanceForPagePoint(
-                pe.pageHit.pagePoint, m_zoomWindowState)) {
-            m_zoomWindowPanel->setAdvanceHighlighted(true);
-            syncZoomWindowState();
-        }
+    if (pe.type == PointerEvent::Move && m_pointerActive
+        && m_zoomWindowState.autoAdvance) {
+        m_zoomWindowPanel->setAdvanceHighlighted(
+            ZoomWindowLogic::isInBlueZone(pe.pageHit.pagePoint, m_zoomWindowState));
     } else if (pe.type == PointerEvent::Release) {
+        bool atPageBottom = false;
+        if (m_zoomWindowState.autoAdvance
+            && ZoomWindowLogic::isInBlueZone(pe.pageHit.pagePoint, m_zoomWindowState)) {
+            // v53: advance only on pen-up, by the amount needed to bring the
+            // final ink point back to ~58% of the window (or wrap a full box).
+            if (ZoomWindowLogic::advanceForPagePoint(
+                    pe.pageHit.pagePoint, m_zoomWindowState, &atPageBottom)) {
+                syncZoomWindowState();
+                saveZoomWindowGeometry();
+            }
+        }
         m_zoomWindowPanel->setAdvanceHighlighted(false);
         m_zoomWindowWidthScale = 1.0;
+        if (atPageBottom)
+            m_zoomWindowPanel->showNotice(
+                tr("Page bottom: no room for another full window"));
     }
 }
 
@@ -11162,12 +11299,30 @@ bool DocumentViewport::hitZoomWindowHandle(const QPointF& viewportPos,
     if (!isZoomWindowVisible()) return false;
     const QRectF r = zoomWindowBoxRectViewport();
     if (r.isNull()) return false;
-    const qreal pad = 11.0;
-    const QRectF corner(r.right() - pad, r.bottom() - pad, pad * 2, pad * 2);
-    const QRectF bottomMid(r.center().x() - pad, r.bottom() - pad, pad * 2, pad * 2);
-    if (corner.contains(viewportPos)) { outHandle = 1; return true; }
-    if (bottomMid.contains(viewportPos)) { outHandle = 2; return true; }
-    if (r.contains(viewportPos)) { outHandle = 3; return true; }
+
+    const QPointF mid = r.center();
+    struct HandleHit { qreal x; qreal y; int mask; };
+    const HandleHit hits[] = {
+        { r.left(),  r.top(),    ZoomWindowLogic::HandleW | ZoomWindowLogic::HandleN },
+        { r.right(), r.top(),    ZoomWindowLogic::HandleE | ZoomWindowLogic::HandleN },
+        { r.left(),  r.bottom(), ZoomWindowLogic::HandleW | ZoomWindowLogic::HandleS },
+        { r.right(), r.bottom(), ZoomWindowLogic::HandleE | ZoomWindowLogic::HandleS },
+        { mid.x(),   r.top(),    ZoomWindowLogic::HandleN },
+        { mid.x(),   r.bottom(), ZoomWindowLogic::HandleS },
+        { r.left(),  mid.y(),    ZoomWindowLogic::HandleW },
+        { r.right(), mid.y(),    ZoomWindowLogic::HandleE },
+    };
+    const qreal pad = 13.0;  // finger-friendly 26px touch target
+    for (const HandleHit& h : hits) {
+        if (QRectF(h.x - pad, h.y - pad, pad * 2.0, pad * 2.0).contains(viewportPos)) {
+            outHandle = h.mask;
+            return true;
+        }
+    }
+    if (r.contains(viewportPos)) {
+        outHandle = ZoomWindowLogic::HandleMove;
+        return true;
+    }
     return false;
 }
 
@@ -11177,17 +11332,13 @@ void DocumentViewport::updateZoomWindowHandleDrag(const QPointF& viewportPos)
     if (!hit.valid()) return;
     const QPointF diff = hit.pagePoint - m_zoomBoxDragStartPage;
     const QRectF start = m_zoomBoxDragStartRect;
-    if (m_zoomBoxHandle == 1) {
-        ZoomWindowLogic::resizeBox(m_zoomWindowState,
-                                   start.width() + diff.x(),
-                                   start.height() + diff.y());
-    } else if (m_zoomBoxHandle == 2) {
-        ZoomWindowLogic::resizeBox(m_zoomWindowState,
-                                   start.width(),
-                                   start.height() + diff.y());
-    } else if (m_zoomBoxHandle == 3) {
-        m_zoomWindowState.box = start.translated(diff);
-        ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+    if (m_zoomBoxHandle == ZoomWindowLogic::HandleMove) {
+        QRectF nb;
+        ZoomWindowLogic::movedBox(m_zoomWindowState, start, diff.x(), diff.y(), &nb);
+        m_zoomWindowState.box = nb;
+    } else if (m_zoomBoxHandle != ZoomWindowLogic::HandleNone) {
+        m_zoomWindowState.box = ZoomWindowLogic::resizedBox(
+            m_zoomWindowState, m_zoomBoxHandle, start, diff.x(), diff.y());
     }
     syncZoomWindowState();
 }
@@ -11208,12 +11359,24 @@ void DocumentViewport::paintZoomWindowBox(QPainter& painter)
                          QColor(48, 118, 224, 80));
     }
     painter.setPen(QPen(QColor(48, 118, 224), 2.0));
+    painter.setBrush(Qt::NoBrush);
     painter.drawRect(r);
-    painter.setBrush(QColor(48, 118, 224));
-    painter.setPen(Qt::white);
-    const qreal hs = 9.0;
-    painter.drawRect(QRectF(r.right() - hs * 0.5, r.bottom() - hs * 0.5, hs, hs));
-    painter.drawRect(QRectF(r.center().x() - hs * 0.5, r.bottom() - hs * 0.5, hs, hs));
+
+    // Eight resize handles: four corners + four edge midpoints. Drawn with a
+    // white fill so they stay visible over dark pages and PDF backgrounds.
+    const QPointF mid = r.center();
+    const QPointF pts[] = {
+        r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight(),
+        QPointF(mid.x(), r.top()), QPointF(mid.x(), r.bottom()),
+        QPointF(r.left(), mid.y()), QPointF(r.right(), mid.y()),
+    };
+    const qreal hs = 10.0;
+    painter.setPen(QPen(QColor(48, 118, 224), 1.6));
+    painter.setBrush(Qt::white);
+    for (const QPointF& p : pts) {
+        painter.drawRoundedRect(
+            QRectF(p.x() - hs * 0.5, p.y() - hs * 0.5, hs, hs), 2.0, 2.0);
+    }
     painter.restore();
 }
 

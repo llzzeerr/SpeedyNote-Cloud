@@ -15,6 +15,17 @@
  * marks the region being written into. Ink entered in the panel is mapped into
  * page-local coordinates and goes through the normal document stroke pipeline.
  *
+ * v53 rules (approved via zoom-window-v53-review.html r2):
+ *  - The Zoom Box may sit flush against any page edge (no page margin).
+ *  - Default box: 86% of page width, ~18.3% of page height rounded to whole
+ *    ruled lines (at least 4 lines), centred horizontally.
+ *  - Wrapping advances by the FULL box height, so the next window starts at
+ *    the old box's bottom edge and never overlaps the previous screen.
+ *  - Height resizing snaps to whole ruled lines (minimum one line).
+ *  - Auto-advance: ink crossing 60% of the box width enters the blue zone;
+ *    on pen-up the box shifts right (keeping the point at ~58% of the new
+ *    box) or wraps to the next screen; at the page bottom it stays put.
+ *
  * All coordinates here are page-local points (document units), except
  * `windowPos` / `windowSize` which are in Zoom Window widget pixels. Keeping
  * this header free of QWidget dependencies lets the offscreen Linux unit-test
@@ -22,14 +33,33 @@
  */
 namespace ZoomWindowLogic {
 
+// Handle bit flags for the eight resize handles living on the Zoom Box.
+enum ResizeHandle {
+    HandleNone = 0,
+    HandleW = 1,
+    HandleE = 2,
+    HandleN = 4,
+    HandleS = 8,
+    HandleMove = 16
+};
+
+inline constexpr qreal kDefaultTriggerFraction = 0.60;
+inline constexpr qreal kDefaultWidthFraction  = 0.86;
+inline constexpr qreal kDefaultTopFraction    = 0.323;
+inline constexpr qreal kDefaultHeightFraction = 0.183;
+inline constexpr qreal kMinWidthFraction      = 0.52;
+inline constexpr qreal kMinHeightLines        = 1.0;
+
+inline constexpr qreal kPanelMinFraction     = 0.30;
+inline constexpr qreal kPanelMaxFraction     = 0.60;
+inline constexpr qreal kPanelDefaultFraction = 0.50;
+
 struct State {
     int pageIndex = -1;
     QRectF box;                  ///< Page-local region currently magnified
-    qreal marginX = 36.0;        ///< Left margin to return to on a new line
-    qreal marginY = 48.0;        ///< Initial Y of the first line
-    qreal returnHeight = 22.0;   ///< Vertical step to the next line (pt)
+    qreal lineStep = 32.0;       ///< Page units per ruled line (vertical snap unit)
     bool autoAdvance = true;
-    qreal triggerFraction = 0.5; ///< Blue advance zone begins at this fraction of box width
+    qreal triggerFraction = kDefaultTriggerFraction; ///< Blue zone begins here
     qreal pageWidth = 0.0;       ///< Page size in page-local units (0 = unbounded)
     qreal pageHeight = 0.0;
 };
@@ -44,33 +74,126 @@ inline qreal clamp(qreal v, qreal lo, qreal hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+inline qreal clampPanelFraction(qreal f)
+{
+    return clamp(f, kPanelMinFraction, kPanelMaxFraction);
+}
+
+inline qreal minBoxWidth(const State& s)
+{
+    if (s.pageWidth > 0.0)
+        return qMin(s.pageWidth, s.pageWidth * kMinWidthFraction);
+    return 60.0;
+}
+
+inline qreal minBoxHeight(const State& s)
+{
+    const qreal step = clamp(s.lineStep, 4.0, 400.0) * kMinHeightLines;
+    if (s.pageHeight > 0.0)
+        return qMin(s.pageHeight, step);
+    return step;
+}
+
 /// Clamp user-editable parameters into safe ranges.
 inline void normalize(State& s)
 {
-    s.marginX = clamp(s.marginX, 0.0, 400.0);
-    s.marginY = clamp(s.marginY, 0.0, 400.0);
-    s.returnHeight = clamp(s.returnHeight, 4.0, 200.0);
-    s.triggerFraction = clamp(s.triggerFraction, 0.2, 0.9);
-    if (s.box.width() < 20.0) s.box.setWidth(20.0);
-    if (s.box.height() < 8.0) s.box.setHeight(8.0);
+    s.lineStep = clamp(s.lineStep, 4.0, 400.0);
+    s.triggerFraction = clamp(s.triggerFraction, 0.35, 0.85);
+    if (s.box.width() < minBoxWidth(s)) s.box.setWidth(minBoxWidth(s));
+    if (s.box.height() < minBoxHeight(s)) s.box.setHeight(minBoxHeight(s));
+    if (s.box.width() < 2.0) s.box.setWidth(2.0);
+    if (s.box.height() < 2.0) s.box.setHeight(2.0);
 }
 
-/// Build a sensible default box: roughly a third of the page width, one line tall.
+/// Keep the whole box inside the page (0 margin: flush edges are allowed).
+inline void clampBoxToPage(State& s)
+{
+    if (!isValid(s) || s.pageWidth <= 0 || s.pageHeight <= 0) return;
+    if (s.box.width() > s.pageWidth) s.box.setWidth(s.pageWidth);
+    if (s.box.height() > s.pageHeight) s.box.setHeight(s.pageHeight);
+    const qreal maxX = qMax(0.0, s.pageWidth - s.box.width());
+    const qreal maxY = qMax(0.0, s.pageHeight - s.box.height());
+    s.box.moveLeft(clamp(s.box.left(), 0.0, maxX));
+    s.box.moveTop(clamp(s.box.top(), 0.0, maxY));
+}
+
+/**
+ * @brief Default box for the page: 86% wide, ~18.3% tall rounded to whole
+ * ruled lines (minimum 4 lines when the page has room), centred horizontally.
+ */
+inline QRectF defaultBox(qreal pageWidth, qreal pageHeight, qreal lineStep)
+{
+    const qreal step = clamp(lineStep, 4.0, 400.0);
+    if (pageWidth <= 0.0 || pageHeight <= 0.0) {
+        return QRectF(0.0, 0.0, step * 7.0, step * 4.0);
+    }
+
+    qreal w = pageWidth * kDefaultWidthFraction;
+    w = clamp(w, qMin(pageWidth, pageWidth * kMinWidthFraction), pageWidth);
+
+    const qreal rawLines = pageHeight * kDefaultHeightFraction / step;
+    const int lines = qMax(4, qMax(1, qRound(rawLines)));
+    qreal h = step * lines;
+    if (h > pageHeight) h = pageHeight;
+
+    const qreal x = (pageWidth - w) * 0.5;
+    qreal y = pageHeight * kDefaultTopFraction;
+    y = clamp(y, 0.0, qMax(0.0, pageHeight - h));
+    return QRectF(x, y, w, h);
+}
+
+/// Initial state for a page (default box, no saved geometry applied).
 inline State initialState(int pageIndex, qreal pageWidth, qreal pageHeight,
-                          qreal returnHeight = 22.0)
+                          qreal lineStep = 32.0)
 {
     State s;
     s.pageIndex = pageIndex;
     s.pageWidth = pageWidth;
     s.pageHeight = pageHeight;
-    s.returnHeight = clamp(returnHeight, 4.0, 200.0);
-    s.marginX = pageWidth > 0 ? qMin(36.0, pageWidth * 0.06) : 36.0;
-    s.marginY = clamp(48.0, 0.0, qMax(0.0, pageHeight - s.returnHeight));
-    const qreal w = pageWidth > 0 ? clamp(pageWidth / 3.0, 60.0, pageWidth - s.marginX)
-                                  : 200.0;
-    s.box = QRectF(s.marginX, s.marginY, w, s.returnHeight);
+    s.lineStep = clamp(lineStep, 4.0, 400.0);
+    s.box = defaultBox(pageWidth, pageHeight, s.lineStep);
     normalize(s);
+    clampBoxToPage(s);
     return s;
+}
+
+/// Reset just the box to the default geometry for the existing page.
+inline void resetBoxToDefault(State& s)
+{
+    s.box = defaultBox(s.pageWidth, s.pageHeight, s.lineStep);
+    normalize(s);
+    clampBoxToPage(s);
+}
+
+/// Normalized box fractions (0..1 of the page), empty when page size unknown.
+inline QRectF boxFractions(const State& s)
+{
+    if (!isValid(s) || s.pageWidth <= 0.0 || s.pageHeight <= 0.0)
+        return QRectF();
+    return QRectF(s.box.left() / s.pageWidth,
+                  s.box.top() / s.pageHeight,
+                  s.box.width() / s.pageWidth,
+                  s.box.height() / s.pageHeight);
+}
+
+/// Restore a box previously saved with boxFractions(). Ignores invalid input.
+inline bool applyBoxFractions(State& s, const QRectF& frac)
+{
+    if (s.pageWidth <= 0.0 || s.pageHeight <= 0.0) return false;
+    if (!(frac.width() > 0.01) || !(frac.height() > 0.01)) return false;
+    if (frac.width() > 1.0 || frac.height() > 1.0) return false;
+    if (frac.left() < -0.001 || frac.top() < -0.001) return false;
+    // Allow the stored rectangle to overlap an edge slightly (flush boxes)
+    // but reject boxes whose top-left is entirely off the page.
+    if (frac.left() >= 1.0 || frac.top() >= 1.0) return false;
+
+    s.box = QRectF(frac.left() * s.pageWidth,
+                   frac.top() * s.pageHeight,
+                   frac.width() * s.pageWidth,
+                   frac.height() * s.pageHeight);
+    normalize(s);
+    clampBoxToPage(s);
+    return true;
 }
 
 /// Effective magnification (window pixels per page point), capped by both axes.
@@ -99,6 +222,13 @@ inline qreal blueZoneStartX(const QSizeF& windowSize, const State& s)
            + renderedBox(windowSize, s).width() * s.triggerFraction;
 }
 
+/// True when an ink point lies inside the blue advance zone.
+inline bool isInBlueZone(const QPointF& pagePos, const State& s)
+{
+    if (!isValid(s)) return false;
+    return pagePos.x() > s.box.left() + s.box.width() * s.triggerFraction;
+}
+
 /// Window pixel -> page-local point.
 inline QPointF mapToPage(const QPointF& windowPos, const QSizeF& windowSize,
                          const State& s)
@@ -122,69 +252,148 @@ inline QPointF mapToWindow(const QPointF& pagePos, const QSizeF& windowSize,
                    r.top() + (pagePos.y() - s.box.top()) * mag);
 }
 
-/// Move the box down one return height and back to the left margin.
+/**
+ * @brief Wrap to the next screen.
+ *
+ * v53: advances by the FULL box height, so the next window starts exactly at
+ * the previous box's bottom edge (zero overlap) and returns to x = 0.
+ * Returns false when a complete next window would not fit above the page
+ * bottom; the box is left untouched in that case (no overlap, no off-page).
+ */
 inline bool newLine(State& s)
 {
     if (!isValid(s)) return false;
-    const qreal nextY = s.box.top() + s.returnHeight;
-    if (s.pageHeight > 0 && nextY + s.box.height() > s.pageHeight + 0.5)
+    const qreal nextY = s.box.top() + s.box.height();
+    if (s.pageHeight > 0.0 && nextY + s.box.height() > s.pageHeight + 0.5)
         return false;
-    s.box.moveLeft(s.marginX);
+    s.box.moveLeft(0.0);
     s.box.moveTop(nextY);
+    clampBoxToPage(s);
     return true;
-}
-
-/// Keep the whole box inside the page when page bounds are known.
-inline void clampBoxToPage(State& s)
-{
-    if (!isValid(s) || s.pageWidth <= 0 || s.pageHeight <= 0) return;
-    if (s.box.width() > s.pageWidth) s.box.setWidth(s.pageWidth);
-    if (s.box.height() > s.pageHeight) s.box.setHeight(s.pageHeight);
-    const qreal maxX = qMax(0.0, s.pageWidth - s.box.width());
-    const qreal maxY = qMax(0.0, s.pageHeight - s.box.height());
-    s.box.moveLeft(clamp(s.box.left(), 0.0, maxX));
-    s.box.moveTop(clamp(s.box.top(), 0.0, maxY));
 }
 
 /**
- * @brief Auto-advance the box when a stroke reaches the blue zone.
+ * @brief Auto-advance after a stroke ends inside the blue zone.
  *
- * Crossing the trigger line advances the box by (1 - triggerFraction) of its
- * width so the current point falls back into the left half of the window.
- * When another advance would leave the page, wrap to a new line at marginX.
- * Returns true if the box moved.
+ * Call on pen-up with the final page-local ink point. If there is enough room
+ * to the right, shift the box so the point lands at ~58% of its width; when
+ * the box is within 12% of the right limit, wrap via newLine() by the full
+ * box height. Returns true if the box moved. At the page bottom the box stays
+ * where it is and false is returned.
  */
-inline bool advanceForPagePoint(const QPointF& pagePos, State& s)
+inline bool advanceForPagePoint(const QPointF& pagePos, State& s,
+                                bool* outAtPageBottom = nullptr)
 {
+    if (outAtPageBottom) *outAtPageBottom = false;
     if (!s.autoAdvance || !isValid(s)) return false;
-    const qreal triggerX = s.box.left() + s.box.width() * s.triggerFraction;
-    if (pagePos.x() < triggerX) return false;
+    if (!isInBlueZone(pagePos, s)) return false;
 
-    const qreal step = s.box.width() * (1.0 - s.triggerFraction);
-    const qreal pageRight = s.pageWidth > 0 ? s.pageWidth
-                                            : (s.box.right() + step * 3.0);
+    const qreal pageRight = s.pageWidth > 0.0
+                                ? s.pageWidth
+                                : s.box.left() + s.box.width() * 4.0;
+    const qreal maxX = qMax(0.0, pageRight - s.box.width());
+    const qreal room = maxX - s.box.left();
 
-    if (s.box.left() + step + s.box.width() > pageRight + 0.5) {
-        return newLine(s);
-    }
-
-    qreal nextX = s.box.left() + step;
-    const qreal nextY = s.box.top();
-    if (s.pageHeight > 0 && nextY + s.box.height() > s.pageHeight + 0.5)
+    if (room > s.box.width() * 0.12) {
+        const qreal desired = clamp(pagePos.x() - s.box.width() * 0.58,
+                                    s.box.left(), maxX);
+        if (desired > s.box.left() + 2.0) {
+            s.box.moveLeft(desired);
+            return true;
+        }
         return false;
-    s.box.moveLeft(nextX);
-    // Never leave the incoming point behind the box after an advance.
-    if (pagePos.x() > s.box.right())
-        s.box.moveLeft(pagePos.x() - s.box.width() * s.triggerFraction);
-    return true;
+    }
+    const bool moved = newLine(s);
+    if (!moved && outAtPageBottom) *outAtPageBottom = true;
+    return moved;
 }
 
-/// Resize the box by a handle drag while keeping its top-left anchored.
-inline void resizeBox(State& s, qreal width, qreal height)
+/**
+ * @brief Resize the box from one of the eight handles.
+ *
+ * @param handle Bitmask of HandleW/E/N/S (HandleMove is not valid here).
+ * @param startBox Box geometry at drag start.
+ * @param dx,dy Pointer displacement in page-local units since drag start.
+ *
+ * Edges may reach the page border (0..page). Width never drops below the
+ * minimum width; height never drops below one ruled line. Vertical resizing
+ * snaps to whole ruled lines when within 25% of a line multiple. The result
+ * is always clamped inside the page so a degenerate/off-page box cannot
+ * occur (the source of the v52 crashes).
+ */
+inline QRectF resizedBox(const State& s, int handle, const QRectF& startBox,
+                         qreal dx, qreal dy, bool* outClamped = nullptr)
 {
-    s.box.setWidth(clamp(width, 20.0, s.pageWidth > 0 ? s.pageWidth : 2000.0));
-    s.box.setHeight(clamp(height, 8.0, s.pageHeight > 0 ? s.pageHeight : 2000.0));
-    clampBoxToPage(s);
+    qreal l = startBox.left();
+    qreal t = startBox.top();
+    qreal r = startBox.right();
+    qreal b = startBox.bottom();
+
+    const qreal pageW = s.pageWidth > 0.0 ? s.pageWidth : 100000.0;
+    const qreal pageH = s.pageHeight > 0.0 ? s.pageHeight : 100000.0;
+    const qreal minW = qMin(pageW, s.pageWidth > 0.0
+                                      ? s.pageWidth * kMinWidthFraction
+                                      : 60.0);
+    const qreal step = clamp(s.lineStep, 4.0, 400.0);
+    const qreal minH = qMin(pageH, step);
+
+    if (handle & HandleW) l += dx;
+    if (handle & HandleE) r += dx;
+    if (handle & HandleN) t += dy;
+    if (handle & HandleS) b += dy;
+
+    const qreal rawL = l, rawT = t, rawR = r, rawB = b;
+
+    if (handle & HandleW) l = clamp(l, 0.0, r - minW);
+    if (handle & HandleE) r = clamp(r, l + minW, pageW);
+    if (handle & HandleN) t = clamp(t, 0.0, b - minH);
+    if (handle & HandleS) b = clamp(b, t + minH, pageH);
+
+    // Snap vertical size to whole ruled lines when close to a multiple.
+    if (handle & (HandleN | HandleS)) {
+        const qreal rawH = b - t;
+        const qreal snappedH = clamp(qreal(qRound(rawH / step)) * step,
+                                     minH, pageH);
+        if (snappedH != rawH && qAbs(rawH - snappedH) <= step * 0.25) {
+            if (handle & HandleS) {
+                const qreal nb = t + snappedH;
+                if (nb <= pageH) b = nb;
+            } else {
+                const qreal nt = b - snappedH;
+                if (nt >= 0.0) t = nt;
+            }
+        }
+    }
+
+    const bool clamped = qAbs(l - rawL) > 0.5 || qAbs(r - rawR) > 0.5
+                         || qAbs(t - rawT) > 0.5 || qAbs(b - rawB) > 0.5;
+    if (outClamped) *outClamped = clamped;
+
+    QRectF result(l, t, qMax(1.0, r - l), qMax(1.0, b - t));
+    // Final safety net: never return a degenerate or off-page rectangle.
+    if (result.width() < minW) result.setWidth(minW);
+    if (result.height() < minH) result.setHeight(minH);
+    if (result.width() > pageW) result.setWidth(pageW);
+    if (result.height() > pageH) result.setHeight(pageH);
+    result.moveLeft(clamp(result.left(), 0.0, qMax(0.0, pageW - result.width())));
+    result.moveTop(clamp(result.top(), 0.0, qMax(0.0, pageH - result.height())));
+    return result;
+}
+
+/// Move the box by a page-local delta, keeping it fully inside the page.
+inline bool movedBox(const State& s, const QRectF& startBox,
+                     qreal dx, qreal dy, QRectF* outBox)
+{
+    QRectF nb = startBox.translated(dx, dy);
+    const qreal pageW = s.pageWidth > 0.0 ? s.pageWidth : nb.right();
+    const qreal pageH = s.pageHeight > 0.0 ? s.pageHeight : nb.bottom();
+    const qreal maxX = qMax(0.0, pageW - nb.width());
+    const qreal maxY = qMax(0.0, pageH - nb.height());
+    nb.moveLeft(clamp(nb.left(), 0.0, maxX));
+    nb.moveTop(clamp(nb.top(), 0.0, maxY));
+    if (outBox) *outBox = nb;
+    return qAbs(nb.left() - startBox.translated(dx, dy).left()) > 0.5
+           || qAbs(nb.top() - startBox.translated(dx, dy).top()) > 0.5;
 }
 
 } // namespace ZoomWindowLogic

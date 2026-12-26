@@ -3,17 +3,20 @@
 
 #include <QApplication>
 #include <QDateTime>
-#include <QInputDialog>
+#include <QFontMetricsF>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
 #include <QResizeEvent>
 #include <QSettings>
 #include <QTabletEvent>
+#include <QTimer>
 #include <QTouchEvent>
 
 namespace {
+constexpr qreal kGripHeight = 14.0;
 constexpr qreal kHeaderHeight = 30.0;
+constexpr qreal kHeaderTop = kGripHeight;
 constexpr qreal kButtonGap = 3.0;
 constexpr qreal kButtonHeight = 22.0;
 constexpr qreal kBlueZoneWidth = 42.0;
@@ -27,22 +30,39 @@ ZoomWindowPanel::ZoomWindowPanel(DocumentViewport* viewport, QWidget* parent)
     setFocusPolicy(Qt::NoFocus);
     setAutoFillBackground(false);
     setMouseTracking(true);
-    m_state.returnHeight = loadReturnHeight();
     m_state.autoAdvance = loadAutoAdvance();
+    m_panelFraction = loadPanelFraction();
+
+    m_noticeTimer = new QTimer(this);
+    m_noticeTimer->setSingleShot(true);
+    m_noticeTimer->setInterval(1800);
+    connect(m_noticeTimer, &QTimer::timeout, this, [this]() {
+        m_notice.clear();
+        update();
+    });
 }
 
-qreal ZoomWindowPanel::loadReturnHeight()
+bool ZoomWindowPanel::loadBoxFractions(QRectF* outFractions)
 {
     QSettings settings("SpeedyNote", "App");
-    return ZoomWindowLogic::clamp(
-        settings.value("zoomWindow/returnHeight", 22.0).toDouble(), 4.0, 200.0);
+    const QVariant v = settings.value("zoomWindow/boxFractions");
+    if (!v.isValid()) return false;
+    const QRectF r = v.toRectF();
+    if (!(r.width() > 0.01) || !(r.height() > 0.01)) return false;
+    if (r.left() < -0.001 || r.top() < -0.001) return false;
+    if (r.left() >= 1.0 || r.top() >= 1.0) return false;
+    if (r.width() > 1.001 || r.height() > 1.001) return false;
+    if (outFractions) *outFractions = r;
+    return true;
 }
 
-void ZoomWindowPanel::saveReturnHeight(qreal height)
+void ZoomWindowPanel::saveBoxFractions(const QRectF& fractions)
 {
+    if (!fractions.isValid() || fractions.width() <= 0.0
+        || fractions.height() <= 0.0)
+        return;
     QSettings settings("SpeedyNote", "App");
-    settings.setValue("zoomWindow/returnHeight",
-                      ZoomWindowLogic::clamp(height, 4.0, 200.0));
+    settings.setValue("zoomWindow/boxFractions", fractions);
 }
 
 bool ZoomWindowPanel::loadAutoAdvance()
@@ -55,6 +75,21 @@ void ZoomWindowPanel::saveAutoAdvance(bool enabled)
 {
     QSettings settings("SpeedyNote", "App");
     settings.setValue("zoomWindow/autoAdvance", enabled);
+}
+
+qreal ZoomWindowPanel::loadPanelFraction()
+{
+    QSettings settings("SpeedyNote", "App");
+    return ZoomWindowLogic::clampPanelFraction(
+        settings.value("zoomWindow/panelFraction",
+                       ZoomWindowLogic::kPanelDefaultFraction).toDouble());
+}
+
+void ZoomWindowPanel::savePanelFraction(qreal fraction)
+{
+    QSettings settings("SpeedyNote", "App");
+    settings.setValue("zoomWindow/panelFraction",
+                      ZoomWindowLogic::clampPanelFraction(fraction));
 }
 
 void ZoomWindowPanel::setState(const ZoomWindowLogic::State& state)
@@ -71,6 +106,19 @@ void ZoomWindowPanel::setAdvanceHighlighted(bool on)
     update();
 }
 
+void ZoomWindowPanel::setPanelFraction(qreal fraction)
+{
+    m_panelFraction = ZoomWindowLogic::clampPanelFraction(fraction);
+}
+
+void ZoomWindowPanel::showNotice(const QString& text)
+{
+    if (text.isEmpty()) return;
+    m_notice = text;
+    if (m_noticeTimer) m_noticeTimer->start();
+    update();
+}
+
 void ZoomWindowPanel::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
@@ -79,22 +127,21 @@ void ZoomWindowPanel::resizeEvent(QResizeEvent* event)
 
 QRectF ZoomWindowPanel::buttonRect(Button button) const
 {
-    const qreal y = 4.0;
+    const qreal y = kHeaderTop + 4.0;
     const qreal right = width() - 4.0;
-    const qreal closeW = 26.0;
-    const qreal lineW = 46.0;
-    const qreal heightW = 52.0;
-    const qreal autoW = 56.0;
+    const qreal closeW = 28.0;
+    const qreal iconW = 30.0;
+    const qreal autoW = 50.0;
     switch (button) {
     case Button::Close:
         return QRectF(right - closeW, y, closeW, kButtonHeight);
+    case Button::Reset:
+        return QRectF(right - closeW - kButtonGap - iconW, y, iconW, kButtonHeight);
     case Button::NewLine:
-        return QRectF(right - closeW - kButtonGap - lineW, y, lineW, kButtonHeight);
-    case Button::Height:
-        return QRectF(right - closeW - kButtonGap - lineW - kButtonGap - heightW,
-                      y, heightW, kButtonHeight);
+        return QRectF(right - closeW - kButtonGap - iconW - kButtonGap - iconW,
+                      y, iconW, kButtonHeight);
     case Button::AutoAdvance:
-        return QRectF(right - closeW - kButtonGap - lineW - kButtonGap - heightW
+        return QRectF(right - closeW - kButtonGap - iconW - kButtonGap - iconW
                       - kButtonGap - autoW, y, autoW, kButtonHeight);
     default:
         return QRectF();
@@ -103,8 +150,9 @@ QRectF ZoomWindowPanel::buttonRect(Button button) const
 
 ZoomWindowPanel::Button ZoomWindowPanel::buttonAt(const QPointF& pos) const
 {
-    if (pos.y() < 0 || pos.y() > kHeaderHeight) return Button::None;
-    const Button order[] = { Button::Close, Button::NewLine, Button::Height,
+    if (pos.y() < kHeaderTop || pos.y() > kHeaderTop + kHeaderHeight)
+        return Button::None;
+    const Button order[] = { Button::Close, Button::Reset, Button::NewLine,
                              Button::AutoAdvance };
     for (Button b : order) {
         if (buttonRect(b).contains(pos)) return b;
@@ -118,11 +166,66 @@ void ZoomWindowPanel::drawControlButton(QPainter& painter, Button button,
     const QRectF r = buttonRect(button);
     const QPalette pal = QApplication::palette();
     painter.setPen(QPen(pal.color(QPalette::Mid), 0.8));
-    painter.setBrush(active ? QColor(48, 118, 224, 150)
+    painter.setBrush(active ? QColor(48, 118, 224, 200)
                             : pal.color(QPalette::Button));
     painter.drawRoundedRect(r, 4, 4);
     painter.setPen(active ? Qt::white : pal.color(QPalette::ButtonText));
     painter.drawText(r, Qt::AlignCenter, label);
+}
+
+void ZoomWindowPanel::drawIconButton(QPainter& painter, Button button,
+                                     bool active) const
+{
+    const QRectF r = buttonRect(button);
+    const QPalette pal = QApplication::palette();
+    painter.save();
+    painter.setPen(QPen(pal.color(QPalette::Mid), 0.8));
+    painter.setBrush(active ? QColor(48, 118, 224, 200)
+                            : pal.color(QPalette::Button));
+    painter.drawRoundedRect(r, 4, 4);
+
+    const QColor ink = active ? QColor(Qt::white) : pal.color(QPalette::ButtonText);
+    painter.setPen(QPen(ink, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    const QPointF c = r.center();
+
+    if (button == Button::NewLine) {
+        // Return / wrap arrow: right then down, ending with a left arrowhead.
+        const qreal left = c.x() - 7.0;
+        const qreal right = c.x() + 7.0;
+        const qreal top = c.y() - 4.5;
+        const qreal bottom = c.y() + 4.5;
+        painter.drawLine(QPointF(right, top), QPointF(left + 3.0, top));
+        painter.drawLine(QPointF(left + 3.0, top), QPointF(left + 3.0, bottom));
+        painter.drawLine(QPointF(left + 3.0, bottom), QPointF(left, bottom));
+        painter.drawLine(QPointF(left, bottom), QPointF(left + 3.0, bottom - 3.0));
+        painter.drawLine(QPointF(left, bottom), QPointF(left + 3.0, bottom + 3.0));
+    } else if (button == Button::Reset) {
+        // Counter-clockwise circular arrow.
+        const QRectF arcR(c.x() - 6.0, c.y() - 6.0, 12.0, 12.0);
+        painter.drawArc(arcR, 40 * 16, 280 * 16);
+        const QPointF tip(c.x() + 5.4, c.y() - 2.8);
+        painter.drawLine(tip, QPointF(tip.x() - 4.0, tip.y() - 0.6));
+        painter.drawLine(tip, QPointF(tip.x() - 0.8, tip.y() + 3.8));
+    } else if (button == Button::Close) {
+        painter.drawLine(QPointF(c.x() - 5.0, c.y() - 5.0),
+                         QPointF(c.x() + 5.0, c.y() + 5.0));
+        painter.drawLine(QPointF(c.x() + 5.0, c.y() - 5.0),
+                         QPointF(c.x() - 5.0, c.y() + 5.0));
+    }
+    painter.restore();
+}
+
+void ZoomWindowPanel::paintGrip(QPainter& painter) const
+{
+    const QPalette pal = QApplication::palette();
+    painter.fillRect(QRectF(1, 1, width() - 2, kGripHeight - 1),
+                     pal.color(QPalette::Window));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(pal.color(QPalette::Mid));
+    const qreal gw = 44.0;
+    painter.drawRoundedRect(QRectF((width() - gw) * 0.5,
+                                   (kGripHeight - 4.0) * 0.5, gw, 4.0), 2, 2);
 }
 
 void ZoomWindowPanel::paintEvent(QPaintEvent* event)
@@ -163,35 +266,60 @@ void ZoomWindowPanel::paintEvent(QPaintEvent* event)
         }
     }
 
-    // Blue advance zone: shown when a stroke crosses the midline, mirroring
-    // GoodNotes' blue forward area on the left of the Zoom Window.
+    // Blue advance zone: shown when a stroke reaches the trigger line.
     if (m_advanceHighlighted && m_state.autoAdvance) {
-        painter.fillRect(QRectF(r.left(), r.top(),
-                                qMin(kBlueZoneWidth, r.width() * 0.25), r.height()),
-                         QColor(48, 118, 224, 75));
+        const qreal triggerX = ZoomWindowLogic::blueZoneStartX(winSize, m_state);
+        painter.fillRect(QRectF(triggerX, r.top(),
+                                qMax(0.0, r.right() - triggerX), r.height()),
+                         QColor(48, 118, 224, 55));
     }
     const qreal triggerX = ZoomWindowLogic::blueZoneStartX(winSize, m_state);
     painter.setPen(QPen(QColor(48, 118, 224, 160), 1.0, Qt::DashLine));
     painter.drawLine(QPointF(triggerX, r.top()), QPointF(triggerX, r.bottom()));
     painter.setPen(QPen(QColor(48, 118, 224), 1.0));
+    painter.setBrush(Qt::NoBrush);
     painter.drawRect(r);
 
-    // Header strip with controls.
-    painter.fillRect(QRectF(1, 1, width() - 2, kHeaderHeight),
-                     pal.color(QPalette::Window));
-    painter.fillRect(QRectF(1, 1, width() - 2, kHeaderHeight),
+    // Grip strip + header band with controls.
+    paintGrip(painter);
+    painter.fillRect(QRectF(1, kHeaderTop, width() - 2, kHeaderHeight),
                      QColor(48, 118, 224, 28));
-    painter.setPen(pal.color(QPalette::Text));
+    painter.setPen(QPen(pal.color(QPalette::Mid), 0.6));
+    painter.drawLine(QPointF(1, kHeaderTop), QPointF(width() - 1, kHeaderTop));
+
     const qreal mag = ZoomWindowLogic::magnification(winSize, m_state);
-    painter.drawText(QPointF(10, 19),
-                     tr("Zoom Window  %1x  |  Return %2 pt")
-                         .arg(mag, 0, 'f', 1)
-                         .arg(m_state.returnHeight, 0, 'f', 1));
+    const int lines = m_state.lineStep > 0.0
+                          ? qMax(1, qRound(m_state.box.height() / m_state.lineStep))
+                          : 1;
+    const QString title = tr("Zoom Window  %1x  ·  %2 lines")
+                              .arg(mag, 0, 'f', 1)
+                              .arg(lines);
+    const QRectF titleRect(10.0, kHeaderTop, qMax(0.0, buttonRect(Button::AutoAdvance).left() - 16.0),
+                           kHeaderHeight);
+    painter.setPen(pal.color(QPalette::Text));
+    painter.drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft, title);
 
     drawControlButton(painter, Button::AutoAdvance, tr("Auto"), m_state.autoAdvance);
-    drawControlButton(painter, Button::Height, tr("Height"));
-    drawControlButton(painter, Button::NewLine, tr("Line"));
-    drawControlButton(painter, Button::Close, tr("X"));
+    drawIconButton(painter, Button::NewLine);
+    drawIconButton(painter, Button::Reset);
+    drawIconButton(painter, Button::Close);
+
+    if (!m_notice.isEmpty()) {
+        painter.save();
+        QFont f = painter.font();
+        f.setPointSizeF(qMax(9.0, f.pointSizeF() - 1.0));
+        painter.setFont(f);
+        const QFontMetricsF fm(f);
+        const qreal tw = fm.horizontalAdvance(m_notice);
+        const QRectF pill((width() - tw - 24.0) * 0.5,
+                          height() - 38.0, tw + 24.0, 26.0);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(24, 36, 56, 210));
+        painter.drawRoundedRect(pill, 13, 13);
+        painter.setPen(Qt::white);
+        painter.drawText(pill, Qt::AlignCenter, m_notice);
+        painter.restore();
+    }
 }
 
 void ZoomWindowPanel::handlePointer(PointerEvent::Type type,
@@ -199,20 +327,46 @@ void ZoomWindowPanel::handlePointer(PointerEvent::Type type,
                                     Qt::MouseButtons buttons,
                                     PointerEvent::Source source, bool isEraser)
 {
-#ifdef Q_OS_IOS
-    // On iPadOS only Apple Pencil writes inside the Zoom Window; a finger
-    // belongs to page panning/zooming.
-    if (source != PointerEvent::Stylus) return;
-#endif
     if (!m_viewport) return;
+
+    // Top grip strip resizes the panel height. Works with a finger, mouse or
+    // pencil on every platform and is handled before any source filtering.
+    if (type == PointerEvent::Press && localPos.y() <= kGripHeight) {
+        m_gripDragging = true;
+        m_pressedButton = Button::None;
+        m_gripStartGlobal = mapToGlobal(localPos.toPoint());
+        m_gripStartFraction = m_panelFraction;
+        return;
+    }
+    if (m_gripDragging) {
+        if (type == PointerEvent::Move) {
+            const QPointF g = mapToGlobal(localPos.toPoint());
+            const qreal vh = qMax(1, m_viewport->height());
+            const qreal frac = ZoomWindowLogic::clampPanelFraction(
+                m_gripStartFraction - (g.y() - m_gripStartGlobal.y()) / vh);
+            if (qAbs(frac - m_panelFraction) > 0.001) {
+                m_panelFraction = frac;
+                emit panelFractionChanged(m_panelFraction);
+            }
+            return;
+        }
+        if (type == PointerEvent::Release) {
+            m_gripDragging = false;
+            emit panelFractionChanged(m_panelFraction);
+            return;
+        }
+        return;
+    }
 
     if (type == PointerEvent::Press) {
         const Button b = buttonAt(localPos);
         if (b != Button::None) {
             m_pressedButton = b;
+            m_pointerDown = false;
             return;
         }
-        m_pointerDown = true;
+        // Header/top strip never draws.
+        if (localPos.y() <= kHeaderTop + kHeaderHeight) return;
     } else if (type == PointerEvent::Release) {
         if (m_pressedButton != Button::None) {
             const Button b = m_pressedButton;
@@ -225,6 +379,9 @@ void ZoomWindowPanel::handlePointer(PointerEvent::Type type,
             case Button::NewLine:
                 emit newLineRequested();
                 return;
+            case Button::Reset:
+                emit resetRequested();
+                return;
             case Button::AutoAdvance:
                 m_state.autoAdvance = !m_state.autoAdvance;
                 saveAutoAdvance(m_state.autoAdvance);
@@ -232,19 +389,6 @@ void ZoomWindowPanel::handlePointer(PointerEvent::Type type,
                 emit autoAdvanceChanged(m_state.autoAdvance);
                 emit stateChanged(m_state);
                 return;
-            case Button::Height: {
-                bool ok = false;
-                const qreal h = QInputDialog::getDouble(
-                    this, tr("Zoom Window return height"), tr("Points:"),
-                    m_state.returnHeight, 4.0, 100.0, 1, &ok);
-                if (ok) {
-                    m_state.returnHeight = ZoomWindowLogic::clamp(h, 4.0, 200.0);
-                    saveReturnHeight(m_state.returnHeight);
-                    emit returnHeightChanged(m_state.returnHeight);
-                    emit stateChanged(m_state);
-                }
-                return;
-            }
             default:
                 return;
             }
@@ -253,6 +397,19 @@ void ZoomWindowPanel::handlePointer(PointerEvent::Type type,
         m_pointerDown = false;
     } else if (type == PointerEvent::Move && !m_pointerDown) {
         return;
+    }
+
+#ifdef Q_OS_IOS
+    // On iPadOS only the Apple Pencil writes inside the Zoom Window. A finger
+    // still operates the grip and header buttons above; Qt's mouse-synthesized
+    // tablet events also arrive as Mouse and must remain accepted so writing
+    // works when the platform reports the pencil that way.
+    if (source == PointerEvent::Touch) return;
+#endif
+
+    if (type == PointerEvent::Press) {
+        if (m_pointerDown) return;  // ignore duplicate press (tablet + mouse)
+        m_pointerDown = true;
     }
 
     PointerEvent pe;

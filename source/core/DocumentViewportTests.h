@@ -6902,78 +6902,211 @@ public:
         };
         using namespace ZoomWindowLogic;
 
-        const QSizeF win(600, 200);
-        State s = initialState(0, 612.0, 792.0, 20.0);
-        if (!isValid(s) || s.pageIndex != 0 || s.box.height() != 20.0)
-            return fail("initialState produced an invalid box");
-        if (s.marginX < 0 || s.box.left() < s.marginX)
-            return fail("initial box violates left margin");
+        const qreal W = 816.0, H = 1056.0, STEP = 32.0;
 
+        // ---- v53 defaults: 86% wide, whole-line height (~18.3% tall), centred.
+        State s = initialState(0, W, H, STEP);
+        if (!isValid(s) || s.pageIndex != 0)
+            return fail("initialState produced an invalid box");
+        if (qAbs(s.box.width() - W * kDefaultWidthFraction) > 0.01)
+            return fail("default box is not 86% of the page width");
+        if (qAbs(s.box.center().x() - W * 0.5) > 0.01)
+            return fail("default box is not horizontally centred");
+        if (qAbs(s.box.height() - qRound(s.box.height() / STEP) * STEP) > 0.01)
+            return fail("default box height is not a whole number of lines");
+        if (s.box.height() < STEP * 4.0 - 0.01)
+            return fail("default box is shorter than 4 ruled lines");
+        if (qAbs(s.box.height() - H * kDefaultHeightFraction) > STEP)
+            return fail("default box height is far from ~18.3% of the page");
+        if (s.triggerFraction < 0.59 || s.triggerFraction > 0.61)
+            return fail("default blue trigger is not 60%");
+
+        // ---- Edges can be reached (0 margin): no unreachable page border.
+        QRectF moved;
+        if (!movedBox(s, s.box, -5000.0, -5000.0, &moved)
+            || moved.left() != 0.0 || moved.top() != 0.0)
+            return fail("box cannot sit flush against the top-left page edge");
+        if (!movedBox(s, s.box, 5000.0, 5000.0, &moved)
+            || qAbs(moved.right() - W) > 0.01 || qAbs(moved.bottom() - H) > 0.01)
+            return fail("box cannot sit flush against the bottom-right page edge");
+
+        // ---- Mapping round-trip and blue-zone trigger at 60%.
+        const QSizeF win(640, 360);
         const qreal mag = magnification(win, s);
         if (mag <= 1.0) return fail("zoom window did not magnify");
         const QRectF r = renderedBox(win, s);
         if (r.width() > win.width() + 0.01 || r.height() > win.height() + 0.01)
             return fail("rendered box exceeds window");
-
-        // Round-trip mapping through the magnified window.
         const QPointF winPt(210.0, 95.0);
         const QPointF pagePt = mapToPage(winPt, win, s);
         const QPointF back = mapToWindow(pagePt, win, s);
         if (qAbs(back.x() - winPt.x()) > 0.01 || qAbs(back.y() - winPt.y()) > 0.01)
             return fail("mapToPage / mapToWindow round-trip mismatch");
-        if (qAbs(blueZoneStartX(win, s) - (r.left() + r.width() * 0.5)) > 0.01)
-            return fail("blue zone did not start at the window midline");
-
-        // Auto-advance: below the midline does nothing; crossing it shifts the
-        // box right without moving the current point outside the box.
-        const qreal startX = s.box.left();
-        if (advanceForPagePoint(QPointF(startX + s.box.width() * 0.4, s.box.top() + 5), s))
-            return fail("auto-advance fired before the blue zone");
+        if (qAbs(blueZoneStartX(win, s) - (r.left() + r.width() * 0.60)) > 0.01)
+            return fail("blue zone did not start at 60% of the window");
         const qreal triggerX = s.box.left() + s.box.width() * s.triggerFraction;
-        if (!advanceForPagePoint(QPointF(triggerX + 1.0, s.box.top() + 5), s))
-            return fail("auto-advance did not fire in the blue zone");
-        if (s.box.left() <= startX)
-            return fail("auto-advance did not shift the box right");
-        if (triggerX + 1.0 < s.box.left() || triggerX + 1.0 > s.box.right())
-            return fail("auto-advance left the writing point outside the box");
+        if (isInBlueZone(QPointF(triggerX - 0.5, s.box.top() + 5.0), s)
+            || !isInBlueZone(QPointF(triggerX + 0.5, s.box.top() + 5.0), s))
+            return fail("isInBlueZone boundary is not the 60% trigger");
 
-        // Advance until wrap: box returns to marginX and drops by returnHeight.
-        const qreal lineY = s.box.top();
+        // ---- Auto-advance: below trigger no-op; blue zone shifts right when
+        // the box is narrow enough and keeps the final ink point in the box.
+        // A narrower box leaves room on the right for horizontal advance.
+        State adv = initialState(0, W, H, STEP);
+        adv.box = QRectF(80.0, 400.0, 480.0, STEP * 4.0);
+        normalize(adv);
+        const qreal startX = adv.box.left();
+        if (advanceForPagePoint(QPointF(startX + adv.box.width() * 0.4, adv.box.top() + 5), adv)
+            || qAbs(adv.box.left() - startX) > 0.01)
+            return fail("auto-advance fired before the blue zone");
+        const qreal advTriggerX = adv.box.left() + adv.box.width() * adv.triggerFraction;
+        const QPointF bluePoint(advTriggerX + 1.0, adv.box.top() + 5.0);
+        if (!advanceForPagePoint(bluePoint, adv))
+            return fail("auto-advance did not fire in the blue zone");
+        if (adv.box.left() <= startX)
+            return fail("auto-advance did not shift the box right");
+        if (bluePoint.x() < adv.box.left() || bluePoint.x() > adv.box.right())
+            return fail("auto-advance left the writing point outside the box");
+        if (qAbs((bluePoint.x() - adv.box.left()) - adv.box.width() * 0.58) > 0.05)
+            return fail("auto-advance did not put the ink point at ~58% width");
+
+        // ---- Wrap steps by the FULL box height: zero overlap, x returns to 0.
         bool wrapped = false;
-        for (int i = 0; i < 20; ++i) {
-            const qreal x = s.box.left() + s.box.width() * s.triggerFraction + 1.0;
-            if (advanceForPagePoint(QPointF(x, s.box.top() + 5.0), s)) {
-                if (qAbs(s.box.top() - (lineY + s.returnHeight)) < 0.01) {
-                    wrapped = true;
-                    break;
-                }
+        for (int i = 0; i < 40; ++i) {
+            const QRectF prev = adv.box;
+            const qreal x = prev.left() + prev.width() * adv.triggerFraction + 1.0;
+            const QPointF p(x, prev.top() + 5.0);
+            const bool movedNow = advanceForPagePoint(p, adv);
+            if (!movedNow) continue;
+            if (qAbs(adv.box.top() - (prev.top() + prev.height())) < 0.01) {
+                if (qAbs(adv.box.left()) > 0.01)
+                    return fail("wrapped box did not return to x = 0");
+                const QRectF overlap = adv.box.intersected(prev);
+                if (overlap.width() > 0.01 && overlap.height() > 0.01)
+                    return fail("wrapped window overlaps the previous window");
+                wrapped = true;
+                break;
             }
         }
-        if (!wrapped || qAbs(s.box.left() - s.marginX) > 0.01)
-            return fail("auto-advance did not wrap to a new line at marginX");
+        if (!wrapped) return fail("auto-advance never wrapped by the full box height");
 
-        // Manual newline and return-height clamping.
-        const qreal prevY = s.box.top();
-        if (!newLine(s) || qAbs(s.box.top() - (prevY + s.returnHeight)) > 0.01)
-            return fail("manual newLine did not advance by returnHeight");
-        State tiny = s;
-        tiny.returnHeight = -5.0;
-        normalize(tiny);
-        if (tiny.returnHeight < 4.0) return fail("normalize did not clamp returnHeight");
+        // A page-wide box (the default 86%) has less than 12% room on the
+        // right, so crossing the blue zone wraps directly to the next screen.
+        State wide = initialState(0, W, H, STEP);
+        const QRectF wideBefore = wide.box;
+        const qreal wx = wideBefore.left() + wideBefore.width() * wide.triggerFraction + 1.0;
+        if (!advanceForPagePoint(QPointF(wx, wideBefore.top() + 5.0), wide)
+            || qAbs(wide.box.top() - (wideBefore.top() + wideBefore.height())) > 0.01
+            || qAbs(wide.box.left()) > 0.01)
+            return fail("wide default box did not wrap by a full box height");
 
-        // Disabled auto-advance never moves the box.
-        State off = initialState(0, 612.0, 792.0, 20.0);
+        // ---- At the page bottom a full next window does not fit: stay put.
+        State bottom = initialState(0, W, H, STEP);
+        bottom.box.moveTop(H - bottom.box.height());
+        bottom.box.moveLeft(W - bottom.box.width());
+        const QRectF bottomBefore = bottom.box;
+        bool atBottom = false;
+        const qreal bx = bottom.box.left() + bottom.box.width() * bottom.triggerFraction + 1.0;
+        if (advanceForPagePoint(QPointF(bx, bottom.box.top() + 5.0), bottom, &atBottom)
+            || bottom.box != bottomBefore || !atBottom)
+            return fail("page-bottom advance moved the box or missed the notice");
+        if (newLine(bottom) || bottom.box != bottomBefore)
+            return fail("newLine moved past the page bottom");
+
+        // ---- Manual newline advances by full height, never overlaps.
+        State lineState = initialState(0, W, H, STEP);
+        const QRectF beforeLine = lineState.box;
+        if (!newLine(lineState)
+            || qAbs(lineState.box.top() - (beforeLine.top() + beforeLine.height())) > 0.01
+            || qAbs(lineState.box.left()) > 0.01)
+            return fail("manual newLine did not advance one full box height");
+        if (lineState.box.intersected(beforeLine).height() > 0.01)
+            return fail("manual newLine overlapped the previous window");
+
+        // ---- Disabled auto-advance never moves the box.
+        State off = initialState(0, W, H, STEP);
         off.autoAdvance = false;
-        const qreal offX = off.box.left();
+        const QRectF offBox = off.box;
         if (advanceForPagePoint(QPointF(off.box.right() + 1.0, off.box.top() + 5), off)
-            || off.box.left() != offX)
+            || off.box != offBox)
             return fail("auto-advance fired while disabled");
 
-        // Handle resize stays inside the page.
-        resizeBox(s, 5000.0, 5000.0);
-        clampBoxToPage(s);
-        if (s.box.right() > s.pageWidth + 0.01 || s.box.bottom() > s.pageHeight + 0.01)
-            return fail("resized box escaped page bounds");
+        // ---- Eight-handle resize: edges, corners, snapping, clamping.
+        State t = initialState(0, W, H, STEP);
+        t.box = QRectF(100.0, 200.0, 480.0, STEP * 4.0);  // 480 x 128
+        normalize(t);
+        QRectF box = resizedBox(t, HandleE, t.box, 50.0, 0.0);
+        if (qAbs(box.left() - 100.0) > 0.01 || qAbs(box.width() - 530.0) > 0.01
+            || qAbs(box.height() - 128.0) > 0.01)
+            return fail("east handle did not resize width only");
+        box = resizedBox(t, HandleW, t.box, -50.0, 0.0);
+        if (qAbs(box.left() - 50.0) > 0.01 || qAbs(box.width() - 530.0) > 0.01)
+            return fail("west handle did not move left edge and resize width");
+        box = resizedBox(t, HandleE, t.box, -5000.0, 0.0);
+        if (qAbs(box.width() - W * kMinWidthFraction) > 0.01)
+            return fail("east handle did not enforce minimum width");
+        box = resizedBox(t, HandleE, t.box, 5000.0, 0.0);
+        if (qAbs(box.right() - W) > 0.01)
+            return fail("east handle did not allow reaching the page right edge");
+        box = resizedBox(t, HandleW, t.box, -5000.0, 0.0);
+        if (qAbs(box.left()) > 0.01)
+            return fail("west handle did not allow reaching the page left edge");
+        box = resizedBox(t, HandleS, t.box, 0.0, 30.0);
+        if (qAbs(box.height() - 160.0) > 0.01 || qAbs(box.bottom() - 360.0) > 0.01)
+            return fail("south handle did not snap height to whole lines");
+        box = resizedBox(t, HandleN, t.box, 0.0, -30.0);
+        if (qAbs(box.height() - 160.0) > 0.01 || qAbs(box.top() - 168.0) > 0.01
+            || qAbs(box.bottom() - 328.0) > 0.01)
+            return fail("north handle did not snap height from the top edge");
+        box = resizedBox(t, HandleS, t.box, 0.0, -9000.0);
+        if (qAbs(box.height() - STEP) > 0.01)
+            return fail("south handle did not enforce minimum one-line height");
+        box = resizedBox(t, HandleN, t.box, 0.0, 9000.0);
+        if (qAbs(box.height() - STEP) > 0.01)
+            return fail("north handle did not enforce minimum one-line height");
+        box = resizedBox(t, HandleS, t.box, 0.0, 5000.0);
+        if (qAbs(box.bottom() - H) > 0.01)
+            return fail("south handle did not allow reaching the page bottom edge");
+        box = resizedBox(t, HandleN, t.box, 0.0, -5000.0);
+        if (qAbs(box.top()) > 0.01)
+            return fail("north handle did not allow reaching the page top edge");
+        box = resizedBox(t, HandleE | HandleS, t.box, 100.0, 30.0);
+        if (qAbs(box.width() - 580.0) > 0.01 || qAbs(box.height() - 160.0) > 0.01)
+            return fail("south-east corner did not resize both axes");
+        box = resizedBox(t, HandleW | HandleN, t.box, -40.0, -25.0);
+        if (qAbs(box.left() - 60.0) > 0.01 || qAbs(box.right() - 580.0) > 0.01
+            || box.height() < STEP || box.top() < 0.0)
+            return fail("north-west corner produced an invalid box");
+
+        // ---- Saved geometry round-trip and validation.
+        QRectF frac = boxFractions(s);
+        if (!frac.isValid() || frac.width() <= 0.0 || frac.height() <= 0.0)
+            return fail("boxFractions returned an invalid rectangle");
+        State restored = initialState(0, W, H, STEP);
+        restored.box = QRectF(0, 0, 10, 10);
+        if (!applyBoxFractions(restored, frac)
+            || qAbs(restored.box.left() - s.box.left()) > 0.01
+            || qAbs(restored.box.top() - s.box.top()) > 0.01
+            || qAbs(restored.box.width() - s.box.width()) > 0.01
+            || qAbs(restored.box.height() - s.box.height()) > 0.01)
+            return fail("boxFractions / applyBoxFractions round-trip mismatch");
+        State bad = initialState(0, W, H, STEP);
+        const QRectF badBefore = bad.box;
+        if (applyBoxFractions(bad, QRectF(0.1, 0.1, 0.0, 0.2)) || bad.box != badBefore)
+            return fail("applyBoxFractions accepted a degenerate rectangle");
+
+        // ---- Reset returns to the default geometry.
+        State reset = initialState(0, W, H, STEP);
+        reset.box = QRectF(0, 0, 100, 32);
+        resetBoxToDefault(reset);
+        if (reset.box != initialState(0, W, H, STEP).box)
+            return fail("resetBoxToDefault did not restore the default box");
+
+        // ---- Panel height fraction clamp (30%-60%).
+        if (qAbs(clampPanelFraction(-1.0) - kPanelMinFraction) > 0.001
+            || qAbs(clampPanelFraction(5.0) - kPanelMaxFraction) > 0.001
+            || qAbs(clampPanelFraction(0.45) - 0.45) > 0.001)
+            return fail("panel fraction clamp is not 30%-60%");
 
         printf("PASSED\n");
         return true;
