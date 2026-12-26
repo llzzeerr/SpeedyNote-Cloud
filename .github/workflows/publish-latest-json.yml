@@ -61,7 +61,7 @@ jobs:
       - name: Commit when it changed
         run: |
           set -euo pipefail
-          git add -A -- docs/latest.json docs/nightly.json
+          git add -A -- docs
           if git diff --cached --quiet; then
             echo "manifest unchanged"
             exit 0
