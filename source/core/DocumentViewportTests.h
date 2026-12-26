@@ -23,6 +23,7 @@
 #include "../ui/panels/LinkObjectBar.h"
 #include "../ui/panels/TextBoxFormatBar.h"
 #include "../ui/panels/LaserOverlay.h"
+#include "../ui/panels/ZoomWindowPanel.h"
 #include "../ui/widgets/ActionBarButton.h"
 #include "../ui/widgets/ColorPresetButton.h"
 #include "../ui/widgets/LinkSlotButton.h"
@@ -6092,6 +6093,65 @@ public:
     }
 
     /**
+     * @brief The Zoom Window panel must paint without re-entering itself.
+     *
+     * The panel is a child of DocumentViewport. Its paintEvent used to call
+     * m_viewport->grab(zoomBoxRect); grab() paints children, so whenever the
+     * Zoom Box on screen overlapped the panel the panel's paintEvent ran again
+     * from inside itself -> unbounded recursion -> stack overflow (the crash
+     * seen on iPad the moment the Zoom Window was switched on). The snapshot
+     * must come from a children-free render of the viewport canvas.
+     */
+    static bool testZoomWindowPaintNoReentry() {
+        printf("  testZoomWindowPaintNoReentry... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Zoom window paint");
+        doc->addPage();
+
+        DocumentViewport viewport;
+        viewport.resize(900, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        viewport.setZoomWindowVisible(true);
+        QApplication::processEvents();
+        ZoomWindowPanel* panel = viewport.m_zoomWindowPanel;
+        if (!panel || !panel->isVisible())
+            return fail("the Zoom Window panel did not open");
+        if (!viewport.isZoomWindowVisible())
+            return fail("the viewport does not report the Zoom Window visible");
+
+        // Precondition: the Zoom Box overlaps the panel on screen, so a
+        // child-inclusive grab of the box region would paint the panel again.
+        const QRectF box = viewport.zoomWindowBoxRectViewport();
+        if (box.isEmpty() || !box.intersects(QRectF(panel->geometry())))
+            return fail("the Zoom Box does not overlap the panel (precondition)");
+
+        // Triggers the panel's paintEvent, then the viewport's full grab, which
+        // paints the panel as a child. Both used to recurse before the fix.
+        const QPixmap panelShot = panel->grab();
+        if (panelShot.isNull())
+            return fail("grabbing the panel produced a null pixmap");
+        const QPixmap viewportShot = viewport.grab();
+        if (viewportShot.isNull())
+            return fail("grabbing the viewport produced a null pixmap");
+
+        viewport.setZoomWindowVisible(false);
+        viewport.hide();
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Post-paste behavior: the pasted strokes stay selected, and an
      *        empty-space click returns to the tool that was active before.
      */
@@ -9103,6 +9163,8 @@ public:
                 "testOverlayChildInputRouting");
         runTest(testGestureSnapshotExcludesChildren,
                 "testGestureSnapshotExcludesChildren");
+        runTest(testZoomWindowPaintNoReentry,
+                "testZoomWindowPaintNoReentry");
         runTest(testPdfWarningState, "testPdfWarningState");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");
