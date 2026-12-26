@@ -1,34 +1,166 @@
 <!doctype html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Download</title>
+<title>SpeedyNote 下载</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-         background: #fafafa; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-  @media (prefers-color-scheme: dark) { body { background: #1e1e1e; } }
-  button { font-size: 20px; font-weight: 600; padding: 18px 44px; border: 0;
-           border-radius: 12px; color: #fff; background: #1a73e8; cursor: pointer;
-           box-shadow: 0 6px 20px rgba(26,115,232,.35); transition: transform .08s, background .2s; }
-  button:hover { background: #1765cc; }
-  button:active { transform: scale(.97); }
-  button[disabled] { background: #9aa0a6; box-shadow: none; cursor: progress; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-2: #f1f3f5;
+    --text: #16181c;
+    --muted: #5c6370;
+    --border: #e3e6eb;
+    --accent: #1a73e8;
+    --accent-hover: #1765cc;
+    --accent-text: #ffffff;
+    --nightly: #7c3aed;
+    --nightly-bg: #f3edff;
+    --stable-bg: #e8f1fd;
+    --shadow: 0 10px 30px rgba(15, 23, 42, .08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181d;
+      --surface: #1e2127;
+      --surface-2: #262a32;
+      --text: #e9edf2;
+      --muted: #9aa3b2;
+      --border: #2f343e;
+      --accent: #5b9dff;
+      --accent-hover: #7db2ff;
+      --accent-text: #0b1220;
+      --nightly: #b794ff;
+      --nightly-bg: #2b2140;
+      --stable-bg: #1c2a3d;
+      --shadow: 0 10px 30px rgba(0, 0, 0, .35);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; padding: 32px 20px 48px;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                 "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 920px; margin: 0 auto; }
+  header { text-align: center; margin-bottom: 28px; }
+  header h1 { margin: 0 0 8px; font-size: 30px; letter-spacing: -.02em; }
+  header p { margin: 0; color: var(--muted); font-size: 15px; }
+  .grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 18px; padding: 24px; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .card h2 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+  .badge {
+    font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    letter-spacing: .02em;
+  }
+  .card.stable .badge { background: var(--stable-bg); color: var(--accent); }
+  .card.nightly .badge { background: var(--nightly-bg); color: var(--nightly); }
+  .desc { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; color: var(--muted); min-height: 26px; }
+  .meta code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: var(--surface-2); color: var(--text); padding: 3px 8px; border-radius: 6px;
+    font-size: 13px; word-break: break-all;
+  }
+  .primary {
+    display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    width: 100%; padding: 14px 20px; border-radius: 12px; border: 0;
+    font-size: 16px; font-weight: 600; text-decoration: none; cursor: pointer;
+    background: var(--accent); color: var(--accent-text);
+    transition: background .15s, transform .08s, filter .15s;
+  }
+  .card.nightly .primary { background: var(--nightly); color: #fff; }
+  .primary:hover { background: var(--accent-hover); }
+  .card.nightly .primary:hover { filter: brightness(1.08); }
+  .primary:active { transform: scale(.985); }
+  .primary[aria-disabled="true"] {
+    background: var(--surface-2); color: var(--muted); cursor: default; pointer-events: none;
+  }
+  .primary .sub { display: block; font-size: 12px; font-weight: 400; opacity: .9; word-break: break-all; text-align: center; }
+  .links { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .link {
+    display: flex; flex-direction: column; gap: 2px; padding: 10px 12px;
+    border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--text); text-decoration: none; font-size: 14px; transition: border-color .15s, background .15s;
+  }
+  .link:hover { border-color: var(--accent); }
+  .card.nightly .link:hover { border-color: var(--nightly); }
+  .link span { font-size: 11px; color: var(--muted); word-break: break-all; line-height: 1.35; }
+  .link.recommended { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .card.nightly .link.recommended { border-color: var(--nightly); box-shadow: inset 0 0 0 1px var(--nightly); }
+  .link.recommended::after {
+    content: "推荐"; font-size: 10px; font-weight: 600; color: var(--accent); align-self: flex-start;
+  }
+  .card.nightly .link.recommended::after { color: var(--nightly); }
+  .status { font-size: 13px; color: var(--muted); min-height: 18px; line-height: 1.5; }
+  footer { margin-top: 28px; text-align: center; font-size: 13px; color: var(--muted); line-height: 1.6; }
+  footer a { color: var(--accent); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+  .skeleton { color: var(--muted); font-size: 14px; }
+  @media (max-width: 640px) {
+    body { padding: 24px 14px 36px; }
+    header h1 { font-size: 26px; }
+    .card { padding: 20px; }
+    .links { grid-template-columns: 1fr 1fr; }
+  }
 </style>
 </head>
 <body>
-<button id="download" disabled>…</button>
+<main>
+  <header>
+    <h1>SpeedyNote 下载</h1>
+    <p>手写笔记应用 · 支持 iPadOS / macOS / Windows / Linux / Android</p>
+  </header>
+
+  <div class="grid">
+    <section class="card stable" id="card-stable" aria-labelledby="title-stable">
+      <h2 id="title-stable"><span class="badge">稳定版</span>正式发布</h2>
+      <p class="desc">经过完整验证的正式版本，推荐日常使用。</p>
+      <div class="meta" data-role="meta"><span class="skeleton">正在读取版本信息…</span></div>
+      <a class="primary" data-role="primary" aria-disabled="true">加载中…</a>
+      <div class="links" data-role="links" hidden></div>
+      <div class="status" data-role="status"></div>
+    </section>
+
+    <section class="card nightly" id="card-nightly" aria-labelledby="title-nightly">
+      <h2 id="title-nightly"><span class="badge">Nightly</span>预览版</h2>
+      <p class="desc">包含最新的功能改进与问题修复，可能仍在验证中。遇到问题欢迎反馈。</p>
+      <div class="meta" data-role="meta"><span class="skeleton">正在读取版本信息…</span></div>
+      <a class="primary" data-role="primary" aria-disabled="true">加载中…</a>
+      <div class="links" data-role="links" hidden></div>
+      <div class="status" data-role="status"></div>
+    </section>
+  </div>
+
+  <footer>
+    <p>版本信息由发布流程自动更新。也可以在
+      <a href="https://github.com/llzzeerr/SpeedyNote-Cloud/releases" target="_blank" rel="noopener">GitHub Releases</a>
+      查看全部版本与更新日志。</p>
+  </footer>
+</main>
+
 <script>
 (() => {
   const REPO = 'llzzeerr/SpeedyNote-Cloud';
-  const API = `https://api.github.com/repos/${REPO}/releases/latest`;
-  const RELEASES = `https://github.com/${REPO}/releases/latest`;
-  // Same-origin manifest written by CI on every release. GitHub's API is
-  // rate limited (60/hour per IP) and is unreachable on some networks, which
-  // made the button fall back to the releases page instead of downloading.
-  const MANIFEST = './latest.json';
-  const button = document.getElementById('download');
+  const RELEASES_URL = `https://github.com/${REPO}/releases`;
+  const assetUrl = (tag, name) =>
+    `https://github.com/${REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
+
+  const PLATFORMS = [
+    { id: 'ios',     label: 'iPadOS / iOS' },
+    { id: 'mac',     label: 'macOS' },
+    { id: 'win',     label: 'Windows' },
+    { id: 'linux',   label: 'Linux' },
+    { id: 'android', label: 'Android' },
+  ];
 
   function platform() {
     const ua = navigator.userAgent;
@@ -38,7 +170,7 @@
     if (/Macintosh|Mac OS X/i.test(ua)) return 'mac';
     if (/Windows/i.test(ua)) return 'win';
     if (/Linux|X11/i.test(ua)) return 'linux';
-    return 'any';
+    return '';
   }
 
   // Apple Silicon and Intel Macs share a user agent, and Safari exposes no
@@ -64,9 +196,14 @@
     return gpuArch();
   }
 
+  // Returns the best matching asset name for a platform from a release's assets.
   function pick(assets, plat, architecture) {
-    const name = a => a.name.toLowerCase();
-    const find = test => assets.find(a => test(name(a)));
+    const names = assets.map(a => (typeof a === 'string' ? a : a.name));
+    const lower = names.map(n => n.toLowerCase());
+    const find = test => {
+      const i = lower.findIndex(test);
+      return i >= 0 ? names[i] : '';
+    };
     if (plat === 'android') {
       return find(n => n.endsWith('.apk') && n.includes('arm64'))
           || find(n => n.endsWith('.apk'));
@@ -82,52 +219,187 @@
           || find(n => n.endsWith('.dmg'));
     }
     if (plat === 'win') {
-      return find(n => n.endsWith('.exe') && n.includes('amd64'))
+      const preferArm = architecture === 'arm64';
+      return (preferArm ? find(n => n.endsWith('.exe') && n.includes('arm64'))
+                        : find(n => n.endsWith('.exe') && n.includes('amd64')))
           || find(n => n.endsWith('.exe'));
     }
     if (plat === 'linux') {
       return find(n => n.endsWith('.deb') && n.includes('amd64'))
-          || find(n => n.endsWith('.rpm'))
-          || find(n => n.endsWith('.deb'));
+          || find(n => n.endsWith('.deb'))
+          || find(n => n.endsWith('.rpm'));
     }
-    return assets[0];
+    return '';
   }
 
-  let target = RELEASES;
-  button.addEventListener('click', () => { window.location.href = target; });
+  function normalizeAssets(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map(a => (typeof a === 'string' ? { name: a, size: 0 } : a))
+      .filter(a => a && typeof a.name === 'string' && a.name.length > 0);
+  }
 
-  const assetUrl = (tag, name) =>
-    `https://github.com/${REPO}/releases/download/${tag}/${encodeURIComponent(name)}`;
+  // Same-origin manifests written by CI. They avoid GitHub API rate limits
+  // (60/hour per IP), which are unreachable on some networks.
+  async function fromManifest(path) {
+    const res = await fetch(path, { cache: 'no-cache' });
+    if (!res.ok) throw new Error('manifest ' + res.status);
+    const data = await res.json();
+    const assets = normalizeAssets(data.assets);
+    if (!data.tag || assets.length === 0) throw new Error('empty manifest');
+    return { tag: String(data.tag), publishedAt: data.publishedAt || '', assets };
+  }
 
-  async function fromManifest() {
-    const response = await fetch(MANIFEST, { cache: 'no-cache' });
-    if (!response.ok) throw new Error('no manifest');
-    const data = await response.json();
-    if (!data.tag || !Array.isArray(data.assets) || data.assets.length === 0) {
-      throw new Error('empty manifest');
+  async function fromApi(kind) {
+    const url = kind === 'stable'
+      ? `https://api.github.com/repos/${REPO}/releases/latest`
+      : `https://api.github.com/repos/${REPO}/releases?per_page=30`;
+    const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
+    if (!res.ok) throw new Error('api ' + res.status);
+    const data = await res.json();
+    let release;
+    if (kind === 'stable') {
+      release = data;
+    } else {
+      release = (Array.isArray(data) ? data : [])
+        .filter(r => r && r.prerelease && !r.draft &&
+                     String(r.tag_name || '').startsWith('nightly-'))
+        .sort((a, b) => String(b.published_at || '').localeCompare(String(a.published_at || '')))[0];
     }
-    const asset = pick(data.assets.map(name => ({ name })), platform(), await arch());
-    if (!asset) throw new Error('no match');
-    return assetUrl(data.tag, asset.name);
+    if (!release || !release.tag_name) throw new Error('no release');
+    const assets = normalizeAssets(release.assets);
+    if (assets.length === 0) throw new Error('no assets');
+    return { tag: String(release.tag_name), publishedAt: release.published_at || '', assets };
   }
 
-  async function fromApi() {
-    const response = await fetch(API, { headers: { Accept: 'application/vnd.github+json' } });
-    if (!response.ok) throw new Error('api ' + response.status);
-    const release = await response.json();
-    const asset = pick(release.assets || [], platform(), await arch());
-    if (!asset?.browser_download_url) throw new Error('no match');
-    return asset.browser_download_url;
+  function formatDate(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  fromManifest()
-    .catch(fromApi)
-    .then(url => { target = url; })
-    .catch(() => { /* keep the releases page as the last resort */ })
-    .finally(() => {
-      button.textContent = 'Download';
-      button.disabled = false;
-    });
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'text') node.textContent = v;
+      else node.setAttribute(k, v);
+    }
+    for (const child of children) {
+      if (child == null) continue;
+      node.append(child);
+    }
+    return node;
+  }
+
+  function parseSize(bytes) {
+    if (!bytes) return '';
+    if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${bytes} B`;
+  }
+
+  function renderChannel(card, channel, info, userPlatform, userArch) {
+    const meta = card.querySelector('[data-role="meta"]');
+    const primary = card.querySelector('[data-role="primary"]');
+    const linksBox = card.querySelector('[data-role="links"]');
+    const status = card.querySelector('[data-role="status"]');
+
+    meta.replaceChildren();
+    status.textContent = '';
+    linksBox.replaceChildren();
+
+    if (!info) {
+      primary.setAttribute('aria-disabled', 'true');
+      primary.removeAttribute('href');
+      primary.textContent = '暂无可下载版本';
+      status.textContent = channel === 'nightly'
+        ? '尚未发布 Nightly 版本，请先使用稳定版。'
+        : '暂时无法读取版本信息，请稍后重试或前往 GitHub Releases。';
+      return;
+    }
+
+    meta.append(
+      el('span', { text: '版本' }),
+      el('code', { text: info.tag }),
+    );
+    const dateText = formatDate(info.publishedAt);
+    if (dateText) meta.append(el('span', { text: dateText }));
+
+    // Build platform links and choose the recommended one for this device.
+    const recommended = userPlatform ? pick(info.assets, userPlatform, userArch) : '';
+    const seen = new Set();
+    for (const plat of PLATFORMS) {
+      const name = pick(info.assets, plat.id, userArch);
+      if (!name) continue;
+      seen.add(name);
+      const asset = info.assets.find(a => a.name === name);
+      const link = el('a', {
+        class: 'link' + (name === recommended ? ' recommended' : ''),
+        href: assetUrl(info.tag, name),
+        title: name,
+      });
+      link.append(
+        el('strong', { text: plat.label }),
+        el('span', { text: [name, asset && asset.size ? parseSize(asset.size) : ''].filter(Boolean).join(' · ') }),
+      );
+      linksBox.append(link);
+    }
+
+    if (recommended) {
+      primary.href = assetUrl(info.tag, recommended);
+      primary.removeAttribute('aria-disabled');
+      primary.replaceChildren(
+        el('span', { text: `下载 ${PLATFORMS.find(p => p.id === userPlatform)?.label || ''} 版` }),
+        el('span', { class: 'sub', text: recommended }),
+      );
+    } else {
+      primary.removeAttribute('href');
+      primary.setAttribute('aria-disabled', 'true');
+      primary.textContent = '选择下方对应平台的安装包';
+    }
+
+    // Any unmatched asset (e.g. extra deb packages) is still reachable via release page.
+    const others = info.assets.filter(a => !seen.has(a.name));
+    if (others.length > 0) {
+      const link = el('a', {
+        class: 'link',
+        href: `${RELEASES_URL}/tag/${encodeURIComponent(info.tag)}`,
+      });
+      link.append(
+        el('strong', { text: '其他文件' }),
+        el('span', { text: `${others.length} 个附件` }),
+      );
+      linksBox.append(link);
+    }
+  }
+
+  async function loadChannel(kind, card, userPlatform, userArch) {
+    const manifest = kind === 'stable' ? './latest.json' : './nightly.json';
+    let info = null;
+    try {
+      info = await fromManifest(manifest);
+    } catch (_) {
+      try {
+        info = await fromApi(kind);
+      } catch (_) {
+        info = null;
+      }
+    }
+    renderChannel(card, kind, info, userPlatform, userArch);
+  }
+
+  const userPlatform = platform();
+  const cards = {
+    stable: document.getElementById('card-stable'),
+    nightly: document.getElementById('card-nightly'),
+  };
+
+  arch().then(userArch => {
+    loadChannel('stable', cards.stable, userPlatform, userArch);
+    loadChannel('nightly', cards.nightly, userPlatform, userArch);
+  });
 })();
 </script>
 </body>
