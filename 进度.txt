@@ -2095,3 +2095,30 @@ J. v56 Zoom Window 手势统一 + Nightly 渠道与双版本下载网页（2026-
      + 每 15 分钟 schedule + workflow_dispatch；已实测 main 16cd7d9 的 nightly.json 为 11 资产，
      Pages 线上两清单均可访问。
    - 待用户实测：Nightly IPA 安装后双指缩放/底窗拖捏/Pencil 拖页/激光笔/工具栏图标两态；Mac 本机 App 更新待确认。
+
+K. v57 Zoom Window 定位按钮 + Pencil 点按置框 + 掌托拒独自愈 + 工具栏单点修复（2026-12-27）：
+   - 代码 commit 9c9ba4e（本地零编译，全部走 GitHub Actions）。Linux 单测 run 51989291790 = 70 passed / 0 failed。
+   - 问题1 定位按钮：底窗顶栏左侧新增 "定位 Pn"（ZoomWindowPanel::locateLabel/locateRect/Button::Locate，
+     signal locateRequested → DocumentViewport::zoomWindowLocate）；点击滚动页面让映射框居中于底窗上方未遮挡
+     区域（优先停惯性/取消手势、钳制 pan、把 m_currentPageIndex 固定到映射页，不改框位置/大小/Auto）。
+   - 问题2 手指偶发全失效（Pencil 仍可用）：掌托拒绝自愈。IOSTouchTracker 新增 getNativeStylusCount()
+     （按 UITouchTypeStylus 自身 Began/Moved/Stationary↔Ended/Cancelled 相位维护，不被手指事件缺失误清）与
+     isInstalled()；DocumentViewport::isStylusContactActive() 在 iOS 发现 native stylus=0 时自动
+     notifyStylusContactEnded() 清标志/拖页/拖框状态；新 Pencil Press 先清上一轮残留拖页/拖框；底窗收到无配对
+     Press 的 Stylus Release 转发 notifyStylusContactEnded；Swallow 退出改用本控件自身点数 pts.isEmpty()
+     （不再依赖含 toolbar/底窗手指的全局 native 计数），并允许 Swallow 下新 TouchBegin 在"全屏仅此一指"时
+     自恢复；页面与底窗的 TouchEnd 分支同样改按 pts 判断结束，避免卡在 PagePan/Pinch/ContentPan。
+   - 问题3 iPadOS 工具栏手指单击无反应：根因 v56 ToolbarButton::event 在合成 MouseButtonRelease 中先
+     setDown(false) 再调基类，QAbstractButton::mouseReleaseEvent 见 !d->down 直接 return 导致 clicked 不发。
+     v57 改为先 QPushButton::event(event) 让 clicked 正常发射，再清 setDown/WA_UnderMouse/update。
+   - 问题4 Pencil 点按未映射处移动映射框：框外且不在 13pt 手柄热区的 Pencil/真实鼠标 Press 进入 tap 候选
+     （m_zoomPencilTapPending，8pt 阈值、500ms 时限）；移动超阈值才开始 beginPanGesture 拖页（从按点补偿，
+     不丢位移）；期间松手则 placeZoomBoxAtTap：同页用 centeredBoxAt 以点击点为中心保留现有框尺寸并钳制页内；
+     跨页用同页面分数尺寸切到点击页并居中（更新 lineStep/autoAdvance，保存几何）；Laser 工具下 Zoom Window
+     可见时 Pencil 也走 Zoom Window 操作分支（页面不画激光）；ZoomWindowLogic 新增 centeredBoxWithSize /
+     centeredBoxAt（纯逻辑）；testZoomWindowLogic 增补居中/边缘钳制/最小尺寸/跨页比例断言。
+   - Nightly release：tag `nightly-20261227-2`（指向 9c9ba4e），prerelease=true、11 资产齐全
+     （SpeedyNote_1.6.3.ipa 46,252,401 bytes、mac arm64/x86_64 dmg、Win amd64/arm64 exe、Linux deb/rpm、
+     Android apk）；首次 macOS arm64 任务 15 分钟无 runner 被 cancel，gh run rerun --failed 后 3m53s success；
+     GitHub latest 仍为稳定版 v1.6.3-v54。网页 nightly.json 已自动刷新为 nightly-20261227-2 / 11 资产。
+   - 待用户 iPad 实测：工具栏手指单点、定位 Pn 跳转、Pencil 点按置框/拖页、Pencil 拖页后手指恢复。
