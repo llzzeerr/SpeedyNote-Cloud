@@ -7253,6 +7253,54 @@ public:
             || box.height() < 100.0 || box.top() < 0.0)
             return fail("north-west corner produced an invalid box");
 
+        // ---- v56: bottom-panel pinch scales the box around the page point
+        // held under the pinch centroid, keeping the page size on other axes
+        // uniform, and clamps to the minimum size (never below 20%/6%).
+        {
+            State p = initialState(0, W, H, STEP);
+            p.box = QRectF(120.0, 300.0, W * 0.5, H * 0.3);
+            normalize(p);
+            const QSizeF win2(900, 420);
+            const QRectF rr = renderedBox(win2, p);
+            const QPointF centroid = rr.center();
+            const QPointF anchor = mapToPage(centroid, win2, p);
+            QRectF scaled;
+            scaledBoxAround(p, win2, 2.0, anchor, centroid, &scaled);
+            if (qAbs(scaled.width() - p.box.width() * 0.5) > 0.05
+                || qAbs(scaled.height() - p.box.height() * 0.5) > 0.05)
+                return fail("pinch did not scale the box uniformly by 1/scale");
+            State ps = p;
+            ps.box = scaled;
+            const QPointF mapped = mapToWindow(anchor, win2, ps);
+            if (qAbs(mapped.x() - centroid.x()) > 0.1
+                || qAbs(mapped.y() - centroid.y()) > 0.1)
+                return fail("pinch did not keep the anchored page point at the centroid");
+            // Moving the centroid translates the mapping (two-finger pan).
+            const QPointF shift = centroid + QPointF(40.0, 20.0);
+            QRectF panned;
+            scaledBoxAround(p, win2, 1.0, anchor, shift, &panned);
+            if (qAbs(panned.width() - p.box.width()) > 0.05
+                || qAbs(panned.height() - p.box.height()) > 0.05)
+                return fail("1x pinch changed the box size");
+            State panState = p;
+            panState.box = panned;
+            const QPointF movedMap = mapToWindow(anchor, win2, panState);
+            if (qAbs(movedMap.x() - shift.x()) > 0.1
+                || qAbs(movedMap.y() - shift.y()) > 0.1)
+                return fail("pinch centroid movement did not pan the mapping");
+            // Extreme zoom-in clamps to the minimum box fractions.
+            QRectF tiny;
+            scaledBoxAround(p, win2, 100.0, anchor, centroid, &tiny);
+            const qreal minBoxW = W * kMinWidthFraction;
+            const qreal minBoxH = H * kMinHeightFraction;
+            if (qAbs(tiny.width() - minBoxW) > 0.05
+                || qAbs(tiny.height() - minBoxH) > 0.05)
+                return fail("pinch did not clamp to the minimum box size");
+            if (tiny.left() < -0.05 || tiny.top() < -0.05
+                || tiny.right() > W + 0.05 || tiny.bottom() > H + 0.05)
+                return fail("pinch produced a box outside the page");
+        }
+
         // ---- Saved geometry round-trip and validation.
         QRectF frac = boxFractions(s);
         if (!frac.isValid() || frac.width() <= 0.0 || frac.height() <= 0.0)

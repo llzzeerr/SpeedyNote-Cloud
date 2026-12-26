@@ -32,6 +32,10 @@ static void updateTouchState(UIEvent *event)
     UITouch *second = nil;
 
     for (UITouch *touch in allTouches) {
+        // v56: count fingers only. Apple Pencil is reported as a UITouch of
+        // type UITouchTypeStylus in allTouches; including it made a single
+        // finger look like two touches whenever the Pencil was on screen.
+        if (touch.type != UITouchTypeDirect) continue;
         UITouchPhase phase = touch.phase;
         if (phase == UITouchPhaseBegan ||
             phase == UITouchPhaseMoved ||
@@ -97,6 +101,17 @@ bool getNativeTouchPositions(QPointF& pos1, QPointF& pos2)
     pos1 = QPointF(s_touchPos1.x, s_touchPos1.y);
     pos2 = QPointF(s_touchPos2.x, s_touchPos2.y);
     return true;
+}
+
+bool getNativeTouchPosition(int index, QPointF& pos)
+{
+    if (index < 0 || index >= s_nativeTouchCount) return false;
+    if (index == 0) { pos = QPointF(s_touchPos1.x, s_touchPos1.y); return true; }
+    if (index == 1 && s_nativeTouchCount >= 2) {
+        pos = QPointF(s_touchPos2.x, s_touchPos2.y);
+        return true;
+    }
+    return false;
 }
 
 } // namespace IOSTouchTracker

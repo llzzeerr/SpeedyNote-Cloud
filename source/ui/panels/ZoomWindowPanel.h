@@ -16,6 +16,7 @@ class QTabletEvent;
 class QTimer;
 class QTouchEvent;
 class QPainter;
+class QHideEvent;
 
 /**
  * @file ZoomWindowPanel.h
@@ -36,8 +37,11 @@ class QPainter;
  *    viewport, default 50%); persisted across sessions.
  *  - Header keeps only Auto, wrap icon, reset icon and close. The title shows
  *    only the magnification (no "N lines", since templates vary).
- *  - On iPadOS only the Apple Pencil writes here; a finger still operates the
- *    grip and header buttons.
+ *  - v56: a finger in the content area drags the mapping (moves the Zoom
+ *    Box) and two fingers pinch to scale the mapping around the pinch
+ *    centroid; the grip/header still resize the panel and press buttons. The
+ *    Apple Pencil still writes, and finger input is ignored while it is down
+ *    (palm rejection).
  */
 class ZoomWindowPanel : public QWidget
 {
@@ -80,6 +84,7 @@ signals:
 
 protected:
     bool event(QEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -95,6 +100,16 @@ private:
                        qreal pressure, Qt::MouseButtons buttons,
                        PointerEvent::Source source, bool isEraser);
     void handleTouch(QTouchEvent* event);
+    // v56: bottom-panel finger gestures (pan/pinch the mapped page region).
+    enum class TouchMode { None, Grip, HeaderTap, ContentPan, Pinch, Swallow };
+    void cancelTouchGesture();
+    void beginContentPan(const QPointF& pos);
+    void updateContentPan(const QPointF& pos);
+    void endContentPan();
+    void beginBoxPinch(const QPointF& p1, const QPointF& p2);
+    void updateBoxPinch(const QPointF& p1, const QPointF& p2);
+    void endBoxPinch();
+    void applyBoxEdit(const QRectF& newBox);
     void drawControlButton(QPainter& painter, Button button,
                            const QString& label, bool active = false) const;
     void drawIconButton(QPainter& painter, Button button, bool active = false) const;
@@ -111,6 +126,17 @@ private:
     Button m_pressedButton = Button::None;
     QString m_notice;
     QTimer* m_noticeTimer = nullptr;
+
+    // v56 bottom-panel touch gesture state
+    TouchMode m_touchMode = TouchMode::None;
+    QPointF m_touchStartPos;
+    QPointF m_touchLastPos;
+    ZoomWindowLogic::State m_touchStartState;
+    QRectF m_touchStartBox;
+    QPointF m_touchPinchAnchorPage;
+    qreal m_touchPinchInitDist = 1.0;
+    qreal m_touchPinchTotal = 1.0;
+    bool m_touchPinchActivated = false;
 };
 
 #endif // ZOOMWINDOWPANEL_H

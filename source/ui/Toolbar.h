@@ -127,6 +127,11 @@ private:
 
     void installSwipeFilter(QWidget* root);
 
+    /// v56: Clear stuck down/hover state and swap the icon between the active
+    /// (blue) and inactive (muted grey) variants so the toggle always reads
+    /// clearly as on/off after closing the Zoom Window.
+    void refreshZoomWindowButton(bool active);
+
     // Expandable tool buttons (own subtoolbar content)
     ExpandableToolButton *m_penExpandable;
     ExpandableToolButton *m_markerExpandable;

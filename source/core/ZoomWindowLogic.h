@@ -440,6 +440,46 @@ inline bool movedBox(const State& s, const QRectF& startBox,
            || qAbs(nb.top() - startBox.translated(dx, dy).top()) > 0.5;
 }
 
+/**
+ * v56: Scale the Zoom Box uniformly for the pinch-to-zoom gesture inside the
+ * bottom Zoom Window. `zoomScale > 1` magnifies more (the box shrinks); the
+ * box is anchored so that `anchorPage` (captured at pinch start) is displayed
+ * at `targetWindowPos` (the current pinch centroid) in a panel of windowSize.
+ * The result is clamped to the minimum box fractions and the page bounds.
+ */
+inline void scaledBoxAround(const State& s, const QSizeF& windowSize,
+                            qreal zoomScale, const QPointF& anchorPage,
+                            const QPointF& targetWindowPos, QRectF* outBox)
+{
+    if (!outBox) return;
+    if (!isValid(s)) { *outBox = s.box; return; }
+    const qreal scale = (zoomScale > 0.01 && zoomScale < 100.0) ? zoomScale : 1.0;
+    const qreal pageW = s.pageWidth > 0.0 ? s.pageWidth : s.box.width();
+    const qreal pageH = s.pageHeight > 0.0 ? s.pageHeight : s.box.height();
+    const qreal minW = s.pageWidth > 0.0
+                           ? qMin(pageW, s.pageWidth * kMinWidthFraction)
+                           : 60.0;
+    const qreal minH = s.pageHeight > 0.0
+                           ? qMin(pageH, s.pageHeight * kMinHeightFraction)
+                           : 30.0;
+    State tmp = s;
+    const qreal nw = clamp(s.box.width() / scale, minW, pageW);
+    const qreal nh = clamp(s.box.height() / scale, minH, pageH);
+    tmp.box = QRectF(0.0, 0.0, nw, nh);
+    const qreal mag = magnification(windowSize, tmp);
+    const QRectF r = renderedBox(windowSize, tmp);
+    if (mag <= 0.0 || r.width() <= 0.0 || r.height() <= 0.0) {
+        *outBox = s.box;
+        return;
+    }
+    const QPointF tl(anchorPage.x() - (targetWindowPos.x() - r.left()) / mag,
+                     anchorPage.y() - (targetWindowPos.y() - r.top()) / mag);
+    tmp.box.moveTopLeft(tl);
+    normalize(tmp);
+    clampBoxToPage(tmp);
+    *outBox = tmp.box;
+}
+
 } // namespace ZoomWindowLogic
 
 #endif // ZOOMWINDOWLOGIC_H

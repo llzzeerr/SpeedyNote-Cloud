@@ -224,6 +224,14 @@ static void drawBeamPath(QPainter& painter, const QVector<QPointF>& points,
 
 void LaserOverlay::paintBeams(QPainter& painter) const
 {
+    paintBeamsMapped(painter, [](const QPointF& p) { return p; }, 1.0);
+}
+
+void LaserOverlay::paintBeamsMapped(
+    QPainter& painter,
+    const std::function<QPointF(const QPointF&)>& mapPoint,
+    qreal widthScale) const
+{
     if (m_beams.isEmpty()) return;
 
     // The caller's painter has already drawn the document and ink this frame.
@@ -234,17 +242,22 @@ void LaserOverlay::paintBeams(QPainter& painter) const
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qreal wScale = qMax(0.01, widthScale);
 
     for (const Beam& beam : m_beams) {
         const qreal a = beamAlpha(beam.bornMs, now, beam.fadeMs, beam.fading);
         if (a <= 0.0) continue;
 
-        const qreal w = static_cast<qreal>(clampWidth(beam.width));
+        const qreal w = static_cast<qreal>(clampWidth(beam.width)) * wScale;
         const QColor c = beam.color;
+        QVector<QPointF> pts;
+        pts.reserve(beam.points.size());
+        for (const QPointF& q : beam.points)
+            pts.append(mapPoint(q));
 
         if (beam.dot) {
             // Radial gradient: white core -> red -> transparent red.
-            const QPointF& p = beam.points.isEmpty() ? QPointF(0, 0) : beam.points.first();
+            const QPointF p = pts.isEmpty() ? QPointF(0, 0) : pts.first();
             const qreal radius = w * 2.0;
             QRadialGradient gradient(p, radius);
             gradient.setColorAt(0.0, QColor(255, 255, 255, qRound(250 * a)));
@@ -257,13 +270,13 @@ void LaserOverlay::paintBeams(QPainter& painter) const
             painter.drawEllipse(p, radius, radius);
         } else {
             // Halo: wide, faint red.
-            drawBeamPath(painter, beam.points, w * 2.4,
+            drawBeamPath(painter, pts, w * 2.4,
                          QColor(c.red(), c.green(), c.blue(), qRound(42 * a)));
             // Body: solid red.
-            drawBeamPath(painter, beam.points, w,
+            drawBeamPath(painter, pts, w,
                          QColor(c.red(), c.green(), c.blue(), qRound(245 * a)));
             // Hot core: thin white.
-            drawBeamPath(painter, beam.points, qMax<qreal>(1.5, w * 0.34),
+            drawBeamPath(painter, pts, qMax<qreal>(1.5, w * 0.34),
                          QColor(255, 255, 255, qRound(245 * a)));
         }
     }

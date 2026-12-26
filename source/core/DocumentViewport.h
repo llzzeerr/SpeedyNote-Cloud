@@ -52,6 +52,7 @@ class LinkObjectBar;
 class OcrTextObject;
 class TextBoxFormatBar;
 class ZoomWindowPanel;
+class QTouchEvent;
 
 // ============================================================================
 // UndoAction - Unified undo action for both paged and edgeless modes
@@ -2587,6 +2588,12 @@ public:
     /// page.
     QImage renderPageRegionImage(int pageIndex, const QRectF& pageRect,
                                  const QSize& pxSize);
+    /// v56: Persist the current Zoom Box / panel geometry (called when a
+    /// gesture that moved or resized the box from the bottom panel ends).
+    void commitZoomWindowGeometry();
+    /// v56: True while an Apple Pencil contact is down anywhere (used for palm
+    /// rejection so fingers cannot pan / drag the box while writing).
+    bool isStylusContactActive() const { return m_stylusContactActive; }
     
     /**
      * @brief Convert page-local coordinates to document coordinates.
@@ -3322,10 +3329,9 @@ private:
     bool m_skipImageMasking = false;   ///< Bypass image-region detection (invert everything)
     QColor m_backgroundColor = QColor(64, 64, 64);  ///< Cached background color
     
-    // ===== v52/v53: Zoom Window =====
+    // ===== v52/v53/v56: Zoom Window =====
     ZoomWindowPanel* m_zoomWindowPanel = nullptr;
     ZoomWindowLogic::State m_zoomWindowState;
-    qreal m_zoomWindowWidthScale = 1.0;  ///< Scales brush thickness by 1/magnification
     qreal m_zoomWindowPanelFraction = ZoomWindowLogic::kPanelDefaultFraction;
     bool m_zoomBoxHandleDragging = false;
     bool m_forwardingZoomWindowEvent = false; ///< Event comes from the bottom panel
@@ -3340,11 +3346,48 @@ private:
     void syncZoomWindowState();
     void saveZoomWindowGeometry();
     void retargetZoomWindowToCurrentPage();
-    // v55: while the Zoom Window is open a single finger pans the page with
-    // its own direct path (see DocumentViewport::event touch branch).
-    bool m_zoomFingerPanActive = false;
-    bool m_zoomFingerTouchDelegated = false;
-    QPointF m_zoomFingerLastPos;
+
+    // v56: explicit touch state machine for the Zoom Window (main page).
+    // It owns single-finger pan (with inertia), two-finger page pinch and
+    // finger dragging/resizing of the Zoom Box. Each touch sequence has one
+    // owner and every exit path resets the state, so a gesture can never
+    // leave the next single finger stuck.
+    enum class ZoomTouchMode { None, PagePan, BoxMove, BoxResize, Pinch, Swallow };
+    ZoomTouchMode m_zoomTouchMode = ZoomTouchMode::None;
+    QPointF m_zoomTouchLastPos;
+    QPointF m_zoomTouchStartPos;
+    QPointF m_zoomTouchBoxStartPage;
+    QRectF m_zoomTouchBoxStartRect;
+    bool m_zoomTouchBoxCommitted = false;
+    int m_zoomTouchBoxHandle = 0;
+    qreal m_zoomTouchPinchInitDist = 1.0;
+    qreal m_zoomTouchPinchLastDist = 1.0;
+    qreal m_zoomTouchPinchSmoothed = 1.0;
+    bool m_zoomTouchPinchActivated = false;
+    QPointF m_zoomTouchInertiaVelocity;   ///< page units per ms
+    QVector<QPointF> m_zoomTouchVelocitySamples;
+    QElapsedTimer m_zoomTouchPanClock;
+    QTimer* m_zoomTouchInertiaTimer = nullptr;
+    // Apple Pencil dragging the page outside the box (or writing in the panel)
+    bool m_zoomStylusPanActive = false;
+    QPointF m_zoomStylusPanLastPos;
+    // Palm rejection: true from Stylus Press to Release anywhere.
+    bool m_stylusContactActive = false;
+    bool handleZoomWindowTouch(QTouchEvent* event);
+    void beginZoomTouchPan(const QPointF& viewportPos);
+    void updateZoomTouchPan(const QPointF& viewportPos);
+    void endZoomTouchPan(bool allowInertia);
+    void stepZoomTouchInertia();
+    void stopZoomTouchInertia();
+    void beginZoomTouchPinch(const QPointF& p1, const QPointF& p2);
+    void updateZoomTouchPinch(const QPointF& p1, const QPointF& p2);
+    void endZoomTouchPinch();
+    void beginZoomBoxTouchDrag(const QPointF& viewportPos, int handle);
+    void updateZoomBoxTouchDrag(const QPointF& viewportPos);
+    void endZoomBoxTouchDrag(bool save);
+    void cancelZoomWindowTouchGesture();
+    QPointF zoomWindowPagePoint(const QPointF& viewportPos) const;
+
     // v55: renderPage() switches to direct stroke rendering clipped to the
     // region while the bottom panel renders a page slice offscreen.
     bool m_regionRenderActive = false;

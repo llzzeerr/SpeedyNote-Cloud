@@ -21,6 +21,31 @@
 #include <QSignalBlocker>
 #include <QtMath>
 
+namespace {
+// v56: two explicit variants: full blue when the Zoom Window is open, muted
+// grey when it is closed. Previously the same saturated blue pixmap was used
+// for both states, so after closing the window the icon could still read as
+// "active" if a hover/pressed backdrop lingered.
+QPixmap zoomWindowPixmap(bool active)
+{
+    QPixmap pix(24, 24);
+    pix.fill(Qt::transparent);
+    QPainter p(&pix);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QColor ink = active ? QColor(0x30, 0x76, 0xe0)
+                              : QColor(0x7f, 0x87, 0x94, 170);
+    p.setPen(QPen(ink, 1.6));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(QRectF(3, 3, 18, 8));
+    p.setBrush(QColor(ink.red(), ink.green(), ink.blue(), active ? 60 : 28));
+    p.drawRect(QRectF(3, 14, 18, 7));
+    p.setPen(QPen(ink, 1.2));
+    p.drawLine(QPointF(12, 11), QPointF(12, 14));
+    p.end();
+    return pix;
+}
+} // namespace
+
 Toolbar::Toolbar(QWidget *parent)
     : QWidget(parent)
 {
@@ -180,22 +205,8 @@ void Toolbar::setupUi()
     // Magnified bottom handwriting panel: ink maps back into a Zoom Box on
     // the page, with auto-advance / return-height line wrapping.
     m_zoomWindowButton = new ToggleButton(this);
-    {
-        QPixmap pix(24, 24);
-        pix.fill(Qt::transparent);
-        QPainter p(&pix);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setPen(QPen(QColor(0x30, 0x76, 0xe0), 1.6));
-        p.setBrush(Qt::NoBrush);
-        p.drawRect(QRectF(3, 3, 18, 8));
-        p.setBrush(QColor(0x30, 0x76, 0xe0, 60));
-        p.drawRect(QRectF(3, 14, 18, 7));
-        p.setPen(QPen(QColor(0x30, 0x76, 0xe0), 1.2));
-        p.drawLine(QPointF(12, 11), QPointF(12, 14));
-        p.end();
-        m_zoomWindowButton->setIcon(QIcon(pix));
-        m_zoomWindowButton->setIconSize(QSize(24, 24));
-    }
+    m_zoomWindowButton->setIcon(QIcon(zoomWindowPixmap(false)));
+    m_zoomWindowButton->setIconSize(QSize(24, 24));
     m_zoomWindowButton->setToolTip(tr("Zoom Window (magnified handwriting)"));
     mainLayout->addWidget(m_zoomWindowButton);
 
@@ -300,7 +311,10 @@ void Toolbar::connectSignals()
         emit toolSelected(ToolType::Laser);
     });
     connect(m_zoomWindowButton, &ToggleButton::toggled, this,
-            &Toolbar::zoomWindowToggled);
+            [this](bool enabled) {
+        refreshZoomWindowButton(enabled);
+        emit zoomWindowToggled(enabled);
+    });
 
     connect(m_straightLineButton, &ToggleButton::toggled,
             this, &Toolbar::straightLineToggled);
@@ -464,11 +478,26 @@ void Toolbar::setTouchGestureMode(int mode)
     m_touchGestureButton->setState(mode);
 }
 
+void Toolbar::refreshZoomWindowButton(bool active)
+{
+    if (!m_zoomWindowButton) return;
+    m_zoomWindowButton->setDown(false);
+    m_zoomWindowButton->setAttribute(Qt::WA_UnderMouse, false);
+    m_zoomWindowButton->setIcon(QIcon(zoomWindowPixmap(active)));
+    m_zoomWindowButton->setIconSize(QSize(24, 24));
+    if (QStyle* st = m_zoomWindowButton->style()) {
+        st->unpolish(m_zoomWindowButton);
+        st->polish(m_zoomWindowButton);
+    }
+    m_zoomWindowButton->update();
+}
+
 void Toolbar::setZoomWindowChecked(bool checked)
 {
     if (!m_zoomWindowButton) return;
     const QSignalBlocker blocker(m_zoomWindowButton);
     m_zoomWindowButton->setChecked(checked);
+    refreshZoomWindowButton(checked);
 }
 
 void Toolbar::updateTheme(bool darkMode)
@@ -507,7 +536,10 @@ void Toolbar::updateTheme(bool darkMode)
     m_objectTextButton->setDarkMode(darkMode);
     m_panButton->setDarkMode(darkMode);
     m_laserButton->setDarkMode(darkMode);
-    if (m_zoomWindowButton) m_zoomWindowButton->setDarkMode(darkMode);
+    if (m_zoomWindowButton) {
+        m_zoomWindowButton->setDarkMode(darkMode);
+        refreshZoomWindowButton(m_zoomWindowButton->isChecked());
+    }
     m_undoButton->setDarkMode(darkMode);
     m_redoButton->setDarkMode(darkMode);
     m_touchGestureButton->setDarkMode(darkMode);

@@ -55,6 +55,13 @@ qint64 getTimeSinceLastTouch();
  */
 bool getNativeTouchPositions(QPointF& pos1, QPointF& pos2);
 
+/**
+ * @brief Get the native position of one tracked finger (index 0 or 1).
+ * Only finger touches (UITouchTypeDirect) are tracked; Apple Pencil is
+ * deliberately excluded so it can never be mistaken for a second finger.
+ */
+bool getNativeTouchPosition(int index, QPointF& pos);
+
 } // namespace IOSTouchTracker
 
 #endif // Q_OS_IOS

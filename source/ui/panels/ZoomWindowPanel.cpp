@@ -4,7 +4,9 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QFontMetricsF>
+#include <QHideEvent>
 #include <QImage>
+#include <QLineF>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
@@ -14,6 +16,10 @@
 #include <QTabletEvent>
 #include <QTimer>
 #include <QTouchEvent>
+
+#ifdef Q_OS_IOS
+#include "../../ios/IOSTouchTracker.h"
+#endif
 
 namespace {
 constexpr qreal kGripHeight = 14.0;
@@ -348,6 +354,13 @@ void ZoomWindowPanel::handlePointer(PointerEvent::Type type,
 {
     if (!m_viewport) return;
 
+    // v56: a Pencil press starts writing, so any in-flight finger pan/pinch on
+    // the panel must stop first (palm rejection / clean handoff).
+    if (type == PointerEvent::Press && source == PointerEvent::Stylus
+        && m_touchMode != TouchMode::None) {
+        cancelTouchGesture();
+    }
+
     // Top grip strip resizes the panel height. Works with a finger, mouse or
     // pencil on every platform and is handled before any source filtering.
     if (type == PointerEvent::Press && localPos.y() <= kGripHeight) {
@@ -495,19 +508,312 @@ bool ZoomWindowPanel::event(QEvent* event)
     return QWidget::event(event);
 }
 
+void ZoomWindowPanel::hideEvent(QHideEvent* event)
+{
+    cancelTouchGesture();
+    QWidget::hideEvent(event);
+}
+
+void ZoomWindowPanel::cancelTouchGesture()
+{
+    if (m_touchMode == TouchMode::ContentPan) {
+        endContentPan();
+    } else if (m_touchMode == TouchMode::Pinch) {
+        endBoxPinch();
+    } else if (m_touchMode == TouchMode::Grip) {
+        m_gripDragging = false;
+    } else if (m_touchMode == TouchMode::HeaderTap) {
+        m_pressedButton = Button::None;
+    }
+    m_touchMode = TouchMode::None;
+}
+
+void ZoomWindowPanel::applyBoxEdit(const QRectF& newBox)
+{
+    if (!m_viewport || !ZoomWindowLogic::isValid(m_state)) return;
+    ZoomWindowLogic::State st = m_state;
+    st.box = newBox;
+    // The viewport clamps/normalises and pushes the state back through
+    // setState(), so the panel, the Zoom Box on the page and the magnified
+    // image always agree during the gesture.
+    m_viewport->setZoomWindowState(st);
+}
+
+void ZoomWindowPanel::beginContentPan(const QPointF& pos)
+{
+    if (!m_viewport || !ZoomWindowLogic::isValid(m_state)) return;
+    m_touchMode = TouchMode::ContentPan;
+    m_touchStartPos = pos;
+    m_touchLastPos = pos;
+    m_touchStartState = m_state;
+    m_touchStartBox = m_state.box;
+}
+
+void ZoomWindowPanel::updateContentPan(const QPointF& pos)
+{
+    if (m_touchMode != TouchMode::ContentPan) return;
+    if (!ZoomWindowLogic::isValid(m_touchStartState)) return;
+    const qreal mag = ZoomWindowLogic::magnification(QSizeF(size()), m_touchStartState);
+    if (mag <= 0.001) return;
+    const QPointF delta = pos - m_touchStartPos;
+    // Dragging the magnified content right/down moves the mapped page region
+    // left/up, exactly like grabbing paper: content stays under the finger.
+    QRectF nb;
+    ZoomWindowLogic::movedBox(m_touchStartState, m_touchStartBox,
+                              -delta.x() / mag, -delta.y() / mag, &nb);
+    applyBoxEdit(nb);
+}
+
+void ZoomWindowPanel::endContentPan()
+{
+    if (m_touchMode != TouchMode::ContentPan) return;
+    m_touchMode = TouchMode::None;
+    if (m_viewport) m_viewport->commitZoomWindowGeometry();
+}
+
+void ZoomWindowPanel::beginBoxPinch(const QPointF& p1, const QPointF& p2)
+{
+    if (!m_viewport || !ZoomWindowLogic::isValid(m_state)) return;
+    const QPointF centroid = (p1 + p2) * 0.5;
+    m_touchMode = TouchMode::Pinch;
+    m_touchStartState = m_state;
+    m_touchStartBox = m_state.box;
+    m_touchPinchInitDist = qMax(1.0, QLineF(p1, p2).length());
+    m_touchPinchTotal = 1.0;
+    m_touchPinchActivated = false;
+    m_touchPinchAnchorPage =
+        ZoomWindowLogic::mapToPage(centroid, QSizeF(size()), m_state);
+    m_touchLastPos = centroid;
+}
+
+void ZoomWindowPanel::updateBoxPinch(const QPointF& p1, const QPointF& p2)
+{
+    if (m_touchMode != TouchMode::Pinch) return;
+    if (!ZoomWindowLogic::isValid(m_touchStartState)
+        || m_touchPinchInitDist <= 0.01)
+        return;
+    const QPointF centroid = (p1 + p2) * 0.5;
+    const qreal dist = qMax(1.0, QLineF(p1, p2).length());
+    if (!m_touchPinchActivated) {
+        if (qAbs(dist - m_touchPinchInitDist) / m_touchPinchInitDist > 0.10)
+            m_touchPinchActivated = true;
+    }
+    const qreal desired = m_touchPinchActivated
+                              ? qBound(0.2, dist / m_touchPinchInitDist, 5.0)
+                              : 1.0;
+    // Light smoothing so the mapping scales without jitter.
+    m_touchPinchTotal = m_touchPinchTotal * 0.65 + desired * 0.35;
+    QRectF nb;
+    ZoomWindowLogic::scaledBoxAround(m_touchStartState, QSizeF(size()),
+                                     m_touchPinchTotal,
+                                     m_touchPinchAnchorPage, centroid, &nb);
+    applyBoxEdit(nb);
+    m_touchLastPos = centroid;
+}
+
+void ZoomWindowPanel::endBoxPinch()
+{
+    if (m_touchMode != TouchMode::Pinch) return;
+    m_touchMode = TouchMode::None;
+    if (m_viewport) m_viewport->commitZoomWindowGeometry();
+}
+
 void ZoomWindowPanel::handleTouch(QTouchEvent* event)
 {
-    const auto points = event->points();
-    if (points.isEmpty()) {
+    if (!m_viewport) {
         event->ignore();
         return;
     }
-    const auto& pt = points.first();
-    PointerEvent::Type type = PointerEvent::Move;
-    if (event->type() == QEvent::TouchBegin) type = PointerEvent::Press;
-    else if (event->type() == QEvent::TouchEnd
-             || event->type() == QEvent::TouchCancel) type = PointerEvent::Release;
-    handlePointer(type, pt.position(), pt.pressure(),
-                  Qt::LeftButton, PointerEvent::Touch, false);
-    event->accept();
+    const auto type = event->type();
+    const auto& rawPts = SN_TOUCH_POINTS(event);
+    QVector<QPointF> pts;
+    for (const auto& pt : rawPts) {
+        if (pt.state() != SN_TP_RELEASED) pts.append(SN_TP_POS(pt));
+    }
+    const QPointF rawPos = !rawPts.isEmpty() ? SN_TP_POS(rawPts.first()) : m_touchLastPos;
+    int fingerCount = pts.size();
+#ifdef Q_OS_IOS
+    fingerCount = qMax(fingerCount, IOSTouchTracker::getNativeTouchCount());
+#endif
+
+    auto singlePos = [&](const QVector<QPointF>& qt) -> QPointF {
+        if (!qt.isEmpty()) return qt.first();
+#ifdef Q_OS_IOS
+        QPointF g;
+        if (IOSTouchTracker::getNativeTouchPosition(0, g))
+            return mapFromGlobal(g);
+#endif
+        return m_touchLastPos;
+    };
+    auto twoPos = [&](const QVector<QPointF>& qt, QPointF* a, QPointF* b) -> bool {
+#ifdef Q_OS_IOS
+        const qint64 age = IOSTouchTracker::getTimeSinceLastTouch();
+        if (IOSTouchTracker::getNativeTouchCount() >= 2 && age >= 0 && age < 150) {
+            QPointF g1, g2;
+            if (IOSTouchTracker::getNativeTouchPositions(g1, g2)) {
+                *a = mapFromGlobal(g1);
+                *b = mapFromGlobal(g2);
+                return true;
+            }
+        }
+#endif
+        if (qt.size() >= 2) {
+            *a = qt.at(0);
+            *b = qt.at(1);
+            return true;
+        }
+        return false;
+    };
+
+    // Palm rejection while the Apple Pencil is down (writes in the panel or
+    // manipulates the page): ignore and swallow fingers until they all lift.
+    if (m_viewport->isStylusContactActive()) {
+        cancelTouchGesture();
+        m_touchMode = (type == QEvent::TouchEnd && fingerCount == 0)
+                          ? TouchMode::None : TouchMode::Swallow;
+        event->accept();
+        return;
+    }
+
+    if (type == QEvent::TouchCancel) {
+        cancelTouchGesture();
+        event->accept();
+        return;
+    }
+
+    if (type == QEvent::TouchBegin) {
+        if (m_touchMode == TouchMode::Swallow) {
+            if (fingerCount == 0) m_touchMode = TouchMode::None;
+            event->accept();
+            return;
+        }
+        if (fingerCount >= 3) {
+            cancelTouchGesture();
+            m_touchMode = TouchMode::Swallow;
+            event->accept();
+            return;
+        }
+        if (m_touchMode == TouchMode::None) {
+            const QPointF pos = !pts.isEmpty() ? pts.first() : rawPos;
+            m_touchLastPos = pos;
+            if (pos.y() <= kGripHeight) {
+                m_touchMode = TouchMode::Grip;
+                handlePointer(PointerEvent::Press, pos, 1.0, Qt::LeftButton,
+                              PointerEvent::Touch, false);
+            } else if (pos.y() <= kHeaderTop + kHeaderHeight) {
+                m_touchMode = TouchMode::HeaderTap;
+                handlePointer(PointerEvent::Press, pos, 1.0, Qt::LeftButton,
+                              PointerEvent::Touch, false);
+            } else if (fingerCount >= 2) {
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) beginBoxPinch(a, b);
+            } else {
+                beginContentPan(pos);
+            }
+        } else if (m_touchMode == TouchMode::ContentPan) {
+            if (fingerCount >= 2) {
+                endContentPan();
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) beginBoxPinch(a, b);
+            }
+        } else if (m_touchMode == TouchMode::Pinch) {
+            if (fingerCount >= 2) {
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) updateBoxPinch(a, b);
+            }
+        }
+        event->accept();
+        return;
+    }
+
+    if (type == QEvent::TouchUpdate) {
+        if (m_touchMode == TouchMode::None || m_touchMode == TouchMode::Swallow) {
+            event->accept();
+            return;
+        }
+        if (fingerCount >= 3) {
+            cancelTouchGesture();
+            m_touchMode = TouchMode::Swallow;
+            event->accept();
+            return;
+        }
+        if (m_touchMode == TouchMode::Grip) {
+            const QPointF pos = !pts.isEmpty() ? pts.first() : rawPos;
+            m_touchLastPos = pos;
+            handlePointer(PointerEvent::Move, pos, 1.0, Qt::LeftButton,
+                          PointerEvent::Touch, false);
+        } else if (m_touchMode == TouchMode::HeaderTap) {
+            if (!pts.isEmpty()) m_touchLastPos = pts.first();
+        } else if (m_touchMode == TouchMode::ContentPan) {
+            if (fingerCount >= 2) {
+                endContentPan();
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) beginBoxPinch(a, b);
+            } else {
+                const QPointF pos = singlePos(pts);
+                m_touchLastPos = pos;
+                updateContentPan(pos);
+            }
+        } else if (m_touchMode == TouchMode::Pinch) {
+            if (fingerCount < 2) {
+                endBoxPinch();
+                if (fingerCount == 1) beginContentPan(singlePos(pts));
+            } else {
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) {
+                    m_touchLastPos = (a + b) * 0.5;
+                    updateBoxPinch(a, b);
+                }
+            }
+        }
+        event->accept();
+        return;
+    }
+
+    if (type == QEvent::TouchEnd) {
+        if (m_touchMode == TouchMode::Swallow) {
+            if (fingerCount == 0) m_touchMode = TouchMode::None;
+            event->accept();
+            return;
+        }
+        if (m_touchMode == TouchMode::Pinch) {
+            if (fingerCount >= 2) {
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) updateBoxPinch(a, b);
+            } else {
+                endBoxPinch();
+                if (fingerCount == 1) beginContentPan(singlePos(pts));
+            }
+            event->accept();
+            return;
+        }
+        if (m_touchMode == TouchMode::ContentPan) {
+            if (fingerCount >= 1) {
+                updateContentPan(singlePos(pts));
+            } else {
+                endContentPan();
+            }
+            event->accept();
+            return;
+        }
+        if (m_touchMode == TouchMode::Grip) {
+            const QPointF pos = rawPos;
+            m_touchLastPos = pos;
+            handlePointer(PointerEvent::Release, pos, 1.0, Qt::LeftButton,
+                          PointerEvent::Touch, false);
+            m_touchMode = TouchMode::None;
+            event->accept();
+            return;
+        }
+        if (m_touchMode == TouchMode::HeaderTap) {
+            handlePointer(PointerEvent::Release, m_touchLastPos, 1.0,
+                          Qt::LeftButton, PointerEvent::Touch, false);
+            m_touchMode = TouchMode::None;
+            event->accept();
+            return;
+        }
+        m_touchMode = TouchMode::None;
+        event->accept();
+        return;
+    }
 }

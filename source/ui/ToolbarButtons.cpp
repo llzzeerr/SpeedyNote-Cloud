@@ -91,6 +91,23 @@ bool ToolbarButton::event(QEvent *event)
             setAttribute(Qt::WA_UnderMouse, false);
             update();
             break;
+        case QEvent::MouseButtonRelease: {
+            // On touch devices the synthesized mouse press/release never sends
+            // a Leave, so the :hover backdrop can stick after a tap. Clear it
+            // explicitly for synthesized releases (real mice keep normal hover).
+            auto* me = static_cast<QMouseEvent*>(event);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            const bool synthesized = me->source() != Qt::MouseEventNotSynthesized;
+#else
+            const bool synthesized = me->source() != Qt::MouseEventNotSynthesized;
+#endif
+            if (synthesized) {
+                setDown(false);
+                setAttribute(Qt::WA_UnderMouse, false);
+                update();
+            }
+            break;
+        }
         default:
             break;
     }

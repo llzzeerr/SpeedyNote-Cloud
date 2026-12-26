@@ -6,6 +6,7 @@
 #include <QColor>
 #include <QString>
 #include <QTimer>
+#include <functional>
 
 class QPainter;
 
@@ -56,6 +57,15 @@ public:
     // The caller must invoke this as the last step of its paintEvent, after
     // the document/ink has been drawn, so laser ink sits on top.
     void paintBeams(QPainter& painter) const;
+
+    // v56: Paint the same beams into another target (the Zoom Window panel's
+    // page-region image). `mapPoint` converts each viewport-space beam point
+    // into the target painter's coordinate system; `widthScale` converts the
+    // stored viewport-pixel widths into that coordinate system as well.
+    void paintBeamsMapped(
+        QPainter& painter,
+        const std::function<QPointF(const QPointF&)>& mapPoint,
+        qreal widthScale) const;
 
     // Per-instance config (kept in sync with the app-wide static config).
     void setConfig(const Config& config) { m_config = config; }
