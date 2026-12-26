@@ -4723,6 +4723,7 @@ void DocumentViewport::hideEvent(QHideEvent* event)
     // This prevents inertia callbacks from accessing invalid widget state
     if (m_touchHandler) {
         m_touchHandler->reset();
+        cancelObjectPointerGesture();
     }
     // v56: never leave a Zoom Window touch gesture or inertia running across
     // a hide (tab switch, fullscreen, control panel). These used to stick and
@@ -4733,8 +4734,6 @@ void DocumentViewport::hideEvent(QHideEvent* event)
     m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
     m_stylusContactActive = false;
     m_zoomTouchMode = ZoomTouchMode::None;
-        cancelObjectPointerGesture();
-    }
     
     // Release stroke cache when hidden (reclaim memory while not visible)
     if (!m_currentStrokeCache.isNull()) {
