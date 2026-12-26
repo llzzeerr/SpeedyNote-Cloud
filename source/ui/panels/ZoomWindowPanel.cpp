@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QFontMetricsF>
+#include <QImage>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
@@ -21,6 +22,30 @@ constexpr qreal kHeaderTop = kGripHeight;
 constexpr qreal kButtonGap = 3.0;
 constexpr qreal kButtonHeight = 22.0;
 constexpr qreal kBlueZoneWidth = 42.0;
+}
+
+QImage ZoomWindowPanel::renderViewportRegion(DocumentViewport* viewport,
+                                             const QRect& src, qreal dpr)
+{
+    if (!viewport || !viewport->testAttribute(Qt::WA_WState_Created)
+        || src.width() <= 0 || src.height() <= 0) {
+        return QImage();
+    }
+    dpr = qMax(1.0, dpr);
+    const QSize pxSize(qMax(1, qRound(src.width() * dpr)),
+                       qMax(1, qRound(src.height() * dpr)));
+    QImage canvas(pxSize, QImage::Format_RGB32);
+    if (canvas.isNull()) return canvas;
+    canvas.fill(Qt::white);
+    // Explicit painter scale + children-free render: paints the viewport
+    // canvas into the whole image at dpr resolution and never recurses into
+    // child widgets (this panel included).
+    QPainter p(&canvas);
+    p.scale(dpr, dpr);
+    viewport->render(&p, QPoint(0, 0), QRegion(src),
+                     QWidget::DrawWindowBackground | QWidget::IgnoreMask);
+    p.end();
+    return canvas;
 }
 
 ZoomWindowPanel::ZoomWindowPanel(DocumentViewport* viewport, QWidget* parent)
@@ -255,30 +280,21 @@ void ZoomWindowPanel::paintEvent(QPaintEvent* event)
         const QRectF clipped = srcRect.intersected(
             QRectF(0, 0, m_viewport->width(), m_viewport->height()));
         if (clipped.width() >= 2 && clipped.height() >= 2) {
-            // v53-fix: render the viewport canvas only, WITHOUT its children.
-            // QWidget::grab() paints children too, and this panel is a child of
-            // the viewport: the first paint re-entered paintEvent through
-            // viewport->grab() -> stack overflow -> crash as soon as the Zoom
-            // Window was opened on iPad. render() with DrawWindowBackground
-            // alone leaves children out (same trick as grabOpaqueViewport()).
             const QRect src = clipped.toAlignedRect();
-            const qreal dpr = m_viewport->devicePixelRatioF();
-            QPixmap shot(QSize(qRound(src.width() * dpr),
-                               qRound(src.height() * dpr)));
-            if (!shot.isNull()) {
-                shot.setDevicePixelRatio(dpr);
-                shot.fill(Qt::white);
-                m_viewport->render(&shot, QPoint(0, 0), QRegion(src),
-                                   QWidget::DrawWindowBackground
-                                       | QWidget::IgnoreMask);
+            const qreal dpr = qMax(1.0, m_viewport->devicePixelRatioF());
+            const QImage canvas = renderViewportRegion(m_viewport, src, dpr);
+            if (!canvas.isNull()) {
                 const qreal sx = (clipped.left() - srcRect.left()) / srcRect.width();
                 const qreal sy = (clipped.top() - srcRect.top()) / srcRect.height();
                 const QRectF dst(r.left() + sx * r.width(),
                                  r.top() + sy * r.height(),
                                  (clipped.width() / srcRect.width()) * r.width(),
                                  (clipped.height() / srcRect.height()) * r.height());
-                painter.drawPixmap(dst, shot,
-                                   QRectF(0, 0, src.width(), src.height()));
+                painter.save();
+                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                painter.drawImage(dst, canvas,
+                                  QRectF(0, 0, canvas.width(), canvas.height()));
+                painter.restore();
             }
         }
     }

@@ -3320,7 +3320,6 @@ private:
     qreal m_zoomWindowWidthScale = 1.0;  ///< Scales brush thickness by 1/magnification
     qreal m_zoomWindowPanelFraction = ZoomWindowLogic::kPanelDefaultFraction;
     bool m_zoomBoxHandleDragging = false;
-    bool m_zoomBoxTouchDragging = false; ///< Single-finger drag on the Zoom Box
     bool m_forwardingZoomWindowEvent = false; ///< Event comes from the bottom panel
     int m_zoomBoxHandle = 0;             ///< ZoomWindowLogic::ResizeHandle bitmask
     QPointF m_zoomBoxDragStartPage;
@@ -3332,6 +3331,7 @@ private:
     void updateZoomWindowHandleDrag(const QPointF& viewportPos);
     void syncZoomWindowState();
     void saveZoomWindowGeometry();
+    void retargetZoomWindowToCurrentPage();
 
     // ===== View State =====
     qreal m_zoomLevel = 1.0;

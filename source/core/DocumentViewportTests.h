@@ -6152,6 +6152,65 @@ public:
     }
 
     /**
+     * @brief v54: the panel snapshot is rendered at the requested device
+     * pixel ratio over the whole source region. The v53-fix pixmap path
+     * leaned on Qt's implicit high-DPI source-rect handling and blitted only
+     * a corner of the snapshot at 2x on iPad, so the Zoom Window showed a
+     * different region than the one the pen mapped into.
+     */
+    static bool testZoomWindowSnapshotDprScaled() {
+        printf("  testZoomWindowSnapshotDprScaled... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Zoom snapshot dpr");
+        doc->addPage();
+
+        DocumentViewport viewport;
+        viewport.resize(900, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        const QRect src(0, 0, 300, 200);
+        const QPixmap basePix = viewport.grab(src);
+        if (basePix.isNull())
+            return fail("baseline viewport grab failed");
+        const QImage baseline = basePix.toImage();
+        if (baseline.size() != src.size())
+            return fail("baseline grab is not at logical 1x size");
+
+        const QImage scaled = ZoomWindowPanel::renderViewportRegion(&viewport, src, 2.0);
+        if (scaled.isNull()
+            || scaled.size() != QSize(src.width() * 2, src.height() * 2))
+            return fail("snapshot was not rendered at 2x device pixels");
+
+        // Sample near all four corners: partial/corner-only painting leaves
+        // the far side at the white fill instead of the viewport content.
+        const QPoint samples[] = {
+            QPoint(6, 6), QPoint(290, 8), QPoint(150, 195), QPoint(292, 192)
+        };
+        for (const QPoint& q : samples) {
+            const QColor want = baseline.pixelColor(q);
+            const QColor got = scaled.pixelColor(q.x() * 2 + 1, q.y() * 2 + 1);
+            if (qAbs(want.red() - got.red()) > 24
+                || qAbs(want.green() - got.green()) > 24
+                || qAbs(want.blue() - got.blue()) > 24)
+                return fail("2x snapshot content does not cover the full region");
+        }
+
+        viewport.hide();
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Post-paste behavior: the pasted strokes stay selected, and an
      *        empty-space click returns to the tool that was active before.
      */
@@ -6964,22 +7023,46 @@ public:
 
         const qreal W = 816.0, H = 1056.0, STEP = 32.0;
 
-        // ---- v53 defaults: 86% wide, whole-line height (~18.3% tall), centred.
+        // ---- v54 defaults: page-size adaptive (A4/A5/A6 bands), whole-line
+        // height (~11.5% page height, 2..4 lines), centred horizontally.
         State s = initialState(0, W, H, STEP);
         if (!isValid(s) || s.pageIndex != 0)
             return fail("initialState produced an invalid box");
-        if (qAbs(s.box.width() - W * kDefaultWidthFraction) > 0.01)
-            return fail("default box is not 86% of the page width");
+        if (qAbs(s.box.width() - W * defaultWidthFractionForPage(W)) > 0.01)
+            return fail("default box width is not adaptive for the page width");
         if (qAbs(s.box.center().x() - W * 0.5) > 0.01)
             return fail("default box is not horizontally centred");
         if (qAbs(s.box.height() - qRound(s.box.height() / STEP) * STEP) > 0.01)
             return fail("default box height is not a whole number of lines");
-        if (s.box.height() < STEP * 4.0 - 0.01)
-            return fail("default box is shorter than 4 ruled lines");
-        if (qAbs(s.box.height() - H * kDefaultHeightFraction) > STEP)
-            return fail("default box height is far from ~18.3% of the page");
+        {
+            const int expectLines = defaultBoxLines(H, STEP);
+            if (expectLines < 2 || expectLines > 4)
+                return fail("default line count is outside 2..4 lines");
+            if (qAbs(s.box.height() - STEP * expectLines) > 0.01)
+                return fail("default box height does not match the line rule");
+        }
         if (s.triggerFraction < 0.59 || s.triggerFraction > 0.61)
             return fail("default blue trigger is not 60%");
+
+        // PDF paper bands (page logical px at 96 dpi): A4 ~793x1123,
+        // A5 ~560x793, A6 ~397x560. Each gets its own default box instead of
+        // one fixed fraction, so small pages no longer open with a box that
+        // is relatively oversized.
+        auto paperDefault = [&](qreal pw, qreal ph, qreal widthFrac, int lines) {
+            const State st = initialState(0, pw, ph, STEP);
+            return qAbs(st.box.width() - pw * widthFrac) <= 0.01
+                   && qAbs(st.box.height() - STEP * lines) <= 0.01
+                   && qAbs(st.box.center().x() - pw * 0.5) <= 0.01;
+        };
+        if (!paperDefault(793.0, 1123.0, 0.55, 4))
+            return fail("A4 page default box is not 55% width / 4 lines");
+        if (!paperDefault(560.0, 793.0, 0.65, 3))
+            return fail("A5 page default box is not 65% width / 3 lines");
+        if (!paperDefault(397.0, 560.0, 0.78, 2))
+            return fail("A6 page default box is not 78% width / 2 lines");
+        if (!(initialState(0, 397.0, 560.0, STEP).box.width()
+              < initialState(0, 793.0, 1123.0, STEP).box.width()))
+            return fail("smaller PDF pages did not get a smaller box");
 
         // ---- Edges can be reached (0 margin): no unreachable page border.
         QRectF moved;
@@ -6994,9 +7077,20 @@ public:
         const QSizeF win(900, 420);
         const qreal mag = magnification(win, s);
         if (mag <= 1.0) return fail("zoom window did not magnify");
+        const QRectF content = contentRect(win);
+        if (qAbs(content.top() - kWindowContentTop) > 0.01
+            || qAbs(content.height() - (win.height() - kWindowContentTop)) > 0.01)
+            return fail("panel content rect does not start below the header");
         const QRectF r = renderedBox(win, s);
         if (r.width() > win.width() + 0.01 || r.height() > win.height() + 0.01)
             return fail("rendered box exceeds window");
+        if (r.top() < content.top() - 0.01 || r.bottom() > content.bottom() + 0.01)
+            return fail("rendered box overlaps the panel header");
+        if (qAbs(mapToWindow(s.box.topLeft(), win, s).x() - r.left()) > 0.01
+            || qAbs(mapToWindow(s.box.topLeft(), win, s).y() - r.top()) > 0.01
+            || qAbs(mapToWindow(s.box.bottomRight(), win, s).x() - r.right()) > 0.01
+            || qAbs(mapToWindow(s.box.bottomRight(), win, s).y() - r.bottom()) > 0.01)
+            return fail("box corners do not map onto the rendered rect corners");
         const QPointF winPt(210.0, 95.0);
         const QPointF pagePt = mapToPage(winPt, win, s);
         const QPointF back = mapToWindow(pagePt, win, s);
@@ -7050,9 +7144,11 @@ public:
         }
         if (!wrapped) return fail("auto-advance never wrapped by the full box height");
 
-        // A page-wide box (the default 86%) has less than 12% room on the
-        // right, so crossing the blue zone wraps directly to the next screen.
+        // A page-wide 86% box has less than 12% room on the right, so
+        // crossing the blue zone wraps directly to the next screen.
         State wide = initialState(0, W, H, STEP);
+        wide.box = QRectF(W * 0.07, 400.0, W * 0.86, STEP * 4.0);
+        normalize(wide);
         const QRectF wideBefore = wide.box;
         const qreal wx = wideBefore.left() + wideBefore.width() * wide.triggerFraction + 1.0;
         if (!advanceForPagePoint(QPointF(wx, wideBefore.top() + 5.0), wide)
@@ -9165,6 +9261,8 @@ public:
                 "testGestureSnapshotExcludesChildren");
         runTest(testZoomWindowPaintNoReentry,
                 "testZoomWindowPaintNoReentry");
+        runTest(testZoomWindowSnapshotDprScaled,
+                "testZoomWindowSnapshotDprScaled");
         runTest(testPdfWarningState, "testPdfWarningState");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");

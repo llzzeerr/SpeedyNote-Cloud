@@ -1,8 +1,10 @@
 #ifndef ZOOMWINDOWPANEL_H
 #define ZOOMWINDOWPANEL_H
 
+#include <QImage>
 #include <QPointF>
 #include <QPointer>
+#include <QRect>
 #include <QRectF>
 #include <QString>
 #include <QWidget>
@@ -39,6 +41,13 @@ class ZoomWindowPanel : public QWidget
     Q_OBJECT
 
 public:
+    /// v54: Render the viewport canvas region `src` (viewport logical coords)
+    /// into an opaque RGB image of device pixels at scale `dpr`. Child widgets
+    /// are excluded so this panel (a child of the viewport) can never recurse
+    /// back into its own paintEvent. The scale is applied explicitly, so the
+    /// blit does not depend on Qt's implicit high-DPI pixmap source rects.
+    static QImage renderViewportRegion(DocumentViewport* viewport,
+                                       const QRect& src, qreal dpr);
     explicit ZoomWindowPanel(DocumentViewport* viewport, QWidget* parent = nullptr);
 
     void setState(const ZoomWindowLogic::State& state);

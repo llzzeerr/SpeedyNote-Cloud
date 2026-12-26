@@ -5661,54 +5661,14 @@ bool DocumentViewport::event(QEvent* event)
             return QWidget::event(event);
         }
 
-        // v53: Zoom Window page gesture mode. A single finger on the page
-        // moves the Zoom Box (interior) or resizes it (eight handles) and
-        // never pans the page; touches outside the box are swallowed because
-        // the page takes no ink while the Zoom Window is open. Two fingers
-        // still fall through to the normal pan/zoom gesture handler.
-        if (isZoomWindowVisible()) {
-            const int pointCount = SN_TOUCH_POINTS(touchEvent).size();
-            if (pointCount == 1) {
-                const QPointF pos = SN_TP_POS(SN_TOUCH_POINTS(touchEvent).first());
-                if (event->type() == QEvent::TouchBegin) {
-                    int handle = ZoomWindowLogic::HandleNone;
-                    m_zoomBoxTouchDragging = false;
-                    if (hitZoomWindowHandle(pos, handle)) {
-                        m_zoomBoxHandle = handle;
-                        m_zoomBoxHandleDragging = true;
-                        m_zoomBoxTouchDragging = true;
-                        m_zoomBoxDragStartPage = viewportToPage(pos).pagePoint;
-                        m_zoomBoxDragStartRect = m_zoomWindowState.box;
-                    }
-                    event->accept();
-                    update();
-                    return true;
-                }
-                if (event->type() == QEvent::TouchUpdate) {
-                    if (m_zoomBoxTouchDragging)
-                        updateZoomWindowHandleDrag(pos);
-                    event->accept();
-                    return true;
-                }
-                if (event->type() == QEvent::TouchEnd
-                    || event->type() == QEvent::TouchCancel) {
-                    if (m_zoomBoxTouchDragging) {
-                        m_zoomBoxTouchDragging = false;
-                        m_zoomBoxHandleDragging = false;
-                        saveZoomWindowGeometry();
-                        update();
-                    }
-                    event->accept();
-                    return true;
-                }
-            } else if (m_zoomBoxTouchDragging) {
-                // A second finger turns the gesture into pan/zoom: cancel the
-                // box drag so the box does not jump underneath the pinch.
-                m_zoomBoxTouchDragging = false;
-                m_zoomBoxHandleDragging = false;
-                update();
-            }
-        }
+        // v54: The Zoom Window no longer intercepts finger touches on the
+        // page. A single finger keeps its normal pan/scroll gesture (so the
+        // page can be scrolled while the Zoom Window is open), while Apple
+        // Pencil / mouse drag and resize the Zoom Box through
+        // handlePointerPress(), and two fingers keep pinch/pan as before.
+        // (v53's single-finger box drag also broke after one move whenever a
+        // second contact appeared: it cleared the drag flag and never
+        // recovered until the finger was lifted.)
 
 #if !defined(Q_OS_IOS)
         // Laser pointer: a single finger paints temporary ink on non-iOS
@@ -7227,7 +7187,6 @@ void DocumentViewport::handlePointerRelease(const PointerEvent& pe)
 
     if (m_zoomBoxHandleDragging) {
         m_zoomBoxHandleDragging = false;
-        m_zoomBoxTouchDragging = false;
         m_pointerActive = false;
         m_activeSource = PointerEvent::Unknown;
         saveZoomWindowGeometry();
@@ -11127,7 +11086,6 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         m_zoomWindowPanel->setAdvanceHighlighted(false);
         m_zoomWindowWidthScale = 1.0;
         m_zoomBoxHandleDragging = false;
-        m_zoomBoxTouchDragging = false;
         emit zoomWindowVisibilityChanged(false);
     }
     update();
@@ -11233,6 +11191,43 @@ void DocumentViewport::setZoomWindowAutoAdvance(bool enabled)
     ZoomWindowPanel::saveAutoAdvance(enabled);
     if (m_zoomWindowPanel) m_zoomWindowPanel->setAdvanceHighlighted(false);
     syncZoomWindowState();
+}
+
+// v54: When finger scrolling turns to another page while the Zoom Window is
+// open, move the Zoom Box to the same normalized position on the new page
+// (and re-derive its line height from that page's size / ruling) instead of
+// leaving the window bound to the page that scrolled away.
+void DocumentViewport::retargetZoomWindowToCurrentPage()
+{
+    if (!m_document || m_document->isEdgeless()) return;
+    if (!isZoomWindowVisible()) return;
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    if (m_zoomWindowState.pageIndex == m_currentPageIndex) return;
+
+    Page* page = m_document->page(m_currentPageIndex);
+    if (!page) return;
+    const qreal pageW = page->size.width();
+    const qreal pageH = page->size.height();
+    if (pageW <= 0.0 || pageH <= 0.0) return;
+
+    const QRectF frac = ZoomWindowLogic::boxFractions(m_zoomWindowState);
+    const bool autoAdvance = m_zoomWindowState.autoAdvance;
+    const qreal lineStep = qBound(8.0, qreal(page->lineSpacing), 256.0);
+
+    m_zoomWindowState = ZoomWindowLogic::initialState(
+        m_currentPageIndex, pageW, pageH, lineStep);
+    m_zoomWindowState.autoAdvance = autoAdvance;
+    if (frac.isValid())
+        ZoomWindowLogic::applyBoxFractions(m_zoomWindowState, frac);
+    ZoomWindowLogic::normalize(m_zoomWindowState);
+    ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+
+    // A drag that was in flight belongs to the old page.
+    m_zoomBoxHandleDragging = false;
+    m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+    if (m_zoomWindowPanel) m_zoomWindowPanel->setAdvanceHighlighted(false);
+    syncZoomWindowState();
+    update();
 }
 
 void DocumentViewport::forwardZoomWindowPointerEvent(const PointerEvent& pe)
@@ -22670,6 +22665,9 @@ void DocumentViewport::updateCurrentPageIndex()
     }
     
     if (m_currentPageIndex != oldIndex) {
+        // v54: keep an open Zoom Window mapped onto the page that is now
+        // current after finger scrolling / page jumps.
+        retargetZoomWindowToCurrentPage();
         emit currentPageChanged(m_currentPageIndex);
         // Undo/redo availability may change when page changes
         emit undoAvailableChanged(canUndo());
@@ -22680,6 +22678,12 @@ void DocumentViewport::updateCurrentPageIndex()
             updateHighlighterCursor();
         }
     }
+
+    // v54: the panel's magnified snapshot depends on the current pan/zoom.
+    // Every scroll/zoom path funnels through here, so refresh it or the
+    // bottom window keeps showing the canvas as it looked before scrolling.
+    if (m_zoomWindowPanel && m_zoomWindowPanel->isVisible())
+        m_zoomWindowPanel->update();
 }
 
 void DocumentViewport::emitScrollFractions()

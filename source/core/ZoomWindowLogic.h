@@ -44,7 +44,7 @@ enum ResizeHandle {
 };
 
 inline constexpr qreal kDefaultTriggerFraction = 0.60;
-inline constexpr qreal kDefaultWidthFraction  = 0.86;
+inline constexpr qreal kDefaultWidthFraction  = 0.86;  // fallback (unknown page size)
 inline constexpr qreal kDefaultTopFraction    = 0.323;
 inline constexpr qreal kDefaultHeightFraction = 0.183;
 inline constexpr qreal kMinWidthFraction      = 0.52;
@@ -53,6 +53,31 @@ inline constexpr qreal kMinHeightLines        = 1.0;
 inline constexpr qreal kPanelMinFraction     = 0.30;
 inline constexpr qreal kPanelMaxFraction     = 0.60;
 inline constexpr qreal kPanelDefaultFraction = 0.50;
+
+// v54: The Magnified canvas lives below the panel's top chrome. The 14px
+// grip strip and the 30px header sit above it and never paint page content,
+// so magnification, mapping and the snapshot all agree on this content rect.
+inline constexpr qreal kWindowContentTop     = 44.0;
+
+/// Page-width bands (page logical px at 96 dpi: A4 ~793, A5 ~560, A6 ~397).
+/// v54: default box geometry follows the PDF page size instead of one fixed
+/// fraction for every paper: wider sheets get a narrower relative box and
+/// fewer lines, so A4 / A5 / A6 notebooks all open with a sensible box.
+inline qreal defaultWidthFractionForPage(qreal pageWidth)
+{
+    if (pageWidth >= 680.0) return 0.55;   // A4 and larger
+    if (pageWidth >= 470.0) return 0.65;   // A5 (~560 px)
+    return 0.78;                           // A6 and smaller (~397 px)
+}
+
+/// Default number of ruled lines in the box: ~11.5% of the page height,
+/// rounded to whole lines and clamped to 2..4 lines.
+inline int defaultBoxLines(qreal pageHeight, qreal lineStep)
+{
+    const qreal step = qBound(4.0, lineStep, 400.0);
+    if (pageHeight <= 0.0) return 4;
+    return qBound(2, qRound(pageHeight * 0.115 / step), 4);
+}
 
 struct State {
     int pageIndex = -1;
@@ -118,8 +143,9 @@ inline void clampBoxToPage(State& s)
 }
 
 /**
- * @brief Default box for the page: 86% wide, ~18.3% tall rounded to whole
- * ruled lines (minimum 4 lines when the page has room), centred horizontally.
+ * @brief Default box for the page: width fraction follows the page width
+ * band (A4 / A5 / A6), height is whole ruled lines (~11.5% page height,
+ * 2..4 lines), centred horizontally near the upper third.
  */
 inline QRectF defaultBox(qreal pageWidth, qreal pageHeight, qreal lineStep)
 {
@@ -128,11 +154,10 @@ inline QRectF defaultBox(qreal pageWidth, qreal pageHeight, qreal lineStep)
         return QRectF(0.0, 0.0, step * 7.0, step * 4.0);
     }
 
-    qreal w = pageWidth * kDefaultWidthFraction;
+    qreal w = pageWidth * defaultWidthFractionForPage(pageWidth);
     w = clamp(w, qMin(pageWidth, pageWidth * kMinWidthFraction), pageWidth);
 
-    const qreal rawLines = pageHeight * kDefaultHeightFraction / step;
-    const int lines = qMax(4, qMax(1, qRound(rawLines)));
+    const int lines = defaultBoxLines(pageHeight, step);
     qreal h = step * lines;
     if (h > pageHeight) h = pageHeight;
 
@@ -196,23 +221,41 @@ inline bool applyBoxFractions(State& s, const QRectF& frac)
     return true;
 }
 
-/// Effective magnification (window pixels per page point), capped by both axes.
-inline qreal magnification(const QSizeF& windowSize, const State& s)
+/**
+ * @brief Magnified writing area inside the panel: everything below the top
+ * chrome (grip + header).
+ */
+inline QRectF contentRect(const QSizeF& windowSize)
 {
-    if (!isValid(s) || windowSize.width() <= 0 || windowSize.height() <= 0)
-        return 1.0;
-    return qMin(windowSize.width() / s.box.width(),
-                windowSize.height() / s.box.height());
+    if (windowSize.width() <= 0.0 || windowSize.height() <= kWindowContentTop)
+        return QRectF();
+    return QRectF(0.0, kWindowContentTop,
+                  windowSize.width(), windowSize.height() - kWindowContentTop);
 }
 
-/// Letterboxed rectangle of the magnified region inside the window.
+/// Effective magnification (window pixels per page point), capped by both
+/// axes of the content area.
+inline qreal magnification(const QSizeF& windowSize, const State& s)
+{
+    if (!isValid(s)) return 1.0;
+    const QRectF content = contentRect(windowSize);
+    if (content.width() <= 0.0 || content.height() <= 0.0)
+        return 1.0;
+    return qMin(content.width() / s.box.width(),
+                content.height() / s.box.height());
+}
+
+/// Letterboxed rectangle of the magnified region inside the panel content
+/// area (below the header).
 inline QRectF renderedBox(const QSizeF& windowSize, const State& s)
 {
+    const QRectF content = contentRect(windowSize);
+    if (content.isEmpty()) return QRectF();
     const qreal mag = magnification(windowSize, s);
     const qreal w = s.box.width() * mag;
     const qreal h = s.box.height() * mag;
-    return QRectF((windowSize.width() - w) * 0.5,
-                  (windowSize.height() - h) * 0.5, w, h);
+    return QRectF(content.left() + (content.width() - w) * 0.5,
+                  content.top() + (content.height() - h) * 0.5, w, h);
 }
 
 /// X position (in window pixels) where the blue advance zone begins.
