@@ -1925,3 +1925,12 @@ B. 清单 bug 修复：
 C. 单测：testPencilTapLogic 扩展（首次 SwitchPrevious + EraserRevertState）、
    testLaserTabletPointerEvent 扩展（重复 Press）、新增 testZoomWindowLogic。
    验证方式：GitHub Actions Linux offscreen 单测 + 全项目编译，本地零编译。
+
+D. Linux Actions 验证结果：
+   - unit-tests-linux 最终 green（run 51936448986，commit d4992f2）：Build ✓，
+     Run viewport unit tests ✓，testPencilTapLogic / testLaserTabletPointerEvent /
+     testZoomWindowLogic 均 PASSED，Result: 68 passed, 0 failed。
+   - 期间修复 4 个纯编译问题（relative include ×2、QWidget 无 virtual touchEvent、
+     QTabletEvent::eraser() 改为 SN_IS_ERASER_TABLET 宏）。
+   - 本轮未触发 macOS / iPadOS / 五平台构建，也未打 tag；iOS 侧改动仅文案与
+     handlePointerEvent 的 Stylus 过滤、IOSPencilInteraction 逻辑，随后续发布再跑全平台。
