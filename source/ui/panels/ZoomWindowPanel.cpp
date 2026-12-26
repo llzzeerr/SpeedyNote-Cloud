@@ -1,4 +1,5 @@
 #include "ZoomWindowPanel.h"
+#include "../compat/qt_compat.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -303,7 +304,7 @@ void ZoomWindowPanel::tabletEvent(QTabletEvent* event)
     if (event->type() == QEvent::TabletPress) type = PointerEvent::Press;
     else if (event->type() == QEvent::TabletRelease) type = PointerEvent::Release;
     handlePointer(type, event->position(), event->pressure(),
-                  event->buttons(), PointerEvent::Stylus, event->eraser());
+                  event->buttons(), PointerEvent::Stylus, SN_IS_ERASER_TABLET(event));
     event->accept();
 }
 
