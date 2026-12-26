@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - 'nightly-*'  # pre-release (nightly) channel
   workflow_dispatch:
 
 permissions:
@@ -200,6 +201,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ startsWith(github.ref_name, 'nightly-') }}
           files: |
             android/SpeedyNote-*.apk
         env:

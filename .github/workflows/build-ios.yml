@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'  # Trigger on version tags (e.g. v1.6.1)
+      - 'nightly-*'  # pre-release (nightly) channel
   workflow_dispatch:  # Allow manual trigger
 
 # Required for release uploads
@@ -331,6 +332,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ startsWith(github.ref_name, 'nightly-') }}
           files: |
             ios/dist/SpeedyNote_*.ipa
             ios/dist/SpeedyNote_*_iphoneos-arm64.deb

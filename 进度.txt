@@ -2028,3 +2028,15 @@ G. v54（commit 70fc3a4，Linux 单测 70 passed / 0 failed，run 51961869065）
      刷新面板（滚动时底窗同步刷新）。
    - 待用户复测 v54 预校验 IPA（run 51962365469, 70fc3a4）；"工具栏映射小图标
      残留"未复现定位，待截图；通过后再打 tag 五平台发布。
+
+H. v54 直接发布（按用户要求改用 release 区分稳定/nightly，不再等预校验）：
+   - 取消排队中的 iPadOS 预校验 run 51962365469；直接给 224cde3 打 v1.6.3-v54 tag。
+   - 五平台构建全部 success：macOS run 51963677824、iPadOS 51963677891、Linux
+     51963677752、Windows 51963677802、Android 51963677852。
+   - release v1.6.3-v54 已有 11 资产（含 SHA-256 见 release 说明）；已写入说明。
+   - Publish download manifest（run 51966329449）更新 main 的 docs/latest.json 到
+     v1.6.3-v54（11 资产）。
+   - 工作流调整（feat 分支）：五个 build-*.yml 的 tag 触发新增 `nightly-*`，并在
+     release 上传时对 nightly-* 设 prerelease=true（不进 GitHub latest / 下载页默认
+     稳定版）；稳定版继续用 `v1.6.3-vNN`。`nightly-YYMMDD` 仅作不稳定渠道。
+   - 系统日志：/Users/apple/WorkBuddy/2026-12-25-09-20-31/.workbuddy/memory/2026-12-26.md。
