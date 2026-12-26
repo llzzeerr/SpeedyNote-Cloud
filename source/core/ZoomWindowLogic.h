@@ -350,17 +350,23 @@ inline QRectF resizedBox(const State& s, int handle, const QRectF& startBox,
     if (handle & HandleS) b = clamp(b, t + minH, pageH);
 
     // Snap vertical size to whole ruled lines when close to a multiple.
+    // Do not snap back when the dragged edge is pinned to a page border:
+    // flush boxes must be able to reach 0 / pageHeight exactly.
     if (handle & (HandleN | HandleS)) {
-        const qreal rawH = b - t;
-        const qreal snappedH = clamp(qreal(qRound(rawH / step)) * step,
-                                     minH, pageH);
-        if (snappedH != rawH && qAbs(rawH - snappedH) <= step * 0.25) {
-            if (handle & HandleS) {
-                const qreal nb = t + snappedH;
-                if (nb <= pageH) b = nb;
-            } else {
-                const qreal nt = b - snappedH;
-                if (nt >= 0.0) t = nt;
+        const bool pinnedN = (handle & HandleN) && t <= 0.0;
+        const bool pinnedS = (handle & HandleS) && b >= pageH - 0.01;
+        if (!pinnedN && !pinnedS) {
+            const qreal rawH = b - t;
+            const qreal snappedH = clamp(qreal(qRound(rawH / step)) * step,
+                                         minH, pageH);
+            if (snappedH != rawH && qAbs(rawH - snappedH) <= step * 0.25) {
+                if (handle & HandleS) {
+                    const qreal nb = t + snappedH;
+                    if (nb <= pageH) b = nb;
+                } else {
+                    const qreal nt = b - snappedH;
+                    if (nt >= 0.0) t = nt;
+                }
             }
         }
     }
