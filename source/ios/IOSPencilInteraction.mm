@@ -195,7 +195,10 @@ namespace IOSPencilInteraction {
 
 void install(std::function<void(int)> callback)
 {
-    if (callback) s_pencilTapCallback = std::move(callback);
+    // v52: the Qt callback is stateless (it always looks up the active
+    // MainWindow), so register it once instead of letting every MainWindow
+    // construction overwrite it.
+    if (callback && !s_pencilTapCallback) s_pencilTapCallback = std::move(callback);
 
 #if SN_HAS_PENCIL_TAP
     if (@available(iOS 12.1, *)) {
@@ -241,10 +244,8 @@ int preferredTapAction()
 
 QString diagnosticSummary()
 {
-#if SN_HAS_PENCIL_TAP
-    if (@available(iOS 12.1, *))
-        attachToCurrentWindow();
-#endif
+    // v52: diagnostics must be read-only. Re-attaching here made opening the
+    // panel mutate the very state it was reporting on.
     QString status;
     switch (s_attachState) {
     case 2:
@@ -280,7 +281,7 @@ QString diagnosticSummary()
 
     QString hint;
     if (action != 1 && action != 2)
-        hint = QStringLiteral("\nHint: set iPadOS Double-Tap to Switch Eraser, or pick \"Always switch eraser\" above.");
+        hint = QStringLiteral("\nHint: set iPadOS Double-Tap to Switch Eraser, or enable Force Eraser mode in the Pencil settings.");
 
     return QStringLiteral("Interaction: %1\nSystem double-tap: %2 (%3)\nQt callback: %4\nTaps received: %5, last: %6%7")
         .arg(status, actionName)

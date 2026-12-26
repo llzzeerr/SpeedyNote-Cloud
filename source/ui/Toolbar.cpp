@@ -18,6 +18,7 @@
 #include <QIcon>
 #include <QColor>
 #include <QResizeEvent>
+#include <QSignalBlocker>
 #include <QtMath>
 
 Toolbar::Toolbar(QWidget *parent)
@@ -175,6 +176,29 @@ void Toolbar::setupUi()
     m_toolGroup->addButton(m_laserButton);
     mainLayout->addWidget(m_laserButton);
 
+    // --- Zoom Window (v52, self-drawn icon beside Laser) ---
+    // Magnified bottom handwriting panel: ink maps back into a Zoom Box on
+    // the page, with auto-advance / return-height line wrapping.
+    m_zoomWindowButton = new ToggleButton(this);
+    {
+        QPixmap pix(24, 24);
+        pix.fill(Qt::transparent);
+        QPainter p(&pix);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(QColor(0x30, 0x76, 0xe0), 1.6));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(QRectF(3, 3, 18, 8));
+        p.setBrush(QColor(0x30, 0x76, 0xe0, 60));
+        p.drawRect(QRectF(3, 14, 18, 7));
+        p.setPen(QPen(QColor(0x30, 0x76, 0xe0), 1.2));
+        p.drawLine(QPointF(12, 11), QPointF(12, 14));
+        p.end();
+        m_zoomWindowButton->setIcon(QIcon(pix));
+        m_zoomWindowButton->setIconSize(QSize(24, 24));
+    }
+    m_zoomWindowButton->setToolTip(tr("Zoom Window (magnified handwriting)"));
+    mainLayout->addWidget(m_zoomWindowButton);
+
     // Real widgets rather than addSpacing(): a QSpacerItem cannot be hidden,
     // so the gaps would survive on page 1 as a hole where this group was.
     QWidget* undoGap = createGapWidget(16);
@@ -201,7 +225,7 @@ void Toolbar::setupUi()
     mainLayout->addWidget(m_touchGestureButton);
 
     m_page2Widgets = {
-        m_ocrExpandable, m_panButton, m_laserButton, undoGap,
+        m_ocrExpandable, m_panButton, m_laserButton, m_zoomWindowButton, undoGap,
         m_undoButton, m_redoButton, touchGap, m_touchGestureButton
     };
 
@@ -275,6 +299,8 @@ void Toolbar::connectSignals()
         expandToolButton(ToolType::Laser);
         emit toolSelected(ToolType::Laser);
     });
+    connect(m_zoomWindowButton, &ToggleButton::toggled, this,
+            &Toolbar::zoomWindowToggled);
 
     connect(m_straightLineButton, &ToggleButton::toggled,
             this, &Toolbar::straightLineToggled);
@@ -438,6 +464,13 @@ void Toolbar::setTouchGestureMode(int mode)
     m_touchGestureButton->setState(mode);
 }
 
+void Toolbar::setZoomWindowChecked(bool checked)
+{
+    if (!m_zoomWindowButton) return;
+    const QSignalBlocker blocker(m_zoomWindowButton);
+    m_zoomWindowButton->setChecked(checked);
+}
+
 void Toolbar::updateTheme(bool darkMode)
 {
     m_darkMode = darkMode;
@@ -474,6 +507,7 @@ void Toolbar::updateTheme(bool darkMode)
     m_objectTextButton->setDarkMode(darkMode);
     m_panButton->setDarkMode(darkMode);
     m_laserButton->setDarkMode(darkMode);
+    if (m_zoomWindowButton) m_zoomWindowButton->setDarkMode(darkMode);
     m_undoButton->setDarkMode(darkMode);
     m_redoButton->setDarkMode(darkMode);
     m_touchGestureButton->setDarkMode(darkMode);

@@ -41,6 +41,7 @@ public:
     void setCurrentTool(ToolType tool);
     void setObjectInsertMode(DocumentViewport::ObjectInsertMode mode);
     void setTouchGestureMode(int mode);
+    void setZoomWindowChecked(bool checked);
     void updateTheme(bool darkMode);
     void setUndoEnabled(bool enabled);
     void setRedoEnabled(bool enabled);
@@ -78,6 +79,7 @@ signals:
     void undoClicked();
     void redoClicked();
     void touchGestureModeChanged(int mode);
+    void zoomWindowToggled(bool enabled);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -143,6 +145,7 @@ private:
     ToolButton *m_objectTextButton;
     ToolButton *m_panButton;
     ToolButton *m_laserButton;  ///< Presentation laser (temporary ink)
+    ToggleButton *m_zoomWindowButton = nullptr;  ///< v52: magnified bottom writing window
 
     // Non-exclusive toggle
     ToggleButton *m_straightLineButton;

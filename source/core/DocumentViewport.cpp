@@ -22,6 +22,7 @@
 #include "../ui/panels/LinkObjectBar.h"
 #include "../ui/panels/TextBoxFormatBar.h"
 #include "../ui/panels/LaserOverlay.h"
+#include "../ui/panels/ZoomWindowPanel.h"
 #include "../ui/widgets/ActionBarButton.h"
 
 // App-wide laser preference (defined out of line: nested struct with default
@@ -3644,6 +3645,9 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         painter.restore();
     }
     
+    // v52: draw the page-side Zoom Box (mapped region + resize handles) last.
+    paintZoomWindowBox(painter);
+
     // Debug overlay is now handled by DebugOverlay widget (source/ui/DebugOverlay.cpp)
     // Toggle with Ctrl+Shift+D
 }
@@ -3881,6 +3885,9 @@ int DocumentViewport::dropInsertIndexAt(const QPointF& viewportPos, QLineF& outL
 void DocumentViewport::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
+
+    // v52: keep the bottom Zoom Window sized to the viewport on rotation/resize.
+    layoutZoomWindowPanel();
 
     // The laser overlay covers the whole viewport in viewport coordinates.
     if (m_laserOverlay) {
@@ -4829,6 +4836,13 @@ bool DocumentViewport::laserTabletPointerEvent(QEvent::Type tabletType,
     const bool tipDown = (buttons & Qt::LeftButton) != 0;
     switch (tabletType) {
     case QEvent::TabletPress:
+        // v52: a duplicate press while the tip is still down (some drivers
+        // emit one after a hover-to-contact transition) must not start a
+        // second beam; treat it as an ordinary move.
+        if (stylusDown) {
+            outType = PointerEvent::Move;
+            return true;
+        }
         stylusDown = true;
         outType = PointerEvent::Press;
         return true;
@@ -5647,9 +5661,12 @@ bool DocumentViewport::event(QEvent* event)
             return QWidget::event(event);
         }
         
-        // Laser pointer: a single finger paints temporary ink; two or more
-        // fingers keep the normal pan/zoom gesture. Placed before the touch
-        // handler so the gesture engine never consumes a laser stroke.
+#if !defined(Q_OS_IOS)
+        // Laser pointer: a single finger paints temporary ink on non-iOS
+        // devices; two or more fingers keep the normal pan/zoom gesture.
+        // v52: on iPadOS a finger always pans/zooms so the laser behaves like
+        // every other pen tool (Apple Pencil only), and the touch handler
+        // receives the sequence directly.
         if (m_currentTool == ToolType::Laser
             && touchEvent->device()
             && touchEvent->device()->type() != SN_TOUCHPAD_DEVICE_TYPE) {
@@ -5681,6 +5698,8 @@ bool DocumentViewport::event(QEvent* event)
                 m_laserTouchActive = false;
             }
         }
+
+#endif // !Q_OS_IOS
 
         if (m_touchHandler && m_touchHandler->handleTouchEvent(touchEvent)) {
             return true;
@@ -6792,6 +6811,12 @@ void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
     // stack, or the document. Pointer positions stay in viewport coordinates,
     // which is exactly what the overlay paints in.
     if (m_currentTool == ToolType::Laser) {
+#ifdef Q_OS_IOS
+        // v52: iPadOS touch-synthesized mouse events must not paint laser ink;
+        // only Apple Pencil's tablet sequence drives the laser on iPadOS.
+        if (pe.source != PointerEvent::Stylus)
+            return;
+#endif
         ensureLaserOverlay();
         if (pe.type == PointerEvent::Press) {
             // Pick up any runtime setting change (mode, color, width, fade,
@@ -6822,7 +6847,16 @@ void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
 void DocumentViewport::handlePointerPress(const PointerEvent& pe)
 {
     if (!m_document) return;
-    
+
+    // v52: Zoom Box handle drag takes precedence over normal drawing.
+    if (hitZoomWindowHandle(pe.viewportPos, m_zoomBoxHandle)) {
+        m_zoomBoxHandleDragging = true;
+        m_zoomBoxDragStartPage = viewportToPage(pe.viewportPos).pagePoint;
+        m_zoomBoxDragStartRect = m_zoomWindowState.box;
+        m_pointerActive = true;
+        return;
+    }
+
     // A post-paste dismissal press swallows the rest of this contact: a
     // duplicate real-mouse press that some platforms deliver alongside the
     // tablet event would otherwise reach the restored drawing tool as a
@@ -6955,6 +6989,11 @@ void DocumentViewport::handlePointerMove(const PointerEvent& pe)
 {
     if (!m_document || !m_pointerActive) return;
     if (m_suppressUntilRelease) return;
+
+    if (m_zoomBoxHandleDragging) {
+        updateZoomWindowHandleDrag(pe.viewportPos);
+        return;
+    }
     
     // Store old position for cursor update
     QPointF oldPos = m_lastPointerPos;
@@ -7123,10 +7162,26 @@ void DocumentViewport::handlePointerMove(const PointerEvent& pe)
 void DocumentViewport::handlePointerRelease(const PointerEvent& pe)
 {
     if (!m_document) return;
-    
+
+    if (m_zoomBoxHandleDragging) {
+        m_zoomBoxHandleDragging = false;
+        m_pointerActive = false;
+        m_activeSource = PointerEvent::Unknown;
+        return;
+    }
+
+    // Capture the eraser-pass state before commit/reset clears it.
+    const bool eraserPassEnded = (m_currentTool == ToolType::Eraser)
+                              && !m_hardwareEraserActive
+                              && m_pointerActive
+                              && !m_suppressUntilRelease
+                              && !m_offPagePanArmed;
+
     // Close the eraser's undo batch before any branch can return: the release
     // itself never erases, so this is the end of the pass.
     commitEraserGesture();
+    if (eraserPassEnded && !m_isDrawingEraserLasso)
+        emit eraserStrokeFinished();
 
     // End of a swallowed post-paste dismissal contact: just clean up.
     if (m_suppressUntilRelease) {
@@ -7166,6 +7221,8 @@ void DocumentViewport::handlePointerRelease(const PointerEvent& pe)
             m_lassoPath << m_lassoPath.first();
         }
         finalizeEraserLasso();
+        if (eraserPassEnded)
+            emit eraserStrokeFinished();
         
         m_isDrawingEraserLasso = false;
         m_eraserLassoPageIndex = -1;
@@ -7284,7 +7341,11 @@ void DocumentViewport::startStroke(const PointerEvent& pe)
         strokeThickness = m_penThickness;
         useFixedPressure = false;           // Pen uses pressure for thickness
     }
-    
+
+    // v52: ink written in the magnified Zoom Window is scaled down when mapped
+    // to the page, so scale the brush width by the inverse magnification too.
+    strokeThickness *= m_zoomWindowWidthScale;
+
     // For edgeless mode, we don't require a page hit - we use document coordinates
     if (m_document->isEdgeless()) {
         m_isDrawing = true;
@@ -10944,6 +11005,216 @@ void DocumentViewport::clearLaserOverlay()
 {
     if (m_laserOverlay)
         m_laserOverlay->clearAll();
+}
+
+// ============================================================================
+// v52: Zoom Window (magnified bottom handwriting panel)
+// ============================================================================
+
+void DocumentViewport::setZoomWindowVisible(bool visible)
+{
+    if (visible) {
+        if (!m_zoomWindowPanel) {
+            m_zoomWindowPanel = new ZoomWindowPanel(this, this);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::closed,
+                    this, [this]() { setZoomWindowVisible(false); });
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::newLineRequested,
+                    this, &DocumentViewport::zoomWindowNewLine);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::returnHeightChanged,
+                    this, &DocumentViewport::setZoomWindowReturnHeight);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::autoAdvanceChanged,
+                    this, &DocumentViewport::setZoomWindowAutoAdvance);
+        }
+        if (!ZoomWindowLogic::isValid(m_zoomWindowState)
+            || m_zoomWindowState.pageIndex != m_currentPageIndex) {
+            qreal pageW = 0.0, pageH = 0.0;
+            Page* page = m_document ? m_document->page(m_currentPageIndex) : nullptr;
+            if (page && !m_document->isEdgeless()) {
+                pageW = page->size.width();
+                pageH = page->size.height();
+            }
+            m_zoomWindowState = ZoomWindowLogic::initialState(
+                m_currentPageIndex, pageW, pageH,
+                ZoomWindowPanel::loadReturnHeight());
+        }
+        m_zoomWindowState.returnHeight = ZoomWindowPanel::loadReturnHeight();
+        m_zoomWindowState.autoAdvance = ZoomWindowPanel::loadAutoAdvance();
+        ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+        syncZoomWindowState();
+        m_zoomWindowPanel->show();
+        m_zoomWindowPanel->raise();
+        layoutZoomWindowPanel();
+        emit zoomWindowVisibilityChanged(true);
+    } else if (m_zoomWindowPanel) {
+        m_zoomWindowPanel->hide();
+        m_zoomWindowWidthScale = 1.0;
+        m_zoomBoxHandleDragging = false;
+        emit zoomWindowVisibilityChanged(false);
+    }
+    update();
+}
+
+bool DocumentViewport::isZoomWindowVisible() const
+{
+    return m_zoomWindowPanel && m_zoomWindowPanel->isVisible();
+}
+
+void DocumentViewport::toggleZoomWindow()
+{
+    setZoomWindowVisible(!isZoomWindowVisible());
+}
+
+void DocumentViewport::setZoomWindowState(const ZoomWindowLogic::State& state)
+{
+    m_zoomWindowState = state;
+    ZoomWindowLogic::normalize(m_zoomWindowState);
+    ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+    syncZoomWindowState();
+}
+
+void DocumentViewport::syncZoomWindowState()
+{
+    if (m_zoomWindowPanel) {
+        const qreal mag = ZoomWindowLogic::magnification(
+            m_zoomWindowPanel->size(), m_zoomWindowState);
+        m_zoomWindowWidthScale = mag > 0.0 ? 1.0 / mag : 1.0;
+        m_zoomWindowPanel->setState(m_zoomWindowState);
+    }
+    emit zoomWindowStateChanged(m_zoomWindowState);
+    update();
+}
+
+void DocumentViewport::layoutZoomWindowPanel()
+{
+    if (!m_zoomWindowPanel) return;
+    const int h = qBound(150, static_cast<int>(height() * 0.48), 340);
+    m_zoomWindowPanel->setGeometry(0, height() - h, width(), h);
+    const qreal mag = ZoomWindowLogic::magnification(
+        m_zoomWindowPanel->size(), m_zoomWindowState);
+    m_zoomWindowWidthScale = mag > 0.0 ? 1.0 / mag : 1.0;
+}
+
+void DocumentViewport::zoomWindowNewLine()
+{
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    if (ZoomWindowLogic::newLine(m_zoomWindowState))
+        syncZoomWindowState();
+}
+
+void DocumentViewport::setZoomWindowReturnHeight(qreal height)
+{
+    m_zoomWindowState.returnHeight = ZoomWindowLogic::clamp(height, 4.0, 200.0);
+    ZoomWindowPanel::saveReturnHeight(m_zoomWindowState.returnHeight);
+    syncZoomWindowState();
+}
+
+void DocumentViewport::setZoomWindowAutoAdvance(bool enabled)
+{
+    m_zoomWindowState.autoAdvance = enabled;
+    ZoomWindowPanel::saveAutoAdvance(enabled);
+    if (m_zoomWindowPanel) m_zoomWindowPanel->setAdvanceHighlighted(false);
+    syncZoomWindowState();
+}
+
+void DocumentViewport::forwardZoomWindowPointerEvent(const PointerEvent& pe)
+{
+    if (!m_zoomWindowPanel || !m_zoomWindowPanel->isVisible()) return;
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    if (pe.pageHit.pageIndex != m_zoomWindowState.pageIndex) return;
+
+    const qreal mag = ZoomWindowLogic::magnification(
+        m_zoomWindowPanel->size(), m_zoomWindowState);
+    m_zoomWindowWidthScale = mag > 0.0 ? 1.0 / mag : 1.0;
+
+    if (pe.type == PointerEvent::Press) {
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
+    }
+
+    handlePointerEvent(pe);
+
+    if (pe.type == PointerEvent::Move && m_zoomWindowState.autoAdvance
+        && m_pointerActive && !m_zoomBoxHandleDragging) {
+        if (ZoomWindowLogic::advanceForPagePoint(
+                pe.pageHit.pagePoint, m_zoomWindowState)) {
+            m_zoomWindowPanel->setAdvanceHighlighted(true);
+            syncZoomWindowState();
+        }
+    } else if (pe.type == PointerEvent::Release) {
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
+        m_zoomWindowWidthScale = 1.0;
+    }
+}
+
+QRectF DocumentViewport::zoomWindowBoxRectViewport() const
+{
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)
+        || !m_document || m_document->isEdgeless()) {
+        return QRectF();
+    }
+    const QPointF tl = pageToViewport(
+        m_zoomWindowState.pageIndex, m_zoomWindowState.box.topLeft());
+    return QRectF(tl, m_zoomWindowState.box.size() * m_zoomLevel);
+}
+
+bool DocumentViewport::hitZoomWindowHandle(const QPointF& viewportPos,
+                                           int& outHandle) const
+{
+    if (!isZoomWindowVisible()) return false;
+    const QRectF r = zoomWindowBoxRectViewport();
+    if (r.isNull()) return false;
+    const qreal pad = 11.0;
+    const QRectF corner(r.right() - pad, r.bottom() - pad, pad * 2, pad * 2);
+    const QRectF bottomMid(r.center().x() - pad, r.bottom() - pad, pad * 2, pad * 2);
+    if (corner.contains(viewportPos)) { outHandle = 1; return true; }
+    if (bottomMid.contains(viewportPos)) { outHandle = 2; return true; }
+    if (r.contains(viewportPos)) { outHandle = 3; return true; }
+    return false;
+}
+
+void DocumentViewport::updateZoomWindowHandleDrag(const QPointF& viewportPos)
+{
+    const PageHit hit = viewportToPage(viewportPos);
+    if (!hit.valid()) return;
+    const QPointF diff = hit.pagePoint - m_zoomBoxDragStartPage;
+    const QRectF start = m_zoomBoxDragStartRect;
+    if (m_zoomBoxHandle == 1) {
+        ZoomWindowLogic::resizeBox(m_zoomWindowState,
+                                   start.width() + diff.x(),
+                                   start.height() + diff.y());
+    } else if (m_zoomBoxHandle == 2) {
+        ZoomWindowLogic::resizeBox(m_zoomWindowState,
+                                   start.width(),
+                                   start.height() + diff.y());
+    } else if (m_zoomBoxHandle == 3) {
+        m_zoomWindowState.box = start.translated(diff);
+        ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+    }
+    syncZoomWindowState();
+}
+
+void DocumentViewport::paintZoomWindowBox(QPainter& painter)
+{
+    if (!isZoomWindowVisible()) return;
+    const QRectF r = zoomWindowBoxRectViewport();
+    if (r.isNull()) return;
+    painter.save();
+    painter.fillRect(r, QColor(48, 118, 224, 35));
+    if (m_zoomWindowPanel && m_zoomWindowPanel->isAdvanceHighlighted()
+        && m_zoomWindowState.autoAdvance) {
+        painter.fillRect(QRectF(r.left() + r.width() * m_zoomWindowState.triggerFraction,
+                                r.top(),
+                                r.width() * (1.0 - m_zoomWindowState.triggerFraction),
+                                r.height()),
+                         QColor(48, 118, 224, 80));
+    }
+    painter.setPen(QPen(QColor(48, 118, 224), 2.0));
+    painter.drawRect(r);
+    painter.setBrush(QColor(48, 118, 224));
+    painter.setPen(Qt::white);
+    const qreal hs = 9.0;
+    painter.drawRect(QRectF(r.right() - hs * 0.5, r.bottom() - hs * 0.5, hs, hs));
+    painter.drawRect(QRectF(r.center().x() - hs * 0.5, r.bottom() - hs * 0.5, hs, hs));
+    painter.restore();
 }
 
 void DocumentViewport::prewarmTextBoxControls()

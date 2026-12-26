@@ -437,6 +437,11 @@ void ControlPanelDialog::applyChanges()
                           : DocumentViewport::EraserUndoGrouping::PerGesture);
     }
 
+    if (eraserAutoRevertCheck) {
+        settings.setValue("eraser/autoRevertAfterDoubleTap",
+                          eraserAutoRevertCheck->isChecked());
+    }
+
     // Laser pointer preferences (persisted + applied to every viewport).
     if (laserModeCombo && laserColorCombo && laserWidthSpin
         && laserFadeCombo && laserClearOnNextCheck) {
@@ -1304,10 +1309,17 @@ void ControlPanelDialog::createToolsTab()
         laserLayout->addRow(laserClearOnNextCheck);
 
         QLabel *laserHint = new QLabel(
+#ifdef Q_OS_IOS
+            tr("The laser is temporary presentation ink: it is never saved to the "
+               "note, never appears in undo, and is not exported. Select the laser "
+               "tool from the toolbar (second page). Draw with Apple Pencil; one "
+               "finger pans and two fingers zoom."),
+#else
             tr("The laser is temporary presentation ink: it is never saved to the "
                "note, never appears in undo, and is not exported. Select the laser "
                "tool from the toolbar (second page). One finger draws; two fingers "
                "still pan and zoom."),
+#endif
             laserGroup);
         laserHint->setWordWrap(true);
         laserHint->setStyleSheet("color: gray; font-size: 11px;");
@@ -1339,6 +1351,13 @@ void ControlPanelDialog::createToolsTab()
     eraserUndoHint->setWordWrap(true);
     eraserUndoHint->setStyleSheet("color: gray; font-size: 11px;");
     eraserLayout->addRow(eraserUndoHint);
+
+    eraserAutoRevertCheck = new QCheckBox(
+        tr("After an Apple Pencil double-tap switches to the eraser, return to "
+           "the previous tool once this erase pass finishes"), eraserGroup);
+    eraserAutoRevertCheck->setChecked(
+        settings.value("eraser/autoRevertAfterDoubleTap", false).toBool());
+    eraserLayout->addRow(eraserAutoRevertCheck);
 
     layout->addWidget(eraserGroup);
 

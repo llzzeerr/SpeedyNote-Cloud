@@ -28,6 +28,7 @@ enum class TouchGestureMode {
 #include "Document.h"
 #include "Page.h"
 #include "ToolType.h"
+#include "ZoomWindowLogic.h"
 #include "ViewportPerfMonitor.h"
 #include "../objects/HighlightRegion.h"
 #include "../objects/TextBoxObject.h"
@@ -49,6 +50,7 @@ class InlineTextBoxEditor;
 class LinkObjectBar;
 class OcrTextObject;
 class TextBoxFormatBar;
+class ZoomWindowPanel;
 
 // ============================================================================
 // UndoAction - Unified undo action for both paged and edgeless modes
@@ -2562,6 +2564,18 @@ public:
      * @return Point in viewport/widget coordinates.
      */
     QPointF pageToViewport(int pageIndex, QPointF pagePt) const;
+
+    // ===== v52: Zoom Window (magnified bottom handwriting panel) =====
+    void setZoomWindowVisible(bool visible);
+    bool isZoomWindowVisible() const;
+    void toggleZoomWindow();
+    ZoomWindowLogic::State zoomWindowState() const { return m_zoomWindowState; }
+    void setZoomWindowState(const ZoomWindowLogic::State& state);
+    void zoomWindowNewLine();
+    void setZoomWindowReturnHeight(qreal height);
+    void setZoomWindowAutoAdvance(bool enabled);
+    /// Called by ZoomWindowPanel with an already-mapped page-local pointer event.
+    void forwardZoomWindowPointerEvent(const PointerEvent& pe);
     
     /**
      * @brief Convert page-local coordinates to document coordinates.
@@ -3022,6 +3036,19 @@ signals:
      * @param tool New tool type.
      */
     void toolChanged(ToolType tool);
+
+    /**
+     * @brief Emitted after an eraser pass finishes (stroke or lasso eraser).
+     * v52: lets MainWindow optionally revert to the tool used before a
+     * Pencil double-tap switched to the eraser.
+     */
+    void eraserStrokeFinished();
+
+    /// Emitted when the Zoom Window opens or closes on this viewport.
+    void zoomWindowVisibilityChanged(bool visible);
+
+    /// Emitted when the Zoom Box geometry changes (handle drag or auto-advance).
+    void zoomWindowStateChanged(const ZoomWindowLogic::State& state);
     
     /**
      * @brief Emitted when straight line mode is toggled.
@@ -3284,6 +3311,21 @@ private:
     bool m_skipImageMasking = false;   ///< Bypass image-region detection (invert everything)
     QColor m_backgroundColor = QColor(64, 64, 64);  ///< Cached background color
     
+    // ===== v52: Zoom Window =====
+    ZoomWindowPanel* m_zoomWindowPanel = nullptr;
+    ZoomWindowLogic::State m_zoomWindowState;
+    qreal m_zoomWindowWidthScale = 1.0;  ///< Scales brush thickness by 1/magnification
+    bool m_zoomBoxHandleDragging = false;
+    int m_zoomBoxHandle = 0;             ///< 1 = corner resize, 2 = height resize, 3 = move
+    QPointF m_zoomBoxDragStartPage;
+    QRectF m_zoomBoxDragStartRect;
+    void layoutZoomWindowPanel();
+    QRectF zoomWindowBoxRectViewport() const;
+    void paintZoomWindowBox(QPainter& painter);
+    bool hitZoomWindowHandle(const QPointF& viewportPos, int& outHandle) const;
+    void updateZoomWindowHandleDrag(const QPointF& viewportPos);
+    void syncZoomWindowState();
+
     // ===== View State =====
     qreal m_zoomLevel = 1.0;
     QPointF m_panOffset;

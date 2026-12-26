@@ -9,6 +9,7 @@
 
 #include "DocumentViewport.h"
 #include "PencilTapLogic.h"
+#include "ZoomWindowLogic.h"
 #include "DarkModeUtils.h"
 #include "Document.h"
 #include "ObjectConstraints.h"
@@ -6791,6 +6792,35 @@ public:
                      Mode::Disabled, target))
             return fail("Disabled mode still switched the tool");
 
+        // v52: first SwitchPrevious double-tap with no remembered tool must
+        // not be a no-op (Pen -> Eraser, Eraser -> Pen).
+        State fresh;
+        if (!applyTap(fresh, ToolType::Pen, Action::SwitchPrevious,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Eraser)
+            return fail("first SwitchPrevious from Pen did not switch to Eraser");
+        State fresh2;
+        if (!applyTap(fresh2, ToolType::Eraser, Action::SwitchPrevious,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Pen)
+            return fail("first SwitchPrevious from Eraser did not switch to Pen");
+
+        // v52: one-shot eraser revert (only for double-tap armed erasers).
+        EraserRevertState rv;
+        armEraserRevert(rv, ToolType::Marker);
+        if (applyEraserRevert(rv, false, ToolType::Eraser, target))
+            return fail("eraser revert ran while disabled");
+        // The disabled call still consumes the armed state, so re-arm below.
+        armEraserRevert(rv, ToolType::Marker);
+        if (!applyEraserRevert(rv, true, ToolType::Eraser, target)
+            || target != ToolType::Marker)
+            return fail("eraser revert did not restore Marker");
+        if (applyEraserRevert(rv, true, ToolType::Eraser, target))
+            return fail("eraser revert fired a second time");
+        armEraserRevert(rv, ToolType::Pen);
+        if (applyEraserRevert(rv, true, ToolType::Pen, target))
+            return fail("eraser revert fired when current tool was not Eraser");
+
         printf("PASSED\n");
         return true;
     }
@@ -6843,6 +6873,107 @@ public:
             return fail("move without tip did not emit Release");
         if (DocumentViewport::laserTabletPointerEvent(QEvent::TabletRelease, Qt::NoButton, down, type))
             return fail("duplicate Release emitted");
+
+        // v52: a duplicate TabletPress while already down must not emit a
+        // second Press (which would restart the laser beam).
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletPress, Qt::LeftButton, down, type)
+            || type != PointerEvent::Press || !down)
+            return fail("new press did not emit Press");
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletPress, Qt::LeftButton, down, type)
+            || type != PointerEvent::Move || !down)
+            return fail("duplicate TabletPress did not degrade to Move");
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletRelease, Qt::NoButton, down, type)
+            || type != PointerEvent::Release || down)
+            return fail("release after duplicate press failed");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v52: Zoom Window geometry, coordinate mapping, blue advance zone
+     * and return-height line wrapping.
+     */
+    static bool testZoomWindowLogic() {
+        printf("  testZoomWindowLogic... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        using namespace ZoomWindowLogic;
+
+        const QSizeF win(600, 200);
+        State s = initialState(0, 612.0, 792.0, 20.0);
+        if (!isValid(s) || s.pageIndex != 0 || s.box.height() != 20.0)
+            return fail("initialState produced an invalid box");
+        if (s.marginX < 0 || s.box.left() < s.marginX)
+            return fail("initial box violates left margin");
+
+        const qreal mag = magnification(win, s);
+        if (mag <= 1.0) return fail("zoom window did not magnify");
+        const QRectF r = renderedBox(win, s);
+        if (r.width() > win.width() + 0.01 || r.height() > win.height() + 0.01)
+            return fail("rendered box exceeds window");
+
+        // Round-trip mapping through the magnified window.
+        const QPointF winPt(210.0, 95.0);
+        const QPointF pagePt = mapToPage(winPt, win, s);
+        const QPointF back = mapToWindow(pagePt, win, s);
+        if (qAbs(back.x() - winPt.x()) > 0.01 || qAbs(back.y() - winPt.y()) > 0.01)
+            return fail("mapToPage / mapToWindow round-trip mismatch");
+        if (qAbs(blueZoneStartX(win, s) - (r.left() + r.width() * 0.5)) > 0.01)
+            return fail("blue zone did not start at the window midline");
+
+        // Auto-advance: below the midline does nothing; crossing it shifts the
+        // box right without moving the current point outside the box.
+        const qreal startX = s.box.left();
+        if (advanceForPagePoint(QPointF(startX + s.box.width() * 0.4, s.box.top() + 5), s))
+            return fail("auto-advance fired before the blue zone");
+        const qreal triggerX = s.box.left() + s.box.width() * s.triggerFraction;
+        if (!advanceForPagePoint(QPointF(triggerX + 1.0, s.box.top() + 5), s))
+            return fail("auto-advance did not fire in the blue zone");
+        if (s.box.left() <= startX)
+            return fail("auto-advance did not shift the box right");
+        if (triggerX + 1.0 < s.box.left() || triggerX + 1.0 > s.box.right())
+            return fail("auto-advance left the writing point outside the box");
+
+        // Advance until wrap: box returns to marginX and drops by returnHeight.
+        const qreal lineY = s.box.top();
+        bool wrapped = false;
+        for (int i = 0; i < 20; ++i) {
+            const qreal x = s.box.left() + s.box.width() * s.triggerFraction + 1.0;
+            if (advanceForPagePoint(QPointF(x, s.box.top() + 5.0), s)) {
+                if (qAbs(s.box.top() - (lineY + s.returnHeight)) < 0.01) {
+                    wrapped = true;
+                    break;
+                }
+            }
+        }
+        if (!wrapped || qAbs(s.box.left() - s.marginX) > 0.01)
+            return fail("auto-advance did not wrap to a new line at marginX");
+
+        // Manual newline and return-height clamping.
+        const qreal prevY = s.box.top();
+        if (!newLine(s) || qAbs(s.box.top() - (prevY + s.returnHeight)) > 0.01)
+            return fail("manual newLine did not advance by returnHeight");
+        State tiny = s;
+        tiny.returnHeight = -5.0;
+        normalize(tiny);
+        if (tiny.returnHeight < 4.0) return fail("normalize did not clamp returnHeight");
+
+        // Disabled auto-advance never moves the box.
+        State off = initialState(0, 612.0, 792.0, 20.0);
+        off.autoAdvance = false;
+        const qreal offX = off.box.left();
+        if (advanceForPagePoint(QPointF(off.box.right() + 1.0, off.box.top() + 5), off)
+            || off.box.left() != offX)
+            return fail("auto-advance fired while disabled");
+
+        // Handle resize stays inside the page.
+        resizeBox(s, 5000.0, 5000.0);
+        clampBoxToPage(s);
+        if (s.box.right() > s.pageWidth + 0.01 || s.box.bottom() > s.pageHeight + 0.01)
+            return fail("resized box escaped page bounds");
 
         printf("PASSED\n");
         return true;
@@ -8862,6 +8993,7 @@ public:
         runTest(testPastedTextWidth, "testPastedTextWidth");
         runTest(testPencilTapLogic, "testPencilTapLogic");
         runTest(testLaserTabletPointerEvent, "testLaserTabletPointerEvent");
+        runTest(testZoomWindowLogic, "testZoomWindowLogic");
         runTest(testPdfCacheFallbackAcrossDpi, "testPdfCacheFallbackAcrossDpi");
         runTest(testAsyncPdfCacheEntryRetention, "testAsyncPdfCacheEntryRetention");
         runTest(testGestureContentSnapshot, "testGestureContentSnapshot");

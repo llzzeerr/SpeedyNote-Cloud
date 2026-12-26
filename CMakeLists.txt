@@ -1013,6 +1013,7 @@ set(UI_SOURCES
     source/ui/panels/TextBoxFormatBar.cpp
     source/ui/panels/LinkObjectBar.cpp
     source/ui/panels/LaserOverlay.cpp
+    source/ui/panels/ZoomWindowPanel.cpp
     # Action bars
     source/ui/actionbars/ActionBar.cpp
     source/ui/actionbars/ActionBarContainer.cpp

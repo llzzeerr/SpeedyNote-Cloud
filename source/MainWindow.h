@@ -1037,6 +1037,7 @@ private:
     // Apple Pencil double-tap settings and toggle state.
     PencilTapLogic::Mode m_pencilTapMode = PencilTapLogic::Mode::FollowSystem;
     PencilTapLogic::State m_pencilTapState;
+    PencilTapLogic::EraserRevertState m_eraserRevertState;
     void loadPencilTapSettings();
     void savePencilTapSettings();
 };

@@ -36,7 +36,10 @@ enum class Mode {
 };
 
 struct State {
-    ToolType previousTool = ToolType::Pen;
+    // v52: default to Eraser so the first "Switch Previous" double-tap from
+    // Pen has somewhere useful to go (Pen -> Eraser) instead of being a no-op.
+    ToolType previousTool = ToolType::Eraser;
+    bool hasPrevious = false;
 };
 
 /**
@@ -84,15 +87,26 @@ inline bool applyTap(State& state, ToolType current,
     if (effective == Action::SwitchEraser) {
         if (current != ToolType::Eraser) {
             state.previousTool = current;
+            state.hasPrevious = true;
             target = ToolType::Eraser;
         } else {
             target = state.previousTool == ToolType::Eraser
                 ? ToolType::Pen : state.previousTool;
+            state.hasPrevious = true;
         }
         return target != current;
     }
 
     if (effective == Action::SwitchPrevious) {
+        if (!state.hasPrevious) {
+            // First double-tap with no remembered tool: give the user the
+            // eraser from Pen (or Pen from Eraser) rather than doing nothing.
+            state.hasPrevious = true;
+            state.previousTool = current;
+            target = (current == ToolType::Eraser)
+                ? ToolType::Pen : ToolType::Eraser;
+            return target != current;
+        }
         const ToolType prev = state.previousTool;
         state.previousTool = current;
         target = prev;
@@ -100,6 +114,41 @@ inline bool applyTap(State& state, ToolType current,
     }
 
     return false;
+}
+
+// ============================================================================
+// v52: optional "revert to previous tool after this eraser stroke" behaviour.
+// Only armed when the eraser was entered via the Pencil double-tap, so manually
+// selecting the eraser still allows continuous erasing.
+// ============================================================================
+struct EraserRevertState {
+    bool armed = false;
+    ToolType previousTool = ToolType::Pen;
+};
+
+inline void armEraserRevert(EraserRevertState& state, ToolType previousTool)
+{
+    state.armed = true;
+    state.previousTool = previousTool == ToolType::Eraser
+        ? ToolType::Pen : previousTool;
+}
+
+inline void disarmEraserRevert(EraserRevertState& state)
+{
+    state.armed = false;
+}
+
+/// Resolve one completed eraser stroke. Returns true if the caller should
+/// switch back to `target`. Consumes the armed state either way.
+inline bool applyEraserRevert(EraserRevertState& state, bool enabled,
+                              ToolType current, ToolType& target)
+{
+    const bool doRevert = enabled && state.armed
+                          && current == ToolType::Eraser
+                          && state.previousTool != ToolType::Eraser;
+    target = state.previousTool;
+    state.armed = false;
+    return doRevert;
 }
 
 } // namespace PencilTapLogic

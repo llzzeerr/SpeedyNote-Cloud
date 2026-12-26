@@ -1832,3 +1832,96 @@ forwardTap() 计数并输出日志后无处投递。
 CI：单测 67 passed / 0 failed；iPadOS 预校验 workflow_dispatch success（产物 SpeedyNote-1.6.3-iPadOS 可供提前安装）。
 tag v1.6.3-v51 五平台：Linux / Windows / iPadOS / macOS / Android 全部一次 success，无失败重跑。
 release v1.6.3-v51 已写入完整说明与 11 资产 SHA-256；Publish download manifest 已将 docs/latest.json 更新为 v1.6.3-v51。
+
+【v51 后全量只读核对清单（用户要求：核对完成前不改代码、不跑 Actions；本轮仅记录）】
+已确认无需改：
+- 工作区干净，本地分支 = public/feat/ui-font-and-text-modes (71885ea)，tag v1.6.3-v51 指向 89deb3b；
+  docs/latest.json、release 说明、11 资产 SHA-256 与版本注入 APP_VERSION=1.6.3 / APP_BUILD=v51 全部一致。
+- CI 实跑断言 67 passed / 0 failed，testPencilTapLogic、testLaserTabletPointerEvent 均 PASSED；五平台构建全绿。
+- Apple Pencil Pro squeeze 代码已清理干净（仅剩 Qt 容器 squeeze() 与进度.txt 历史记录）；iPad 双击切橡皮实测生效。
+
+待确认/建议修改（低优先级，按序）：
+1. PencilTapLogic::State::previousTool 初值为 Pen：系统双击设为「切换上一个工具」且当前是 Pen 时首次双击无变化。
+2. IOSPencilInteraction.mm:283 诊断提示硬编码英文 "Always switch eraser"，与中文界面「总是切橡皮」不一致。
+3. IOSPencilInteraction::diagnosticSummary() 每次调用都 attachToCurrentWindow()，诊断函数有重挂副作用。
+4. laserTabletPointerEvent() 未处理重复 TabletPress（stylusDown 已 true 时仍返回 Press），单测未覆盖该边界。
+5. MainWindow 构造每次都重设全局 s_pencilTapCallback（幂等但冗余）。
+6. 本机 macOS 应用仍为 1.6.3（无 v51 后缀，约 v48），当前 SpeedyNote 进程未运行，可无风险替换 v51 DMG（待用户确认）。
+7. 分屏/多窗格下双击作用于 currentViewport()（活动窗格），非活动窗格书写可能切错工具（待实测）。
+8. 上游 origin 仍为 alpha-liu-01/SpeedyNote，发布均在 fork public，未向上游提 PR。
+9. 长期工程改进：MainWindow.cpp (10480 行) / DocumentViewport.cpp (22508 行) 过大；缺渲染像素回归测试；
+   缺架构文档；macOS 全量单测与 iPadOS 预校验需手动 workflow_dispatch。
+
+【新发现待修：iPadOS 激光笔手指也会触发，与手写/其他笔行为不一致】
+现象：选中激光笔工具后，单指触摸画页面会画出激光临时墨迹，而不是像其他笔工具那样拖动页面。
+根因（只读定位）：
+- DocumentViewport.cpp:5650-5683 的 QTouchEvent 分支写明 "a single finger paints temporary ink"，
+  在 m_currentTool == Laser 时把单指触摸直接 accept 并调用 m_laserOverlay->beginStroke/moveStroke/endStroke，
+  抢在 m_touchHandler->handleTouchEvent(touchEvent) 之前拦截，导致单指平移手势失效。
+- 其他工具中单指触摸交给 TouchGestureHandler 做平移/缩放，Apple Pencil 走 tabletEvent 绘制；
+  iPadOS 上 Apple Pencil 被 Qt 映射为 tablet event（v50 修复后激光笔正常），手指则是 QTouchEvent，
+  所以激光笔的手指分支与其他笔工具行为不一致。
+- 另外 handlePointerEvent() 的 Laser 分支不区分 pe.source，触摸合成的鼠标事件也可能触发激光笔迹。
+拟修方案（待用户确认后再做）：
+- 在 QTouchEvent 单指激光分支对 Q_OS_IOS 跳过（或改为仅接受 Pencil 类型触摸），让单指触摸回归
+  TouchGestureHandler 的平移手势，双指仍保留捏合缩放；
+- 在 iOS 上让 handlePointerEvent() 的 Laser 分支忽略 PointerEvent::Mouse（触摸合成鼠标），
+  仅 Apple Pencil 的 tablet 序列画激光；桌面端鼠标激光保持可用。
+本轮未改代码、未触发任何 GitHub Actions。
+
+【续排清单（第二轮只读核对 + 新功能需求，仍未改代码、未跑 Actions）】
+10. 激光笔设置说明与新反馈冲突：ControlPanelDialog.cpp:1306-1310 的 laserHint 明确写着
+    "One finger draws; two fingers still pan and zoom."，即手指画激光是原有设计；若按用户反馈改成
+    仅 Apple Pencil 触发，必须同步更新这段说明文案，否则设置页与行为矛盾。
+11. 诊断面板整体英文未本地化：IOSPencilInteraction.mm:249-286 全为 QStringLiteral 英文
+    （Attached / Switch Eraser / just now / Hint 等），第 2 项只是其中一句；需定调是整体 tr() 还是
+    保留英文诊断（开发者诊断面板）。
+12. IOSPencilInteraction::preferredTapAction() 声明并实现后无任何调用方，属死接口，可删可留。
+13. 新功能需求（用户提出，待确认范围）：橡皮擦可选「本次擦除结束自动回退到之前工具」，实现双击擦一下
+    即自动回笔继续写。已确认现有 "One step per erase pass / One step per stroke" 是撤销粒度
+    （ControlPanelDialog.cpp:1325-1330），不是工具回退，这正是用户此前觉得「没反应」的原因。
+    拟在 ControlPanelDialog 加开关，hook 点为 handlePointerRelease() 的 commitEraserGesture() 之后
+    与 finalizeEraserLasso() 之后，排除硬件橡皮笔尾；作用范围待用户选「仅双击切入的橡皮（推荐）」
+    或「所有橡皮」。
+14. v48 异步 PDF 渲染 + 手势快照只读复核：generation/epoch 守卫、watcher 取消、缓存容量 6 淘汰均完整，
+    未发现正确性问题；双指缩放卡顿自 v48 后未再反馈，列观察项。
+15. 侧键映射与双击叠加：handlePencilTap() 会先撤销激活中的 Hold/Toggle 侧键映射再切工具；若同时开启
+    侧键切换橡皮与双击，可能有叠加切换，建议实测（A2051 二代笔无侧键，不影响当前设备）。
+16. CI 稳定性：历史上 iPadOS arm64 runner 排队超时、Android 上传瞬时错误各出现过一次，可考虑失败自动重跑。
+17. 设置键迁移残留：v49 将 pencilSqueeze/mode 改为 pencilTap/mode，旧键保留在 QSettings 但不生效，
+    无功能影响，可选清理。
+
+========================================================================
+v52（2026-12-26）：Zoom Window 缩放窗口 + 清单 bug 修复（仅 Linux Actions 验证，本地零编译）
+========================================================================
+用户确认「修改+做」，并明确 bug 与大改均只用不紧张的 Linux Actions 验证，
+暂不跑五平台发布。本轮只改代码与单测，不触发 macOS/iPadOS CI。
+
+A. 新增 GoodNotes「缩放窗口 / Zoom Window」功能：
+   - source/core/ZoomWindowLogic.h：纯几何与自动前进逻辑（页面↔窗口坐标双向映射、
+     放大倍率、letterbox 渲染区、蓝色触发区、Auto Advance 推进与 Return Height 换行、
+     手动换行、缩放框手柄调整与页面边界约束）。
+   - source/ui/panels/ZoomWindowPanel.h/.cpp：底部放大书写面板；通过 viewport.grab()
+     把页面 Zoom Box 对应区域放大显示（自动覆盖 PDF/模板/笔迹/对象），
+     顶栏提供 Auto / Height / Line / X 控制，笔迹按 1/magnification 缩放线宽后
+     经 DocumentViewport::forwardZoomWindowPointerEvent() 走正常笔迹/撤销/保存管线。
+   - DocumentViewport：页面 Zoom Box 与两个调整手柄（对角缩放、高度缩放、框内移动）绘制与命中；
+     resizeEvent 同步面板几何；蓝色前进区高亮。
+   - Toolbar：第二页 Laser 旁新增独立 Zoom Window 切换按钮（自绘图标），与 MainWindow 双向同步；
+     属 per-viewport 模式开关，不侵入 ToolType / PencilTapLogic。
+   - CMakeLists.txt 注册 ZoomWindowPanel.cpp；test.yml 增加 testZoomWindowLogic 断言。
+
+B. 清单 bug 修复：
+   1. PencilTapLogic::State 默认 previousTool=Eraser + hasPrevious，修复首次「切换上一个工具」无效。
+   2. IOSPencilInteraction 诊断提示去掉与中文界面冲突的按钮名；diagnosticSummary() 改为纯只读；
+      install() 全局回调只注册一次。
+   3. laserTabletPointerEvent() 重复 TabletPress 降级为 Move，避免激光笔重启笔划。
+   4. iPadOS 激光笔单指触摸不再画激光，回归 TouchGestureHandler 平移/缩放；
+      handlePointerEvent() 的 Laser 分支在 iOS 上仅接受 Stylus 源；同步设置页说明。
+   5. 新增可选「双击切入橡皮后，本次擦除结束自动回退之前工具」（默认关闭，
+     QSettings eraser/autoRevertAfterDoubleTap；hook 于 commitEraserGesture /
+     finalizeEraserLasso 之后，排除硬件橡皮笔尾），纯逻辑 PencilTapLogic::EraserRevertState。
+
+C. 单测：testPencilTapLogic 扩展（首次 SwitchPrevious + EraserRevertState）、
+   testLaserTabletPointerEvent 扩展（重复 Press）、新增 testZoomWindowLogic。
+   验证方式：GitHub Actions Linux offscreen 单测 + 全项目编译，本地零编译。

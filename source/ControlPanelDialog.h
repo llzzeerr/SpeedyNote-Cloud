@@ -90,6 +90,7 @@ private:
     QCheckBox *panOutsidePagesCheck = nullptr;
     QCheckBox *ocrCjkGridModeCheck = nullptr;
     QComboBox *eraserUndoGroupingCombo = nullptr;
+    QCheckBox *eraserAutoRevertCheck = nullptr;
     QComboBox *laserModeCombo = nullptr;
     QComboBox *laserColorCombo = nullptr;
     QSpinBox *laserWidthSpin = nullptr;

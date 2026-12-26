@@ -1245,6 +1245,11 @@ void MainWindow::setupUi() {
             vp->setCurrentTool(tool);
         }
     });
+    // v52: Zoom Window is a per-viewport mode toggle, not a ToolType.
+    connect(m_toolbar, &Toolbar::zoomWindowToggled, this, [this](bool enabled) {
+        if (DocumentViewport* vp = currentViewport())
+            vp->setZoomWindowVisible(enabled);
+    });
     connect(m_toolbar, &Toolbar::objectInsertModeSelected, this,
             [this](DocumentViewport::ObjectInsertMode mode) {
         if (DocumentViewport* vp = currentViewport()) {
@@ -2630,6 +2635,29 @@ void MainWindow::connectViewportScrollSignals(DocumentViewport* viewport) {
     // CR-2B: Connect tool/mode signals for keyboard shortcut sync
     // When tool is changed via keyboard shortcuts or programmatically,
     // update the toolbar button and subtoolbar to match
+    // v52: keep the toolbar Zoom Window button in sync with this viewport.
+    connect(viewport, &DocumentViewport::zoomWindowVisibilityChanged,
+            this, [this](bool visible) {
+        if (m_toolbar) m_toolbar->setZoomWindowChecked(visible);
+    });
+    if (m_toolbar) m_toolbar->setZoomWindowChecked(viewport->isZoomWindowVisible());
+
+    // v52: optional "revert to the previous tool after this eraser pass".
+    // Only armed by the Pencil double-tap path; manual eraser selection keeps
+    // normal continuous erasing.
+    QPointer<DocumentViewport> eraseVp = viewport;
+    connect(viewport, &DocumentViewport::eraserStrokeFinished, this, [this, eraseVp]() {
+        QSettings settings("SpeedyNote", "App");
+        const bool enabled = settings.value("eraser/autoRevertAfterDoubleTap", false).toBool();
+        DocumentViewport* vp = eraseVp.data();
+        if (!vp) return;
+        ToolType target = ToolType::Pen;
+        if (PencilTapLogic::applyEraserRevert(m_eraserRevertState, enabled,
+                                              vp->currentTool(), target)) {
+            vp->setCurrentTool(target);
+        }
+    });
+
     m_toolChangedConn = connect(viewport, &DocumentViewport::toolChanged, this, [this](ToolType tool) {
         // Update toolbar to show correct button selected
         if (m_toolbar) {
@@ -6213,18 +6241,27 @@ void MainWindow::handlePencilTap(int systemAction) {
     if (m_stylusButtonBActive) revertStylusButtonMapping(m_stylusButtonBQt);
 
     const auto action = PencilTapLogic::actionFromRaw(systemAction);
-    ToolType target = vp->currentTool();
+    const ToolType before = vp->currentTool();
+    ToolType target = before;
     const bool applied = PencilTapLogic::applyTap(
-        m_pencilTapState, vp->currentTool(), action, m_pencilTapMode, target);
+        m_pencilTapState, before, action, m_pencilTapMode, target);
 #ifdef Q_OS_IOS
     qDebug() << "[PencilTap] systemAction=" << systemAction
              << "action=" << static_cast<int>(action)
              << "mode=" << static_cast<int>(m_pencilTapMode)
-             << "current=" << static_cast<int>(vp->currentTool())
+             << "current=" << static_cast<int>(before)
              << "target=" << static_cast<int>(target)
              << "applied=" << applied;
 #endif
     if (!applied) return;
+
+    // v52: arm one-shot eraser revert only when the double-tap itself turned
+    // on the eraser; any other tool change disarms it.
+    if (target == ToolType::Eraser && before != ToolType::Eraser)
+        PencilTapLogic::armEraserRevert(m_eraserRevertState, before);
+    else if (target != ToolType::Eraser)
+        PencilTapLogic::disarmEraserRevert(m_eraserRevertState);
+
     vp->setCurrentTool(target);
 }
 
