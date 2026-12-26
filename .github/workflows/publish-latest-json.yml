@@ -2,11 +2,20 @@ name: Publish download manifest
 
 on:
   release:
-    types: [published, edited]
+    types: [published, edited, released]
+  schedule:
+    # Assets from the five platform builds arrive asynchronously after the
+    # release is created. Refresh both manifests every 15 minutes so the
+    # website always reflects the complete, current asset list.
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: publish-download-manifest
+  cancel-in-progress: false
 
 jobs:
   manifest:
@@ -16,26 +25,56 @@ jobs:
         with:
           ref: main
 
-      - name: Write docs/latest.json from the newest release
+      - name: Write docs/latest.json (stable) and docs/nightly.json (nightly)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --json assets --jq '{tag: "'"$TAG"'", assets: [.assets[].name]}' \
-            > docs/latest.json
-          cat docs/latest.json
+          mkdir -p docs
+
+          write_manifest() {
+            local tag="$1" out="$2"
+            if [ -z "$tag" ]; then
+              echo "no release for $out"
+              rm -f "$out"
+              return 0
+            fi
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+              --json tagName,publishedAt,assets \
+              --jq '{tag: .tagName, publishedAt: .publishedAt, assets: [.assets[] | {name: .name, size: .size}]}' \
+              > "$out"
+            echo "wrote $out"
+            cat "$out"
+          }
+
+          RELEASES=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 60 \
+            --json tagName,isPrerelease,isDraft,publishedAt)
+
+          STABLE_TAG=$(jq -r '[.[] | select(.isPrerelease == false and .isDraft == false)]
+            | sort_by(.publishedAt) | reverse | .[0].tagName // ""' <<<"$RELEASES")
+          NIGHTLY_TAG=$(jq -r '[.[] | select(.isPrerelease == true and (.tagName | startswith("nightly-")))]
+            | sort_by(.publishedAt) | reverse | .[0].tagName // ""' <<<"$RELEASES")
+
+          write_manifest "$STABLE_TAG" docs/latest.json
+          write_manifest "$NIGHTLY_TAG" docs/nightly.json
 
       - name: Commit when it changed
         run: |
           set -euo pipefail
-          if git diff --quiet -- docs/latest.json; then
+          git add -A -- docs
+          if git diff --cached --quiet; then
             echo "manifest unchanged"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/latest.json
-          git commit -m "docs: update download manifest for the latest release"
-          git push
+          git commit -m "docs: update download manifests"
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            echo "push failed (attempt $attempt), rebasing on latest main"
+            git pull --rebase origin main
+          done
+          echo "unable to push manifest update" >&2
+          exit 1
