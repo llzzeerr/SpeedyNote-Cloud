@@ -1990,3 +1990,20 @@ E. v53 Actions 验证结果（commit 836ed95，本地零编译）：
      cancelled，重跑 attempt 2 success：Compile / Package / Entitlements 审计 / 上传
      全部通过，产物 SpeedyNote-1.6.3-iPadOS（约 80 MB，分支预校验 artifact）。
    - 尚未打 v1.6.3-v53 tag、未做五平台发布；v52 保持用户指定的跳过后状态（不补说明/manifest）。
+
+F. v53 iPad 点击 Zoom Window 按钮闪退修复（commit d1fcdc3，本地零编译）：
+   - 现象：用户把 v53 预校验 IPA 装到 iPad（SideStore），点工具栏 Zoom Window 按钮
+     立即闪退。首次尝试发 tag 的推送在中断中未到远端（ls-remote 为空），本地 tag
+     已删除，发布未触发。
+   - 根因：ZoomWindowPanel 是 DocumentViewport 的子控件，paintEvent 里又调用
+     m_viewport->grab(zoomBoxRect)；QWidget::grab() 会连同子控件一起渲染，屏幕上的
+     Zoom Box 与底部面板重叠时再次进入面板 paintEvent → 无限递归 → 栈溢出闪退。
+   - 修复（source/ui/panels/ZoomWindowPanel.cpp）：改为 m_viewport->render() 到
+     自建 QPixmap，仅传 DrawWindowBackground | IgnoreMask（不含 DrawChildren），
+     只渲染画布、排除所有子控件；按 dpr 分配像素尺寸并用逻辑尺寸作源矩形绘制。
+   - 回归用例 testZoomWindowPaintNoReentry（DocumentViewportTests.h + test.yml 断言）：
+     构造 900×600 viewport，打开 Zoom Window，确认 Zoom Box 与面板重叠后分别
+     panel->grab() 与 viewport->grab()；修复前会递归崩溃，修复后通过。
+   - 验证：run 51954126971（06e08a6 首次编译因 QSizeF(QRect) 不存在失败，amend 为
+     d1fcdc3）Linux 离屏单测 green：69 passed, 0 failed，新用例 PASSED。
+   - 触发 iPadOS 预校验 run 51954627389（dispatch, d1fcdc3）重新出 IPA 待用户验证。
