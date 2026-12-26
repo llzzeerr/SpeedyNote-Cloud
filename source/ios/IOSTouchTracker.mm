@@ -16,8 +16,9 @@
 // how Qt's touch event layer translates UITouch objects to QTouchEvent.
 // ============================================================================
 
-static int            s_nativeTouchCount = 0;
-static CFAbsoluteTime s_lastTouchTime    = 0;
+static int            s_nativeTouchCount  = 0;
+static int            s_nativeStylusCount = 0;
+static CFAbsoluteTime s_lastTouchTime     = 0;
 static CGPoint        s_touchPos1        = {0, 0};
 static CGPoint        s_touchPos2        = {0, 0};
 static bool           s_installed        = false;
@@ -32,6 +33,23 @@ static void updateTouchState(UIEvent *event)
     UITouch *second = nil;
 
     for (UITouch *touch in allTouches) {
+        // v57: track the Apple Pencil separately by its own phase changes.
+        // The viewport uses this as ground truth for palm rejection, so a
+        // Pencil Release that Qt delivers to another widget (or drops) cannot
+        // leave fingers blocked. Absence from this event's touch set is
+        // ignored on purpose: a finger event may not list a resting Pencil.
+        if (touch.type == UITouchTypeStylus) {
+            UITouchPhase phase = touch.phase;
+            if (phase == UITouchPhaseBegan ||
+                phase == UITouchPhaseMoved ||
+                phase == UITouchPhaseStationary) {
+                s_nativeStylusCount = 1;
+            } else if (phase == UITouchPhaseEnded ||
+                       phase == UITouchPhaseCancelled) {
+                s_nativeStylusCount = 0;
+            }
+            continue;
+        }
         // v56: count fingers only. Apple Pencil is reported as a UITouch of
         // type UITouchTypeStylus in allTouches; including it made a single
         // finger look like two touches whenever the Pencil was on screen.
@@ -46,8 +64,8 @@ static void updateTouchState(UIEvent *event)
         }
     }
 
-    s_nativeTouchCount = activeCount;
-    s_lastTouchTime    = CFAbsoluteTimeGetCurrent();
+    s_nativeTouchCount  = activeCount;
+    s_lastTouchTime     = CFAbsoluteTimeGetCurrent();
 
     // Positions in screen coordinates (points = logical pixels).
     // locationInView:nil gives the window/screen coordinate system.
@@ -86,6 +104,16 @@ void install()
 int getNativeTouchCount()
 {
     return s_nativeTouchCount;
+}
+
+int getNativeStylusCount()
+{
+    return s_nativeStylusCount;
+}
+
+bool isInstalled()
+{
+    return s_installed;
 }
 
 qint64 getTimeSinceLastTouch()

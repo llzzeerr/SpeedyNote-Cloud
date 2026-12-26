@@ -2591,9 +2591,17 @@ public:
     /// v56: Persist the current Zoom Box / panel geometry (called when a
     /// gesture that moved or resized the box from the bottom panel ends).
     void commitZoomWindowGeometry();
-    /// v56: True while an Apple Pencil contact is down anywhere (used for palm
-    /// rejection so fingers cannot pan / drag the box while writing).
-    bool isStylusContactActive() const { return m_stylusContactActive; }
+    /// v57: Scroll the viewport so the mapped Zoom Box is visible in the area
+    /// above the bottom panel (the panel's "定位 Pn" button).
+    void zoomWindowLocate();
+    /// v56/v57: True while an Apple Pencil contact is down anywhere (used for
+    /// palm rejection so fingers cannot pan / drag the box while writing).
+    /// Self-heals on iOS: a Release lost by Qt is detected through the native
+    /// stylus contact count instead of leaving fingers blocked forever.
+    bool isStylusContactActive();
+    /// v57: A Pencil Release reached another widget (e.g. the bottom panel
+    /// without a matching press there); clear the palm-rejection / drag state.
+    void notifyStylusContactEnded();
     
     /**
      * @brief Convert page-local coordinates to document coordinates.
@@ -3371,8 +3379,16 @@ private:
     // Apple Pencil dragging the page outside the box (or writing in the panel)
     bool m_zoomStylusPanActive = false;
     QPointF m_zoomStylusPanLastPos;
+    // v57: a press outside the box may become a tap (centre the box under the
+    // pointer) or a page drag once it moves past the slop within 500 ms.
+    bool m_zoomStylusPanDragging = false;
+    bool m_zoomPencilTapPending = false;
+    QPointF m_zoomPencilTapViewport;
+    PageHit m_zoomPencilTapHit;
+    QElapsedTimer m_zoomPencilTapClock;
     // Palm rejection: true from Stylus Press to Release anywhere.
     bool m_stylusContactActive = false;
+    void placeZoomBoxAtTap(const PageHit& hit);
     bool handleZoomWindowTouch(QTouchEvent* event);
     void beginZoomTouchPan(const QPointF& viewportPos);
     void updateZoomTouchPan(const QPointF& viewportPos);

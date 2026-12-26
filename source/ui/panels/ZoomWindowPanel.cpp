@@ -178,9 +178,26 @@ QRectF ZoomWindowPanel::buttonRect(Button button) const
     case Button::AutoAdvance:
         return QRectF(right - closeW - kButtonGap - iconW - kButtonGap - iconW
                       - kButtonGap - autoW, y, autoW, kButtonHeight);
+    case Button::Locate:
+        return locateRect();
     default:
         return QRectF();
     }
+}
+
+// v57: left-aligned header button labelled with the mapped page number, e.g.
+// "定位 P3". Tapping it scrolls the page so the Zoom Box is on screen.
+QString ZoomWindowPanel::locateLabel() const
+{
+    const int page = qMax(0, m_state.pageIndex) + 1;
+    return tr("定位 P%1").arg(page);
+}
+
+QRectF ZoomWindowPanel::locateRect() const
+{
+    const QFontMetricsF fm(font());
+    const qreal w = qBound(52.0, fm.horizontalAdvance(locateLabel()) + 16.0, 110.0);
+    return QRectF(8.0, kHeaderTop + 4.0, w, kButtonHeight);
 }
 
 ZoomWindowPanel::Button ZoomWindowPanel::buttonAt(const QPointF& pos) const
@@ -188,7 +205,7 @@ ZoomWindowPanel::Button ZoomWindowPanel::buttonAt(const QPointF& pos) const
     if (pos.y() < kHeaderTop || pos.y() > kHeaderTop + kHeaderHeight)
         return Button::None;
     const Button order[] = { Button::Close, Button::Reset, Button::NewLine,
-                             Button::AutoAdvance };
+                             Button::AutoAdvance, Button::Locate };
     for (Button b : order) {
         if (buttonRect(b).contains(pos)) return b;
     }
@@ -319,11 +336,17 @@ void ZoomWindowPanel::paintEvent(QPaintEvent* event)
 
     const qreal mag = ZoomWindowLogic::magnification(winSize, m_state);
     const QString title = tr("Zoom Window  %1x").arg(mag, 0, 'f', 1);
-    const QRectF titleRect(10.0, kHeaderTop, qMax(0.0, buttonRect(Button::AutoAdvance).left() - 16.0),
+    const qreal titleLeft = locateRect().right() + 8.0;
+    const QRectF titleRect(titleLeft, kHeaderTop,
+                           qMax(0.0, buttonRect(Button::AutoAdvance).left() - 12.0
+                                         - titleLeft),
                            kHeaderHeight);
     painter.setPen(pal.color(QPalette::Text));
-    painter.drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft, title);
+    painter.drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft,
+                     QFontMetricsF(painter.font()).elidedText(
+                         title, Qt::ElideRight, titleRect.width()));
 
+    drawControlButton(painter, Button::Locate, locateLabel());
     drawControlButton(painter, Button::AutoAdvance, tr("Auto"), m_state.autoAdvance);
     drawIconButton(painter, Button::NewLine);
     drawIconButton(painter, Button::Reset);
@@ -359,6 +382,16 @@ void ZoomWindowPanel::handlePointer(PointerEvent::Type type,
     if (type == PointerEvent::Press && source == PointerEvent::Stylus
         && m_touchMode != TouchMode::None) {
         cancelTouchGesture();
+    }
+
+    // v57: a Pencil Release that lands on the panel without a matching press
+    // here belongs to a gesture started elsewhere (page pan, box drag). Tell
+    // the viewport so palm rejection and drag state never stick.
+    if (type == PointerEvent::Release && source == PointerEvent::Stylus
+        && !m_pointerDown && !m_gripDragging
+        && m_pressedButton == Button::None) {
+        if (m_viewport) m_viewport->notifyStylusContactEnded();
+        return;
     }
 
     // Top grip strip resizes the panel height. Works with a finger, mouse or
@@ -413,6 +446,9 @@ void ZoomWindowPanel::handlePointer(PointerEvent::Type type,
                 return;
             case Button::Reset:
                 emit resetRequested();
+                return;
+            case Button::Locate:
+                emit locateRequested();
                 return;
             case Button::AutoAdvance:
                 m_state.autoAdvance = !m_state.autoAdvance;
@@ -667,9 +703,10 @@ void ZoomWindowPanel::handleTouch(QTouchEvent* event)
 
     // Palm rejection while the Apple Pencil is down (writes in the panel or
     // manipulates the page): ignore and swallow fingers until they all lift.
+    // isStylusContactActive() self-heals a lost Pencil Release on iOS.
     if (m_viewport->isStylusContactActive()) {
         cancelTouchGesture();
-        m_touchMode = (type == QEvent::TouchEnd && fingerCount == 0)
+        m_touchMode = (type == QEvent::TouchEnd && pts.isEmpty())
                           ? TouchMode::None : TouchMode::Swallow;
         event->accept();
         return;
@@ -683,9 +720,20 @@ void ZoomWindowPanel::handleTouch(QTouchEvent* event)
 
     if (type == QEvent::TouchBegin) {
         if (m_touchMode == TouchMode::Swallow) {
-            if (fingerCount == 0) m_touchMode = TouchMode::None;
-            event->accept();
-            return;
+            // v57: recover if the swallowed sequence's release was lost: only
+            // when this is the sole contact on the glass adopt the finger.
+            const bool onlyThisFinger = pts.size() <= 1;
+#ifdef Q_OS_IOS
+            const bool nativeOnlyThisFinger =
+                IOSTouchTracker::getNativeTouchCount() <= 1;
+#else
+            const bool nativeOnlyThisFinger = true;
+#endif
+            if (!(onlyThisFinger && nativeOnlyThisFinger)) {
+                event->accept();
+                return;
+            }
+            m_touchMode = TouchMode::None;
         }
         if (fingerCount >= 3) {
             cancelTouchGesture();
@@ -772,23 +820,26 @@ void ZoomWindowPanel::handleTouch(QTouchEvent* event)
 
     if (type == QEvent::TouchEnd) {
         if (m_touchMode == TouchMode::Swallow) {
-            if (fingerCount == 0) m_touchMode = TouchMode::None;
+            if (pts.isEmpty()) m_touchMode = TouchMode::None;
             event->accept();
             return;
         }
         if (m_touchMode == TouchMode::Pinch) {
-            if (fingerCount >= 2) {
+            // v57: judge by the panel's own remaining touch points so a
+            // gesture always ends when the fingers lift (the native count
+            // also includes fingers resting elsewhere on the screen).
+            if (pts.size() >= 2) {
                 QPointF a, b;
                 if (twoPos(pts, &a, &b)) updateBoxPinch(a, b);
             } else {
                 endBoxPinch();
-                if (fingerCount == 1) beginContentPan(singlePos(pts));
+                if (!pts.isEmpty()) beginContentPan(singlePos(pts));
             }
             event->accept();
             return;
         }
         if (m_touchMode == TouchMode::ContentPan) {
-            if (fingerCount >= 1) {
+            if (!pts.isEmpty()) {
                 updateContentPan(singlePos(pts));
             } else {
                 endContentPan();

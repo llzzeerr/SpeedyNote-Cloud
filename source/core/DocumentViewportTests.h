@@ -7301,6 +7301,54 @@ public:
                 return fail("pinch produced a box outside the page");
         }
 
+        // ---- v57: a Pencil tap outside the box centres the mapping on the
+        // tapped page point (same size, clamped inside the page).
+        {
+            State t = initialState(0, W, H, STEP);
+            t.box = QRectF(200.0, 300.0, W * 0.23, H * 0.12);
+            normalize(t);
+            const QSizeF sz = t.box.size();
+            const QRectF c = centeredBoxAt(t, QPointF(W * 0.5, H * 0.5));
+            if (qAbs(c.width() - sz.width()) > 0.01
+                || qAbs(c.height() - sz.height()) > 0.01)
+                return fail("centeredBoxAt changed the box size");
+            if (qAbs(c.center().x() - W * 0.5) > 0.01
+                || qAbs(c.center().y() - H * 0.5) > 0.01)
+                return fail("centeredBoxAt did not centre on the tapped point");
+            // Near a page edge the box keeps its size and stops at the border.
+            const QRectF nearEdge = centeredBoxAt(t, QPointF(2.0, 3.0));
+            if (qAbs(nearEdge.left()) > 0.01 || qAbs(nearEdge.top()) > 0.01
+                || qAbs(nearEdge.width() - sz.width()) > 0.01
+                || qAbs(nearEdge.height() - sz.height()) > 0.01)
+                return fail("centeredBoxAt did not clamp at the near page edge");
+            const QRectF farEdge = centeredBoxAt(t, QPointF(W - 1.0, H - 1.0));
+            if (qAbs(farEdge.right() - W) > 0.01
+                || qAbs(farEdge.bottom() - H) > 0.01
+                || qAbs(farEdge.width() - sz.width()) > 0.01)
+                return fail("centeredBoxAt did not clamp at the far page edge");
+            // A tiny requested size is lifted to the minimum box fractions.
+            const QRectF tinyBox = centeredBoxWithSize(
+                t, QSizeF(4.0, 2.0), QPointF(W * 0.5, H * 0.5));
+            if (qAbs(tinyBox.width() - W * kMinWidthFraction) > 0.05
+                || qAbs(tinyBox.height() - H * kMinHeightFraction) > 0.05)
+                return fail("centeredBoxWithSize did not enforce minimum size");
+            // Cross-page tap: same page fractions on a different page size.
+            State other = initialState(1, 397.0, 560.0, STEP);
+            const QSizeF scaledSize(t.box.width() / W * 397.0,
+                                    t.box.height() / H * 560.0);
+            other.box = centeredBoxWithSize(other, scaledSize,
+                                            QPointF(200.0, 280.0));
+            if (qAbs(other.box.width() - scaledSize.width()) > 0.01
+                || qAbs(other.box.height() - scaledSize.height()) > 0.01
+                || qAbs(other.box.center().x() - 200.0) > 0.01
+                || qAbs(other.box.center().y() - 280.0) > 0.01)
+                return fail("cross-page tap did not keep size/fractions");
+            if (other.box.left() < -0.01 || other.box.top() < -0.01
+                || other.box.right() > 397.0 + 0.01
+                || other.box.bottom() > 560.0 + 0.01)
+                return fail("cross-page tap produced a box outside the page");
+        }
+
         // ---- Saved geometry round-trip and validation.
         QRectF frac = boxFractions(s);
         if (!frac.isValid() || frac.width() <= 0.0 || frac.height() <= 0.0)

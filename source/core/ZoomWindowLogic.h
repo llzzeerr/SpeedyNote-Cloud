@@ -441,6 +441,32 @@ inline bool movedBox(const State& s, const QRectF& startBox,
 }
 
 /**
+ * v57: Place a box of `size` (page units) centred on `centerPage`, keeping it
+ * at or above the minimum box fractions and fully inside the page (near a
+ * page edge the centre is shifted so the size is preserved and the box just
+ * stops at the border). Used when an Apple Pencil taps an unmapped spot on
+ * the page: the mapping jumps there with the tap as its centre.
+ */
+inline QRectF centeredBoxWithSize(const State& s, const QSizeF& size,
+                                  const QPointF& centerPage)
+{
+    if (!isValid(s)) return s.box;
+    State tmp = s;
+    tmp.box = QRectF(centerPage.x() - size.width() * 0.5,
+                     centerPage.y() - size.height() * 0.5,
+                     size.width(), size.height());
+    normalize(tmp);
+    clampBoxToPage(tmp);
+    return tmp.box;
+}
+
+/// v57: Centre the current Zoom Box (same size) on a page-local point.
+inline QRectF centeredBoxAt(const State& s, const QPointF& centerPage)
+{
+    return centeredBoxWithSize(s, s.box.size(), centerPage);
+}
+
+/**
  * v56: Scale the Zoom Box uniformly for the pinch-to-zoom gesture inside the
  * bottom Zoom Window. `zoomScale > 1` magnifies more (the box shrinks); the
  * box is anchored so that `anchorPage` (captured at pinch start) is displayed

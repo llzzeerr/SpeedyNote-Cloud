@@ -4730,6 +4730,8 @@ void DocumentViewport::hideEvent(QHideEvent* event)
     // made later single-finger strokes fail to scroll.
     cancelZoomWindowTouchGesture();
     m_zoomStylusPanActive = false;
+    m_zoomStylusPanDragging = false;
+    m_zoomPencilTapPending = false;
     m_zoomBoxHandleDragging = false;
     m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
     m_stylusContactActive = false;
@@ -4763,6 +4765,12 @@ void DocumentViewport::showEvent(QShowEvent* event)
     m_laserTouchActive = false;
     m_laserStylusDown = false;
     m_stylusContactActive = false;
+    m_zoomStylusPanActive = false;
+    m_zoomStylusPanDragging = false;
+    m_zoomPencilTapPending = false;
+    m_zoomBoxHandleDragging = false;
+    m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+    m_zoomTouchMode = ZoomTouchMode::None;
     
     // Also ensure touch handler is reset
     if (m_touchHandler) {
@@ -4807,6 +4815,11 @@ void DocumentViewport::onApplicationStateChanged(Qt::ApplicationState state)
         // after screen lock/unlock or app switching
         cancelZoomWindowTouchGesture();
         m_stylusContactActive = false;
+        m_zoomStylusPanActive = false;
+        m_zoomStylusPanDragging = false;
+        m_zoomPencilTapPending = false;
+        m_zoomBoxHandleDragging = false;
+        m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
         if (m_touchHandler) {
             m_touchHandler->reset();
         }
@@ -6842,13 +6855,31 @@ PointerEvent DocumentViewport::tabletToPointerEvent(QTabletEvent* event, Pointer
 
 void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
 {
-    // v56: track the Apple Pencil contact across the whole event pipeline
+    // v56/v57: track the Apple Pencil contact across the whole event pipeline
     // (page, Zoom Box, and forwarded panel events). Fingers are ignored while
     // it is down (palm rejection), and any running finger gesture is cancelled
     // cleanly so it cannot resume with stale state after the Pencil lifts.
     if (pe.source == PointerEvent::Stylus) {
         if (pe.type == PointerEvent::Press) {
             cancelZoomWindowTouchGesture();
+            // A fresh press also abandons any pan/drag whose Release never
+            // arrived (the previous sequence can no longer be continued).
+            m_zoomPencilTapPending = false;
+            if (m_zoomStylusPanActive) {
+                m_zoomStylusPanActive = false;
+                if (m_zoomStylusPanDragging) {
+                    m_zoomStylusPanDragging = false;
+                    if (m_gesture.isActive()
+                        && m_gesture.activeType == ViewportGestureState::Pan)
+                        endPanGesture();
+                }
+                m_pointerActive = false;
+                m_activeSource = PointerEvent::Unknown;
+            }
+            if (m_zoomBoxHandleDragging) {
+                m_zoomBoxHandleDragging = false;
+                m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+            }
             m_stylusContactActive = true;
         } else if (pe.type == PointerEvent::Release) {
             m_stylusContactActive = false;
@@ -6866,10 +6897,18 @@ void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
         if (pe.source != PointerEvent::Stylus)
             return;
 #endif
-        // v53: while the Zoom Window is open the page takes no ink at all;
-        // laser strokes come only from the bottom Zoom Window panel.
-        if (!m_forwardingZoomWindowEvent && isZoomWindowVisible())
+        // v53/v57: while the Zoom Window is open the page takes no ink at all;
+        // laser strokes come only from the bottom Zoom Window panel. On the
+        // page the Apple Pencil still drags/resizes the Zoom Box, taps to
+        // re-centre it and pans the page under any tool, the laser included.
+        if (!m_forwardingZoomWindowEvent && isZoomWindowVisible()) {
+            if (pe.source == PointerEvent::Stylus) {
+                if (pe.type == PointerEvent::Press) handlePointerPress(pe);
+                else if (pe.type == PointerEvent::Move) handlePointerMove(pe);
+                else handlePointerRelease(pe);
+            }
             return;
+        }
         ensureLaserOverlay();
         if (pe.type == PointerEvent::Press) {
             // Pick up any runtime setting change (mode, color, width, fade,
@@ -6922,24 +6961,33 @@ void DocumentViewport::handlePointerPress(const PointerEvent& pe)
 #endif
         }
         if (allowManip) {
+            const PageHit pressHit = viewportToPage(pe.viewportPos);
             int handle = ZoomWindowLogic::HandleNone;
             if (hitZoomWindowHandle(pe.viewportPos, handle)) {
                 m_zoomBoxHandle = handle;
                 m_zoomBoxHandleDragging = true;
-                m_zoomBoxDragStartPage = viewportToPage(pe.viewportPos).pagePoint;
+                m_zoomBoxDragStartPage = pressHit.pagePoint;
                 m_zoomBoxDragStartRect = m_zoomWindowState.box;
                 m_pointerActive = true;
                 m_activeSource = pe.source;
                 return;
             }
             if (touchGestureMode() != TouchGestureMode::Disabled) {
-                // v56: outside the box Pencil / mouse drag the page.
+                // v56/v57: outside the box a Pencil / mouse press either taps
+                // to re-centre the Zoom Box under the pointer or drags the
+                // page. The drag only begins once the movement passes the tap
+                // slop; until then (and up to 500 ms) the press stays a tap
+                // candidate so a tap never nudges the page.
                 m_zoomStylusPanActive = true;
+                m_zoomStylusPanDragging = false;
                 m_zoomStylusPanLastPos = pe.viewportPos;
+                m_zoomPencilTapPending = true;
+                m_zoomPencilTapViewport = pe.viewportPos;
+                m_zoomPencilTapHit = pressHit;
+                m_zoomPencilTapClock.restart();
                 m_pointerActive = true;
                 m_activeSource = pe.source;
                 m_lastPointerPos = pe.viewportPos;
-                beginPanGesture();
                 return;
             }
         }
@@ -7080,6 +7128,22 @@ void DocumentViewport::handlePointerMove(const PointerEvent& pe)
     if (m_suppressUntilRelease) return;
 
     if (m_zoomStylusPanActive) {
+        if (m_zoomPencilTapPending) {
+            const bool withinSlop =
+                QLineF(m_zoomPencilTapViewport, pe.viewportPos).length() <= 8.0;
+            const bool withinTime = m_zoomPencilTapClock.elapsed() <= 500;
+            if (withinSlop && withinTime) {
+                // Still a tap candidate: absorb jitter without panning.
+                m_lastPointerPos = pe.viewportPos;
+                return;
+            }
+            // It is a drag (or a long hold): abandon the tap and start the
+            // pan from the press point so the crossed movement is not lost.
+            m_zoomPencilTapPending = false;
+            m_zoomStylusPanDragging = true;
+            m_zoomStylusPanLastPos = m_zoomPencilTapViewport;
+            beginPanGesture();
+        }
         const QPointF delta = pe.viewportPos - m_zoomStylusPanLastPos;
         m_zoomStylusPanLastPos = pe.viewportPos;
         m_lastPointerPos = pe.viewportPos;
@@ -7264,11 +7328,21 @@ void DocumentViewport::handlePointerRelease(const PointerEvent& pe)
     if (!m_document) return;
 
     if (m_zoomStylusPanActive) {
+        const bool wasTap = m_zoomPencilTapPending
+            && QLineF(m_zoomPencilTapViewport, pe.viewportPos).length() <= 8.0
+            && m_zoomPencilTapClock.elapsed() <= 500;
+        const PageHit tapHit = m_zoomPencilTapHit;
         m_zoomStylusPanActive = false;
-        endPanGesture();
+        m_zoomPencilTapPending = false;
+        if (m_zoomStylusPanDragging) {
+            m_zoomStylusPanDragging = false;
+            endPanGesture();
+        }
         m_pointerActive = false;
         m_activeSource = PointerEvent::Unknown;
         m_lastPointerPos = pe.viewportPos;
+        if (wasTap)
+            placeZoomBoxAtTap(tapHit);
         update();
         return;
     }
@@ -11139,6 +11213,8 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
                     this, &DocumentViewport::zoomWindowNewLine);
             connect(m_zoomWindowPanel, &ZoomWindowPanel::resetRequested,
                     this, &DocumentViewport::zoomWindowResetBox);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::locateRequested,
+                    this, &DocumentViewport::zoomWindowLocate);
             connect(m_zoomWindowPanel, &ZoomWindowPanel::panelFractionChanged,
                     this, &DocumentViewport::setZoomWindowPanelFraction);
             connect(m_zoomWindowPanel, &ZoomWindowPanel::autoAdvanceChanged,
@@ -11173,6 +11249,8 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         m_zoomBoxHandleDragging = false;
         m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
         m_zoomStylusPanActive = false;
+        m_zoomStylusPanDragging = false;
+        m_zoomPencilTapPending = false;
         syncZoomWindowState();
         m_zoomWindowPanel->show();
         m_zoomWindowPanel->raise();
@@ -11182,7 +11260,12 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         cancelZoomWindowTouchGesture();
         if (m_zoomStylusPanActive) {
             m_zoomStylusPanActive = false;
-            endPanGesture();
+            if (m_zoomStylusPanDragging) {
+                m_zoomStylusPanDragging = false;
+                endPanGesture();
+            }
+            m_pointerActive = false;
+            m_activeSource = PointerEvent::Unknown;
         }
         if (m_zoomWindowPanel->isVisible())
             saveZoomWindowGeometry();
@@ -11190,6 +11273,7 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         m_zoomWindowPanel->setAdvanceHighlighted(false);
         m_zoomBoxHandleDragging = false;
         m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+        m_zoomPencilTapPending = false;
         m_stylusContactActive = false;
         emit zoomWindowVisibilityChanged(false);
     }
@@ -11225,6 +11309,162 @@ void DocumentViewport::syncZoomWindowState()
 
 void DocumentViewport::commitZoomWindowGeometry()
 {
+    saveZoomWindowGeometry();
+}
+
+// v57: the bottom panel's "定位 Pn" button scrolls the page so the mapped
+// Zoom Box sits in the middle of the part of the viewport that the panel does
+// NOT cover. The box itself (page, position, size, Auto) is left untouched.
+void DocumentViewport::zoomWindowLocate()
+{
+    if (!m_document || m_document->isEdgeless()) return;
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    const int pageIdx = m_zoomWindowState.pageIndex;
+    if (pageIdx < 0 || pageIdx >= m_document->pageCount()) return;
+
+    stopZoomTouchInertia();
+    cancelZoomWindowTouchGesture();
+    if (m_gesture.isActive()) {
+        if (m_gesture.activeType == ViewportGestureState::Zoom)
+            endZoomGesture();
+        else
+            endPanGesture();
+    }
+    if (m_zoomStylusPanActive) {
+        m_zoomStylusPanActive = false;
+        if (m_zoomStylusPanDragging) {
+            m_zoomStylusPanDragging = false;
+            if (m_gesture.isActive()
+                && m_gesture.activeType == ViewportGestureState::Pan)
+                endPanGesture();
+        }
+        m_pointerActive = false;
+        m_activeSource = PointerEvent::Unknown;
+    }
+    m_zoomPencilTapPending = false;
+
+    const qreal zoom = qMax(0.01, m_zoomLevel);
+    const QRectF boxDoc(pagePosition(pageIdx) + m_zoomWindowState.box.topLeft(),
+                        m_zoomWindowState.box.size());
+    qreal visibleH = height();
+    if (m_zoomWindowPanel && m_zoomWindowPanel->isVisible())
+        visibleH = m_zoomWindowPanel->geometry().top();
+    visibleH = qBound(qMin(80.0, qreal(height())), visibleH, qreal(height()));
+
+    const QPointF target(boxDoc.center().x() - (width() * 0.5) / zoom,
+                         boxDoc.center().y() - (visibleH * 0.5) / zoom);
+    m_panOffset = target;
+    clampPanOffset();
+
+    // Pin the current page to the mapped page instead of letting the
+    // viewport-centre heuristic re-target the Zoom Window to a neighbour.
+    if (m_currentPageIndex != pageIdx) {
+        m_currentPageIndex = pageIdx;
+        emit currentPageChanged(m_currentPageIndex);
+        emit undoAvailableChanged(canUndo());
+        emit redoAvailableChanged(canRedo());
+        if (m_currentTool == ToolType::Highlighter)
+            updateHighlighterCursor();
+    }
+    update();
+    emit panChanged(m_panOffset);
+    emitScrollFractions();
+    onScrollActivity(true);
+    syncZoomWindowState();
+}
+
+// v57: Palm rejection flag with self-healing on iOS. The viewport only sees
+// Pencil events routed through its own pipeline; if a Release lands on another
+// widget or is dropped, UIKit's native stylus count still tells us the Pencil
+// is off the glass, so fingers can never stay blocked until an app restart.
+bool DocumentViewport::isStylusContactActive()
+{
+    if (!m_stylusContactActive) return false;
+#ifdef Q_OS_IOS
+    if (IOSTouchTracker::isInstalled()
+        && IOSTouchTracker::getNativeStylusCount() == 0) {
+        notifyStylusContactEnded();
+        return false;
+    }
+#endif
+    return true;
+}
+
+void DocumentViewport::notifyStylusContactEnded()
+{
+    m_stylusContactActive = false;
+    m_zoomPencilTapPending = false;
+    if (m_zoomStylusPanActive) {
+        m_zoomStylusPanActive = false;
+        if (m_zoomStylusPanDragging) {
+            m_zoomStylusPanDragging = false;
+            if (m_gesture.isActive()
+                && m_gesture.activeType == ViewportGestureState::Pan)
+                endPanGesture();
+        }
+        m_pointerActive = false;
+        m_activeSource = PointerEvent::Unknown;
+    }
+    if (m_zoomBoxHandleDragging) {
+        m_zoomBoxHandleDragging = false;
+        m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+        saveZoomWindowGeometry();
+    }
+}
+
+// v57: centre the Zoom Box on the page point where the Apple Pencil tapped.
+// A tap on another visible page moves the mapping to that page, keeping the
+// box's page fractions so different page sizes scale alike.
+void DocumentViewport::placeZoomBoxAtTap(const PageHit& hit)
+{
+    if (!m_document || m_document->isEdgeless()) return;
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    if (!hit.valid()) return;
+    const int pageIdx = hit.pageIndex;
+    if (pageIdx < 0 || pageIdx >= m_document->pageCount()) return;
+    const QPointF point = hit.pagePoint;
+
+    if (pageIdx == m_zoomWindowState.pageIndex) {
+        m_zoomWindowState.box = ZoomWindowLogic::centeredBoxAt(m_zoomWindowState, point);
+        ZoomWindowLogic::normalize(m_zoomWindowState);
+        ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+        if (m_zoomWindowPanel)
+            m_zoomWindowPanel->setAdvanceHighlighted(false);
+        syncZoomWindowState();
+        saveZoomWindowGeometry();
+        return;
+    }
+
+    Page* page = m_document->page(pageIdx);
+    if (!page) return;
+    const qreal pageW = page->size.width();
+    const qreal pageH = page->size.height();
+    if (pageW <= 0.0 || pageH <= 0.0) return;
+
+    const QRectF frac = ZoomWindowLogic::boxFractions(m_zoomWindowState);
+    const bool autoAdvance = m_zoomWindowState.autoAdvance;
+    const qreal defW = m_zoomWindowState.defaultWidthFraction;
+    const qreal defH = m_zoomWindowState.defaultHeightFraction;
+    const qreal lineStep = qBound(8.0, qreal(page->lineSpacing), 256.0);
+
+    ZoomWindowLogic::State ns = ZoomWindowLogic::initialState(
+        pageIdx, pageW, pageH, lineStep, defW, defH);
+    ns.autoAdvance = autoAdvance;
+    QSizeF boxSize = ns.box.size();
+    if (frac.isValid())
+        boxSize = QSizeF(frac.width() * pageW, frac.height() * pageH);
+    ns.box = ZoomWindowLogic::centeredBoxWithSize(ns, boxSize, point);
+    ZoomWindowLogic::normalize(ns);
+    ZoomWindowLogic::clampBoxToPage(ns);
+    m_zoomWindowState = ns;
+
+    // A drag in flight on the old page belongs to the old mapping.
+    m_zoomBoxHandleDragging = false;
+    m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+    m_zoomPencilTapPending = false;
+    if (m_zoomWindowPanel)
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
+    syncZoomWindowState();
     saveZoomWindowGeometry();
 }
 
@@ -11336,6 +11576,7 @@ void DocumentViewport::retargetZoomWindowToCurrentPage()
     // A drag that was in flight belongs to the old page.
     m_zoomBoxHandleDragging = false;
     m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+    m_zoomPencilTapPending = false;
     if (m_zoomWindowPanel) m_zoomWindowPanel->setAdvanceHighlighted(false);
     syncZoomWindowState();
     update();
@@ -11638,9 +11879,10 @@ bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event)
     // Palm rejection: while the Apple Pencil is in contact the page ignores
     // fingers entirely. Keep swallowing until every finger of that sequence
     // has lifted so a palm cannot start panning the moment the Pencil lifts.
-    if (m_stylusContactActive) {
+    // isStylusContactActive() self-heals a lost Pencil Release on iOS.
+    if (isStylusContactActive()) {
         cancelZoomWindowTouchGesture();
-        m_zoomTouchMode = (type == QEvent::TouchEnd && fingerCount == 0)
+        m_zoomTouchMode = (type == QEvent::TouchEnd && pts.isEmpty())
                               ? ZoomTouchMode::None : ZoomTouchMode::Swallow;
         return true;
     }
@@ -11652,8 +11894,20 @@ bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event)
 
     if (type == QEvent::TouchBegin) {
         if (m_zoomTouchMode == ZoomTouchMode::Swallow) {
-            if (fingerCount == 0) m_zoomTouchMode = ZoomTouchMode::None;
-            return true;
+            // v57: recover from a swallowed sequence whose release was lost.
+            // Only when this new finger is the sole contact on the glass do
+            // we know the old palm/stylus sequence is gone; otherwise keep
+            // swallowing (multi-finger palm still landing).
+            const bool onlyThisFinger = pts.size() <= 1;
+#ifdef Q_OS_IOS
+            const bool nativeOnlyThisFinger =
+                IOSTouchTracker::getNativeTouchCount() <= 1;
+#else
+            const bool nativeOnlyThisFinger = true;
+#endif
+            if (!(onlyThisFinger && nativeOnlyThisFinger))
+                return true;
+            m_zoomTouchMode = ZoomTouchMode::None;
         }
         if (fingerCount >= 3) {
             cancelZoomWindowTouchGesture();
@@ -11748,21 +12002,26 @@ bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event)
 
     if (type == QEvent::TouchEnd) {
         if (m_zoomTouchMode == ZoomTouchMode::Swallow) {
-            if (fingerCount == 0) m_zoomTouchMode = ZoomTouchMode::None;
+            // Release is judged by this viewport's own touch points, not the
+            // global native count (which includes fingers on the toolbar).
+            if (pts.isEmpty()) m_zoomTouchMode = ZoomTouchMode::None;
             return true;
         }
         if (m_zoomTouchMode == ZoomTouchMode::Pinch) {
-            if (fingerCount >= 2) {
+            // v57: decide by this viewport's own remaining touch points, not
+            // the global native count (fingers on the panel/toolbar inflate
+            // it), so a gesture always ends when the page fingers lift.
+            if (pts.size() >= 2) {
                 QPointF a, b;
                 if (twoPos(pts, &a, &b)) updateZoomTouchPinch(a, b);
             } else {
                 endZoomTouchPinch();
-                if (fingerCount == 1) beginZoomTouchPan(singlePos(pts));
+                if (!pts.isEmpty()) beginZoomTouchPan(singlePos(pts));
             }
             return true;
         }
         if (m_zoomTouchMode == ZoomTouchMode::PagePan) {
-            if (fingerCount >= 1) {
+            if (!pts.isEmpty()) {
                 updateZoomTouchPan(singlePos(pts));
             } else {
                 endZoomTouchPan(true);
@@ -11771,7 +12030,7 @@ bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event)
         }
         if (m_zoomTouchMode == ZoomTouchMode::BoxMove
             || m_zoomTouchMode == ZoomTouchMode::BoxResize) {
-            if (fingerCount >= 1) {
+            if (!pts.isEmpty()) {
                 updateZoomBoxTouchDrag(singlePos(pts));
             } else {
                 endZoomBoxTouchDrag(true);

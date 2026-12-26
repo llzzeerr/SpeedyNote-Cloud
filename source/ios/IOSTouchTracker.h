@@ -62,6 +62,19 @@ bool getNativeTouchPositions(QPointF& pos1, QPointF& pos2);
  */
 bool getNativeTouchPosition(int index, QPointF& pos);
 
+/**
+ * @brief v57: Number of Apple Pencil touches currently in contact (0 or 1).
+ * Counts UITouchTypeStylus at the UIKit level regardless of which Qt widget
+ * receives the stylus events, so a lost Release can never leave the viewport
+ * stuck in palm-rejection mode.
+ */
+int getNativeStylusCount();
+
+/**
+ * @brief True once install() has swizzled UIApplication.sendEvent:.
+ */
+bool isInstalled();
+
 } // namespace IOSTouchTracker
 
 #endif // Q_OS_IOS

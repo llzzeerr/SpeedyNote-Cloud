@@ -42,6 +42,8 @@ class QHideEvent;
  *    centroid; the grip/header still resize the panel and press buttons. The
  *    Apple Pencil still writes, and finger input is ignored while it is down
  *    (palm rejection).
+ *  - v57: header gains a "定位 Pn" button that scrolls the viewport so the
+ *    mapped Zoom Box is visible above the panel (page number = mapped page).
  */
 class ZoomWindowPanel : public QWidget
 {
@@ -79,6 +81,7 @@ signals:
     void closed();
     void newLineRequested();
     void resetRequested();
+    void locateRequested();
     void panelFractionChanged(qreal fraction);
     void autoAdvanceChanged(bool enabled);
 
@@ -93,8 +96,10 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
-    enum class Button { None, AutoAdvance, NewLine, Reset, Close };
+    enum class Button { None, AutoAdvance, NewLine, Reset, Close, Locate };
     QRectF buttonRect(Button button) const;
+    QRectF locateRect() const;
+    QString locateLabel() const;
     Button buttonAt(const QPointF& pos) const;
     void handlePointer(PointerEvent::Type type, const QPointF& localPos,
                        qreal pressure, Qt::MouseButtons buttons,

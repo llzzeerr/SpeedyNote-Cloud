@@ -96,17 +96,19 @@ bool ToolbarButton::event(QEvent *event)
             // a Leave, so the :hover backdrop can stick after a tap. Clear it
             // explicitly for synthesized releases (real mice keep normal hover).
             auto* me = static_cast<QMouseEvent*>(event);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
             const bool synthesized = me->source() != Qt::MouseEventNotSynthesized;
-#else
-            const bool synthesized = me->source() != Qt::MouseEventNotSynthesized;
-#endif
+            // v57: let QPushButton handle the release FIRST. Clearing
+            // setDown(false) before the base call made QAbstractButton's
+            // mouseReleaseEvent bail out ("if (!d->down) return;"), so a
+            // finger tap on iPadOS never emitted clicked() while a double tap
+            // (different event path) did.
+            const bool handled = QPushButton::event(event);
             if (synthesized) {
                 setDown(false);
                 setAttribute(Qt::WA_UnderMouse, false);
                 update();
             }
-            break;
+            return handled;
         }
         default:
             break;
