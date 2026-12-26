@@ -307,7 +307,18 @@ void ZoomWindowPanel::tabletEvent(QTabletEvent* event)
     event->accept();
 }
 
-void ZoomWindowPanel::touchEvent(QTouchEvent* event)
+bool ZoomWindowPanel::event(QEvent* event)
+{
+    const auto t = event->type();
+    if (t == QEvent::TouchBegin || t == QEvent::TouchUpdate
+        || t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
+        handleTouch(static_cast<QTouchEvent*>(event));
+        return true;
+    }
+    return QWidget::event(event);
+}
+
+void ZoomWindowPanel::handleTouch(QTouchEvent* event)
 {
     const auto points = event->points();
     if (points.isEmpty()) {

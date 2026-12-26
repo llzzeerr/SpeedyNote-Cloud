@@ -50,12 +50,12 @@ signals:
     void autoAdvanceChanged(bool enabled);
 
 protected:
+    bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
-    void touchEvent(QTouchEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
 private:
@@ -65,6 +65,7 @@ private:
     void handlePointer(PointerEvent::Type type, const QPointF& localPos,
                        qreal pressure, Qt::MouseButtons buttons,
                        PointerEvent::Source source, bool isEraser);
+    void handleTouch(QTouchEvent* event);
     void drawControlButton(QPainter& painter, Button button,
                            const QString& label, bool active = false) const;
 
