@@ -3,8 +3,8 @@
 
 #include <QPointer>
 #include <QWidget>
-#include "core/DocumentViewport.h"
-#include "core/ZoomWindowLogic.h"
+#include "../../core/DocumentViewport.h"
+#include "../../core/ZoomWindowLogic.h"
 
 class QMouseEvent;
 class QPaintEvent;
