@@ -6931,7 +6931,7 @@ public:
             return fail("box cannot sit flush against the bottom-right page edge");
 
         // ---- Mapping round-trip and blue-zone trigger at 60%.
-        const QSizeF win(640, 360);
+        const QSizeF win(900, 420);
         const qreal mag = magnification(win, s);
         if (mag <= 1.0) return fail("zoom window did not magnify");
         const QRectF r = renderedBox(win, s);
