@@ -453,7 +453,7 @@ inline void scaledBoxAround(const State& s, const QSizeF& windowSize,
 {
     if (!outBox) return;
     if (!isValid(s)) { *outBox = s.box; return; }
-    const qreal scale = (zoomScale > 0.01 && zoomScale < 100.0) ? zoomScale : 1.0;
+    const qreal scale = zoomScale > 0.01 ? zoomScale : 1.0;
     const qreal pageW = s.pageWidth > 0.0 ? s.pageWidth : s.box.width();
     const qreal pageH = s.pageHeight > 0.0 ? s.pageHeight : s.box.height();
     const qreal minW = s.pageWidth > 0.0
