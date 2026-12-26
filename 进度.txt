@@ -1806,3 +1806,11 @@ docs/latest.json 更新为 v1.6.3-v49。
      m_deferringClose，避免对话框在延迟期内被销毁后污染后续实例。
    - DocumentViewport::showEvent 清理 m_touchSequenceOnChild / m_laserTouchActive /
      m_laserStylusDown，避免隐藏期间丢失 TouchEnd 导致输入状态卡住。
+
+【v50 发布完成】
+CI：Linux 单测 67 passed / 0 failed（testLaserTabletPointerEvent PASSED）；分支预校验 iPadOS、macOS arm64/x86_64 均 success
+（按用户要求本轮本地零编译）。tag v1.6.3-v50 五平台：Linux / Windows / iPadOS / macOS / Android 全部一次 success，
+无失败重跑。release v1.6.3-v50 已写入完整说明与 11 个资产的 SHA-256；Publish download manifest 已将
+docs/latest.json 更新为 v1.6.3-v50（main 提交 d531918）。
+本机 macOS 应用未替换（v49 时正常退出 /Applications/SpeedyNote.app 返回 -128，未强杀；v50 主要修复 iPadOS，
+如需更新桌面版可手动退出后安装 SpeedyNote_v1.6.3-v50_macOS_x86_64.dmg）。
