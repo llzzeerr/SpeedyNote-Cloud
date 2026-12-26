@@ -2057,3 +2057,41 @@ I. v55 Zoom Window 重构（commit 90902c6，本地零编译；用户批准审�
    - iPadOS 预校验构建 run 51973555209 success，artifact SpeedyNote-1.6.3-iPadOS（80,221,770 bytes），
      待用户在 iPad SideStore 实测确认后再决定是否打 v1.6.3-v55 tag 发布五平台。
    - 仍未定位：工具栏 Zoom Window 映射按钮残影（等用户截图/复现）；Mac 本机 App 仍是旧版待更新。
+
+J. v56 Zoom Window 手势统一 + Nightly 渠道与双版本下载网页（2026-12-27）：
+   - 代码 commit d0401cb（含文档同步 8d822f8），本地零编译，全部走 GitHub Actions。
+   - 双指缩放恢复：DocumentViewport 自有 ZoomTouchMode 状态机（handleZoomWindowTouch）接管
+     Zoom Window 可见时的页面触摸：单指框内拖框/手柄缩放（5px 起步）、框外平移+惯性（16ms 定时器、
+     0.92 摩擦）、第二指转页面捏合（10% 激活、0.7% 死区、0.6/0.4 平滑）、三指取消并 Swallow、
+     TouchCancel/隐藏/失活/关窗全部清理状态。
+   - 笔宽统一页面单位：删除 m_zoomWindowWidthScale 及 1/mag 缩放（底窗与直接写粗细一致）。
+   - 底窗 ZoomWindowPanel：内容区单指拖动（ContentPan）、双指捏合缩放映射框（Pinch，调用
+     ZoomWindowLogic::scaledBoxAround，10% 激活、0.65/0.35 平滑）、握条/标题栏手指可用、三指取消；
+     改框走 viewport->setZoomWindowState 同步页面映射框与重绘，结束 commitZoomWindowGeometry 保存。
+   - Apple Pencil：Zoom Window 可见时，Pencil 在框内/手柄拖框缩放，框外拖动页面（m_zoomStylusPanActive，
+     updatePanGesture，YAxisOnly 时 X 归零）；真实鼠标同样支持。
+   - 掌托防误触：Stylus 接触期间 m_stylusContactActive=true，页面与底窗吞掉手指直到该序列全部抬起；
+     iOS IOSTouchTracker 只统计 UITouchTypeDirect 手指（不再把 Pencil 算作第二指），新增
+     getNativeTouchPosition(0/1) 供单/双指位置回退。
+   - 激光笔进底窗：LaserOverlay::paintBeamsMapped 映射到页面坐标，renderPageRegionImage 按 1/zoomLevel
+     宽度绘制，底窗同步刷新。
+   - 工具栏 Zoom Window 图标两态显式 pixmap（激活蓝色不透明 / 未激活灰色 alpha170+填充28）+
+     refreshZoomWindowButton（setDown(false)、清 WA_UnderMouse、unpolish/polish、update），
+     ToolbarButton 遇合成 MouseButtonRelease 清 pressed/hover；修暗态残留。
+   - 单测：新增 scaledBoxAround 断言（2x 等比、锚点不动、1x 平移、100x 钳到 20%×6%）；修复 scale
+     上限 100 的 `< 100.0` 判断导致 100x 退回 1x。Linux 单测 run 51981028228 = 70 passed / 0 failed；
+     首次 run 51979979746 编译失败（hideEvent 插入破坏 if 括号）与 run 51980483596 1 failed 均已修。
+   - Nightly release：tag `nightly-20261227`（指向 d0401cb），五个 build-*.yml 全部 success
+     （macOS 51981539136、iPadOS 51981539061、Linux 51981539099、Windows 51981539105、Android 51981539095），
+     prerelease=true、11 个资产（含 SpeedyNote_1.6.3.ipa 46,248,022 bytes、iphoneos deb、mac arm64/x86_64 dmg、
+     android arm32/arm64 apk、win amd64/arm64 exe、linux amd64/arm64 deb + x86_64 rpm）；GitHub latest 仍是
+     稳定版 v1.6.3-v54。
+   - 下载网页 `https://llzzeerr.github.io/SpeedyNote-Cloud/`（main/docs，commit 67aa32c 等）：
+     重做为稳定版 + Nightly 双卡片，自动识别平台/架构给主下载按钮 + 列出各平台安装包（推荐高亮），
+     读取同源 latest.json / nightly.json（回退 GitHub API）。
+   - 清单工作流 publish-latest-json.yml：同时生成 docs/latest.json（最新非 prerelease）与
+     docs/nightly.json（最新 nightly-* prerelease），格式 {tag,publishedAt,assets:[{name,size}]}；
+     因构建用 GITHUB_TOKEN 创建 release 不会触发 release 事件，新增 workflow_run（五个 build 完成即刷新）
+     + 每 15 分钟 schedule + workflow_dispatch；已实测 main 16cd7d9 的 nightly.json 为 11 资产，
+     Pages 线上两清单均可访问。
+   - 待用户实测：Nightly IPA 安装后双指缩放/底窗拖捏/Pencil 拖页/激光笔/工具栏图标两态；Mac 本机 App 更新待确认。
