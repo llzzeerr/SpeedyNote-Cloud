@@ -3,6 +3,7 @@
 #include "core/Page.h"
 #include "core/ShortcutManager.h"
 #include "core/DocumentViewport.h"
+#include "ui/panels/ZoomWindowPanel.h"
 #include "core/NotebookLibrary.h"
 #include "objects/TextBoxObject.h"
 #ifdef Q_OS_IOS
@@ -440,6 +441,12 @@ void ControlPanelDialog::applyChanges()
     if (eraserAutoRevertCheck) {
         settings.setValue("eraser/autoRevertAfterDoubleTap",
                           eraserAutoRevertCheck->isChecked());
+    }
+
+    if (zoomWindowWidthSpin && zoomWindowHeightSpin) {
+        ZoomWindowPanel::saveDefaultBoxFractions(
+            zoomWindowWidthSpin->value() / 100.0,
+            zoomWindowHeightSpin->value() / 100.0);
     }
 
     // Laser pointer preferences (persisted + applied to every viewport).
@@ -1326,6 +1333,42 @@ void ControlPanelDialog::createToolsTab()
         laserLayout->addRow(laserHint);
 
         layout->addWidget(laserGroup);
+    }
+
+    // --- Zoom Window settings group (v55) ---
+    {
+        QGroupBox *zoomGroup = new QGroupBox(tr("Zoom Window"), toolsTab);
+        QFormLayout *zoomLayout = new QFormLayout(zoomGroup);
+
+        zoomWindowWidthSpin = new QSpinBox(zoomGroup);
+        zoomWindowWidthSpin->setRange(
+            qRound(ZoomWindowLogic::kMinDefaultWidthFraction * 100.0),
+            qRound(ZoomWindowLogic::kMaxDefaultWidthFraction * 100.0));
+        zoomWindowWidthSpin->setSuffix(tr(" %"));
+        zoomWindowWidthSpin->setValue(qRound(
+            ZoomWindowPanel::loadDefaultWidthFraction() * 100.0));
+        zoomLayout->addRow(tr("Default box width:"), zoomWindowWidthSpin);
+
+        zoomWindowHeightSpin = new QSpinBox(zoomGroup);
+        zoomWindowHeightSpin->setRange(
+            qRound(ZoomWindowLogic::kMinDefaultHeightFraction * 100.0),
+            qRound(ZoomWindowLogic::kMaxDefaultHeightFraction * 100.0));
+        zoomWindowHeightSpin->setSuffix(tr(" %"));
+        zoomWindowHeightSpin->setValue(qRound(
+            ZoomWindowPanel::loadDefaultHeightFraction() * 100.0));
+        zoomLayout->addRow(tr("Default box height:"), zoomWindowHeightSpin);
+
+        QLabel *zoomHint = new QLabel(
+            tr("Size of the Zoom Box (and magnified bottom window) as a percentage "
+               "of the current page width and height. The default is 23% wide and "
+               "12% high so it stays compact on A4, A5 and A6 PDFs alike. The reset "
+               "button in the Zoom Window header restores this default box."),
+            zoomGroup);
+        zoomHint->setWordWrap(true);
+        zoomHint->setStyleSheet("color: gray; font-size: 11px;");
+        zoomLayout->addRow(zoomHint);
+
+        layout->addWidget(zoomGroup);
     }
 
     // --- Eraser settings group ---

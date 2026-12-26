@@ -24,6 +24,9 @@
 #include "../ui/panels/LaserOverlay.h"
 #include "../ui/panels/ZoomWindowPanel.h"
 #include "../ui/widgets/ActionBarButton.h"
+#ifdef Q_OS_IOS
+#include "../ios/IOSTouchTracker.h"
+#endif
 
 // App-wide laser preference (defined out of line: nested struct with default
 // member initializers cannot be instantiated inside the enclosing class body).
@@ -5669,6 +5672,78 @@ bool DocumentViewport::event(QEvent* event)
         // (v53's single-finger box drag also broke after one move whenever a
         // second contact appeared: it cleared the drag flag and never
         // recovered until the finger was lifted.)
+        //
+        // v55: While the Zoom Window is open a single finger scrolls the page
+        // through this direct pan path, independent of TouchGestureHandler's
+        // state machine (on iPadOS the finger could grab the Zoom Box but the
+        // page did not move in v54). Two or more fingers are handed to the
+        // gesture handler for pinch-zoom / two-finger pan as usual.
+        if (isZoomWindowVisible()
+            && touchGestureMode() != TouchGestureMode::Disabled
+            && !m_touchSequenceOnChild) {
+            const auto& touchPts = SN_TOUCH_POINTS(touchEvent);
+            int fingerCount = touchPts.size();
+#ifdef Q_OS_IOS
+            fingerCount = qMax(fingerCount, IOSTouchTracker::getNativeTouchCount());
+#endif
+            if (event->type() == QEvent::TouchBegin) {
+                if (fingerCount >= 2 || m_zoomFingerTouchDelegated) {
+                    if (m_zoomFingerPanActive) {
+                        m_zoomFingerPanActive = false;
+                        endPanGesture();
+                    }
+                    m_zoomFingerTouchDelegated = true;
+                    // fall through to TouchGestureHandler (pinch / 2-finger pan)
+                } else if (!touchPts.isEmpty()) {
+                    m_zoomFingerPanActive = true;
+                    m_zoomFingerTouchDelegated = false;
+                    m_zoomFingerLastPos = SN_TP_POS(touchPts.first());
+                    beginPanGesture();
+                    event->accept();
+                    return true;
+                }
+            } else if (event->type() == QEvent::TouchUpdate) {
+                if (m_zoomFingerPanActive) {
+                    if (fingerCount >= 2) {
+                        m_zoomFingerPanActive = false;
+                        endPanGesture();
+                        m_zoomFingerTouchDelegated = true;
+                        // fall through to the gesture handler
+                    } else if (!touchPts.isEmpty()) {
+                        const QPointF cur = SN_TP_POS(touchPts.first());
+                        const QPointF delta = cur - m_zoomFingerLastPos;
+                        m_zoomFingerLastPos = cur;
+                        QPointF panDelta = -delta / qMax(0.01, m_zoomLevel);
+                        if (touchGestureMode() == TouchGestureMode::YAxisOnly)
+                            panDelta.setX(0);
+                        updatePanGesture(panDelta);
+                        event->accept();
+                        return true;
+                    }
+                } else if (!m_zoomFingerTouchDelegated && fingerCount == 1
+                           && !touchPts.isEmpty()) {
+                    // Single-finger sequence whose TouchBegin was swallowed
+                    // elsewhere: adopt it on the first move.
+                    m_zoomFingerPanActive = true;
+                    m_zoomFingerLastPos = SN_TP_POS(touchPts.first());
+                    beginPanGesture();
+                    event->accept();
+                    return true;
+                }
+            } else if (event->type() == QEvent::TouchEnd
+                       || event->type() == QEvent::TouchCancel) {
+                const bool wasPanning = m_zoomFingerPanActive;
+                if (wasPanning) {
+                    m_zoomFingerPanActive = false;
+                    endPanGesture();
+                }
+                m_zoomFingerTouchDelegated = false;
+                if (wasPanning) {
+                    event->accept();
+                    return true;
+                }
+            }
+        }
 
 #if !defined(Q_OS_IOS)
         // Laser pointer: a single finger paints temporary ink on non-iOS
@@ -6861,20 +6936,34 @@ void DocumentViewport::handlePointerPress(const PointerEvent& pe)
 {
     if (!m_document) return;
 
-    // v53: Zoom Window page gesture mode. The Zoom Box (interior = move,
-    // eight handles/edges = resize) is the only thing the pointer can grab
-    // on the page; outside the box pointer/Apple Pencil input is swallowed so
-    // it can never draw while the Zoom Window is open.
+    // v53/v55: Zoom Window page gesture mode. The Zoom Box (interior = move,
+    // eight handles/edges = resize) can only be grabbed by Apple Pencil or a
+    // real mouse; the page itself takes no ink while the Zoom Window is open.
+    // A finger never drags the box (on iPadOS a finger touch can surface as a
+    // Mouse event, so a Mouse press is only trusted when no native touch is
+    // active); finger scrolling is handled in the touch branch of event().
     if (!m_forwardingZoomWindowEvent && isZoomWindowVisible()) {
-        int handle = ZoomWindowLogic::HandleNone;
-        if (hitZoomWindowHandle(pe.viewportPos, handle)) {
-            m_zoomBoxHandle = handle;
-            m_zoomBoxHandleDragging = true;
-            m_zoomBoxDragStartPage = viewportToPage(pe.viewportPos).pagePoint;
-            m_zoomBoxDragStartRect = m_zoomWindowState.box;
-            m_pointerActive = true;
-            m_activeSource = pe.source;
-            return;
+        bool allowBoxDrag = false;
+        if (pe.source == PointerEvent::Stylus) {
+            allowBoxDrag = true;
+        } else if (pe.source == PointerEvent::Mouse) {
+#ifdef Q_OS_IOS
+            allowBoxDrag = IOSTouchTracker::getNativeTouchCount() == 0;
+#else
+            allowBoxDrag = true;
+#endif
+        }
+        if (allowBoxDrag) {
+            int handle = ZoomWindowLogic::HandleNone;
+            if (hitZoomWindowHandle(pe.viewportPos, handle)) {
+                m_zoomBoxHandle = handle;
+                m_zoomBoxHandleDragging = true;
+                m_zoomBoxDragStartPage = viewportToPage(pe.viewportPos).pagePoint;
+                m_zoomBoxDragStartRect = m_zoomWindowState.box;
+                m_pointerActive = true;
+                m_activeSource = pe.source;
+                return;
+            }
         }
         return;
     }
@@ -11063,7 +11152,9 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
                 }
             }
             m_zoomWindowState = ZoomWindowLogic::initialState(
-                m_currentPageIndex, pageW, pageH, lineStep);
+                m_currentPageIndex, pageW, pageH, lineStep,
+                ZoomWindowPanel::loadDefaultWidthFraction(),
+                ZoomWindowPanel::loadDefaultHeightFraction());
             // Restore the last user-adjusted box (normalized page fractions).
             QRectF frac;
             if (ZoomWindowPanel::loadBoxFractions(&frac))
@@ -11086,6 +11177,11 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         m_zoomWindowPanel->setAdvanceHighlighted(false);
         m_zoomWindowWidthScale = 1.0;
         m_zoomBoxHandleDragging = false;
+        if (m_zoomFingerPanActive) {
+            m_zoomFingerPanActive = false;
+            endPanGesture();
+        }
+        m_zoomFingerTouchDelegated = false;
         emit zoomWindowVisibilityChanged(false);
     }
     update();
@@ -11176,6 +11272,11 @@ void DocumentViewport::zoomWindowNewLine()
 void DocumentViewport::zoomWindowResetBox()
 {
     if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    // v55: pick up the latest user defaults from the Control Panel.
+    m_zoomWindowState.defaultWidthFraction =
+        ZoomWindowPanel::loadDefaultWidthFraction();
+    m_zoomWindowState.defaultHeightFraction =
+        ZoomWindowPanel::loadDefaultHeightFraction();
     ZoomWindowLogic::resetBoxToDefault(m_zoomWindowState);
     if (m_zoomWindowPanel)
         m_zoomWindowPanel->setAdvanceHighlighted(false);
@@ -11212,10 +11313,12 @@ void DocumentViewport::retargetZoomWindowToCurrentPage()
 
     const QRectF frac = ZoomWindowLogic::boxFractions(m_zoomWindowState);
     const bool autoAdvance = m_zoomWindowState.autoAdvance;
+    const qreal defW = m_zoomWindowState.defaultWidthFraction;
+    const qreal defH = m_zoomWindowState.defaultHeightFraction;
     const qreal lineStep = qBound(8.0, qreal(page->lineSpacing), 256.0);
 
     m_zoomWindowState = ZoomWindowLogic::initialState(
-        m_currentPageIndex, pageW, pageH, lineStep);
+        m_currentPageIndex, pageW, pageH, lineStep, defW, defH);
     m_zoomWindowState.autoAdvance = autoAdvance;
     if (frac.isValid())
         ZoomWindowLogic::applyBoxFractions(m_zoomWindowState, frac);
@@ -21965,8 +22068,15 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
         const QPointF pageOrigin = pagePosition(pageIndex);
         const QRectF tileLocalVp = visibleRect().translated(-pageOrigin);
         QRectF focusRect;
-        const VectorLayer::RenderTier tier =
-            chooseRenderTier(pageSize, tileLocalVp, &focusRect);
+        VectorLayer::RenderTier tier = VectorLayer::RenderTier::Direct;
+        if (m_regionRenderActive) {
+            // v55: Zoom Window offscreen render. Draw only the requested
+            // page slice directly at the destination scale (crisp ink, no
+            // viewport-sized caches or cache eviction).
+            focusRect = m_regionRenderRect.adjusted(-8.0, -8.0, 8.0, 8.0);
+        } else {
+            tier = chooseRenderTier(pageSize, tileLocalVp, &focusRect);
+        }
 
         for (int layerIdx = 0; layerIdx < page->layerCount(); ++layerIdx) {
             VectorLayer* layer = page->layer(layerIdx);
@@ -21975,8 +22085,10 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
             if (layerIsVisible) {
                 // When we won't draw from the capped pixmap this paint, free it
                 // outright - holding a 4096^2 pixmap per layer per page burns
-                // ~67 MB without serving any frame.
-                if (tier != VectorLayer::RenderTier::Capped &&
+                // ~67 MB without serving any frame. (Never while rendering the
+                // Zoom Window slice: it must not evict the viewport's caches.)
+                if (!m_regionRenderActive
+                    && tier != VectorLayer::RenderTier::Capped &&
                     layer->hasStrokeCacheAllocated()) {
                     layer->releaseStrokeCache();
                 }
@@ -22019,19 +22131,69 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
     
     }
     
-    // 5. Render text selection overlay (Phase A: Highlighter tool)
-    if (m_currentTool == ToolType::Highlighter) {
-        renderTextSelectionOverlay(painter, pageIndex);
+    // 5/5b/6: Overlays and the page border belong to the on-screen canvas,
+    // not to the plain page slice the Zoom Window magnifies.
+    if (!m_regionRenderActive) {
+        // 5. Render text selection overlay (Phase A: Highlighter tool)
+        if (m_currentTool == ToolType::Highlighter) {
+            renderTextSelectionOverlay(painter, pageIndex);
+        }
+        
+        // 5b. Render PDF search match highlights
+        renderSearchMatchesOverlay(painter, pageIndex);
+        
+        // 6. Draw page border (optional, for visual separation)
+        // CUSTOMIZABLE: Page border color (theme setting)
+        // The border does not need to be redrawn every time the page is rendered. 
+        painter.setPen(QPen(QColor(180, 180, 180), 1.0 / m_zoomLevel));  // Light gray border
+        painter.drawRect(pageRect);
     }
-    
-    // 5b. Render PDF search match highlights
-    renderSearchMatchesOverlay(painter, pageIndex);
-    
-    // 6. Draw page border (optional, for visual separation)
-    // CUSTOMIZABLE: Page border color (theme setting)
-    // The border does not need to be redrawn every time the page is rendered. 
-    painter.setPen(QPen(QColor(180, 180, 180), 1.0 / m_zoomLevel));  // Light gray border
-    painter.drawRect(pageRect);
+}
+
+// v55: Render a page-local rectangle into an image of pxSize for the Zoom
+// Window. The bottom panel and the on-page Zoom Box share this exact region,
+// so what is written in the window lands precisely where it is shown, and it
+// works no matter where the page sits in the viewport (or how it is clipped).
+QImage DocumentViewport::renderPageRegionImage(int pageIndex,
+                                               const QRectF& pageRect,
+                                               const QSize& pxSize)
+{
+    if (!m_document || pxSize.width() <= 0 || pxSize.height() <= 0
+        || pageRect.width() <= 1.0 || pageRect.height() <= 1.0)
+        return QImage();
+    if (pageIndex < 0 || pageIndex >= m_document->pageCount()) return QImage();
+    Page* page = m_document->page(pageIndex);
+    if (!page) return QImage();
+
+    QImage image(pxSize, QImage::Format_RGB32);
+    if (image.isNull()) return image;
+    image.fill(paperColorForPage(page));
+
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const qreal sx = pxSize.width() / pageRect.width();
+    const qreal sy = pxSize.height() / pageRect.height();
+    painter.scale(sx, sy);
+    painter.translate(-pageRect.left(), -pageRect.top());
+
+    const bool prevRegion = m_regionRenderActive;
+    const QRectF prevRect = m_regionRenderRect;
+    m_regionRenderActive = true;
+    m_regionRenderRect = pageRect;
+    renderPage(painter, page, pageIndex);
+    m_regionRenderActive = prevRegion;
+    m_regionRenderRect = prevRect;
+
+    // Include the still-uncommitted stroke (the panel writes into this page).
+    if (m_isDrawing && m_activeDrawingPage == pageIndex
+        && !m_currentStroke.points.isEmpty()) {
+        painter.save();
+        VectorLayer::renderStroke(painter, m_currentStroke);
+        painter.restore();
+    }
+    painter.end();
+    return image;
 }
 
 // ===== Edgeless Mode Rendering (Phase E2) =====
@@ -22679,11 +22841,6 @@ void DocumentViewport::updateCurrentPageIndex()
         }
     }
 
-    // v54: the panel's magnified snapshot depends on the current pan/zoom.
-    // Every scroll/zoom path funnels through here, so refresh it or the
-    // bottom window keeps showing the canvas as it looked before scrolling.
-    if (m_zoomWindowPanel && m_zoomWindowPanel->isVisible())
-        m_zoomWindowPanel->update();
 }
 
 void DocumentViewport::emitScrollFractions()

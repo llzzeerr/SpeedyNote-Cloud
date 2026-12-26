@@ -1,7 +1,6 @@
 #ifndef ZOOMWINDOWPANEL_H
 #define ZOOMWINDOWPANEL_H
 
-#include <QImage>
 #include <QPointF>
 #include <QPointer>
 #include <QRect>
@@ -28,11 +27,15 @@ class QPainter;
  * page-local coordinates and forwarded to DocumentViewport's normal stroke
  * pipeline, so ink is saved, undoable and exported like any other stroke.
  *
- * v53 (approved r2 prototype):
+ * v55:
+ *  - The magnified image is rendered straight from the page region the Zoom
+ *    Box covers (DocumentViewport::renderPageRegionImage), so the bottom
+ *    window and the page's Zoom Box always show the exact same rectangle,
+ *    independent of viewport clipping, scrolling or device pixel ratio.
  *  - Drag the top grip strip to resize the panel height (30%-60% of the
  *    viewport, default 50%); persisted across sessions.
- *  - Header keeps only Auto, wrap icon, reset icon and close; Return Height
- *    text buttons are gone.
+ *  - Header keeps only Auto, wrap icon, reset icon and close. The title shows
+ *    only the magnification (no "N lines", since templates vary).
  *  - On iPadOS only the Apple Pencil writes here; a finger still operates the
  *    grip and header buttons.
  */
@@ -41,13 +44,6 @@ class ZoomWindowPanel : public QWidget
     Q_OBJECT
 
 public:
-    /// v54: Render the viewport canvas region `src` (viewport logical coords)
-    /// into an opaque RGB image of device pixels at scale `dpr`. Child widgets
-    /// are excluded so this panel (a child of the viewport) can never recurse
-    /// back into its own paintEvent. The scale is applied explicitly, so the
-    /// blit does not depend on Qt's implicit high-DPI pixmap source rects.
-    static QImage renderViewportRegion(DocumentViewport* viewport,
-                                       const QRect& src, qreal dpr);
     explicit ZoomWindowPanel(DocumentViewport* viewport, QWidget* parent = nullptr);
 
     void setState(const ZoomWindowLogic::State& state);
@@ -69,6 +65,10 @@ public:
     static void saveAutoAdvance(bool enabled);
     static qreal loadPanelFraction();
     static void savePanelFraction(qreal fraction);
+    /// v55: default Zoom Box size (page fractions) configured in Control Panel.
+    static qreal loadDefaultWidthFraction();
+    static qreal loadDefaultHeightFraction();
+    static void saveDefaultBoxFractions(qreal widthFraction, qreal heightFraction);
 
 signals:
     void stateChanged(const ZoomWindowLogic::State& state);

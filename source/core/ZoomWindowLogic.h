@@ -15,13 +15,16 @@
  * marks the region being written into. Ink entered in the panel is mapped into
  * page-local coordinates and goes through the normal document stroke pipeline.
  *
- * v53 rules (approved via zoom-window-v53-review.html r2):
+ * v55 rules:
  *  - The Zoom Box may sit flush against any page edge (no page margin).
- *  - Default box: 86% of page width, ~18.3% of page height rounded to whole
- *    ruled lines (at least 4 lines), centred horizontally.
+ *  - Default box: 23% of page width x 12% of page height, centred
+ *    horizontally near the upper third; independent of ruling / line spacing
+ *    (user-configurable in the Control Panel). Minimum size while resizing is
+ *    20% page width x 6% page height.
+ *  - Resizing is free (no ruled-line snapping; templates vary and may have
+ *    no lines at all).
  *  - Wrapping advances by the FULL box height, so the next window starts at
  *    the old box's bottom edge and never overlaps the previous screen.
- *  - Height resizing snaps to whole ruled lines (minimum one line).
  *  - Auto-advance: ink crossing 60% of the box width enters the blue zone;
  *    on pen-up the box shifts right (keeping the point at ~58% of the new
  *    box) or wraps to the next screen; at the page bottom it stays put.
@@ -44,11 +47,21 @@ enum ResizeHandle {
 };
 
 inline constexpr qreal kDefaultTriggerFraction = 0.60;
-inline constexpr qreal kDefaultWidthFraction  = 0.86;  // fallback (unknown page size)
+// v55: Default Zoom Box is a small fraction of the page (width 23%, height
+// 12%), independent of ruling / line spacing. Pages differ (A4 / A5 / A6, or
+// templates without lines), so the user can change these defaults in the
+// Control Panel; the box is centred horizontally near the upper third.
+inline constexpr qreal kDefaultWidthFraction  = 0.23;
+inline constexpr qreal kDefaultHeightFraction = 0.12;
 inline constexpr qreal kDefaultTopFraction    = 0.323;
-inline constexpr qreal kDefaultHeightFraction = 0.183;
-inline constexpr qreal kMinWidthFraction      = 0.52;
-inline constexpr qreal kMinHeightLines        = 1.0;
+// Resize floor relative to the page (free resize, no line snapping).
+inline constexpr qreal kMinWidthFraction       = 0.20;
+inline constexpr qreal kMinHeightFraction      = 0.06;
+// Accepted range for the user-configurable defaults (Control Panel).
+inline constexpr qreal kMinDefaultWidthFraction  = 0.10;
+inline constexpr qreal kMaxDefaultWidthFraction  = 0.90;
+inline constexpr qreal kMinDefaultHeightFraction = 0.04;
+inline constexpr qreal kMaxDefaultHeightFraction = 0.60;
 
 inline constexpr qreal kPanelMinFraction     = 0.30;
 inline constexpr qreal kPanelMaxFraction     = 0.60;
@@ -59,24 +72,14 @@ inline constexpr qreal kPanelDefaultFraction = 0.50;
 // so magnification, mapping and the snapshot all agree on this content rect.
 inline constexpr qreal kWindowContentTop     = 44.0;
 
-/// Page-width bands (page logical px at 96 dpi: A4 ~793, A5 ~560, A6 ~397).
-/// v54: default box geometry follows the PDF page size instead of one fixed
-/// fraction for every paper: wider sheets get a narrower relative box and
-/// fewer lines, so A4 / A5 / A6 notebooks all open with a sensible box.
-inline qreal defaultWidthFractionForPage(qreal pageWidth)
+inline qreal clampDefaultWidthFraction(qreal f)
 {
-    if (pageWidth >= 680.0) return 0.55;   // A4 and larger
-    if (pageWidth >= 470.0) return 0.65;   // A5 (~560 px)
-    return 0.78;                           // A6 and smaller (~397 px)
+    return qBound(kMinDefaultWidthFraction, f, kMaxDefaultWidthFraction);
 }
 
-/// Default number of ruled lines in the box: ~11.5% of the page height,
-/// rounded to whole lines and clamped to 2..4 lines.
-inline int defaultBoxLines(qreal pageHeight, qreal lineStep)
+inline qreal clampDefaultHeightFraction(qreal f)
 {
-    const qreal step = qBound(4.0, lineStep, 400.0);
-    if (pageHeight <= 0.0) return 4;
-    return qBound(2, qRound(pageHeight * 0.115 / step), 4);
+    return qBound(kMinDefaultHeightFraction, f, kMaxDefaultHeightFraction);
 }
 
 struct State {
@@ -87,6 +90,10 @@ struct State {
     qreal triggerFraction = kDefaultTriggerFraction; ///< Blue zone begins here
     qreal pageWidth = 0.0;       ///< Page size in page-local units (0 = unbounded)
     qreal pageHeight = 0.0;
+    // v55: User-configurable defaults (fractions of page width / height),
+    // applied by resetBoxToDefault() and kept across page changes.
+    qreal defaultWidthFraction = kDefaultWidthFraction;
+    qreal defaultHeightFraction = kDefaultHeightFraction;
 };
 
 inline bool isValid(const State& s)
@@ -113,10 +120,9 @@ inline qreal minBoxWidth(const State& s)
 
 inline qreal minBoxHeight(const State& s)
 {
-    const qreal step = clamp(s.lineStep, 4.0, 400.0) * kMinHeightLines;
     if (s.pageHeight > 0.0)
-        return qMin(s.pageHeight, step);
-    return step;
+        return qMin(s.pageHeight, s.pageHeight * kMinHeightFraction);
+    return 30.0;
 }
 
 /// Clamp user-editable parameters into safe ranges.
@@ -124,6 +130,8 @@ inline void normalize(State& s)
 {
     s.lineStep = clamp(s.lineStep, 4.0, 400.0);
     s.triggerFraction = clamp(s.triggerFraction, 0.35, 0.85);
+    s.defaultWidthFraction = clampDefaultWidthFraction(s.defaultWidthFraction);
+    s.defaultHeightFraction = clampDefaultHeightFraction(s.defaultHeightFraction);
     if (s.box.width() < minBoxWidth(s)) s.box.setWidth(minBoxWidth(s));
     if (s.box.height() < minBoxHeight(s)) s.box.setHeight(minBoxHeight(s));
     if (s.box.width() < 2.0) s.box.setWidth(2.0);
@@ -143,23 +151,25 @@ inline void clampBoxToPage(State& s)
 }
 
 /**
- * @brief Default box for the page: width fraction follows the page width
- * band (A4 / A5 / A6), height is whole ruled lines (~11.5% page height,
- * 2..4 lines), centred horizontally near the upper third.
+ * @brief Default box for the page: width x defaultWidthFraction, height x
+ * defaultHeightFraction (v55: 23% / 12%), centred horizontally near the
+ * upper third. Independent of ruling / line spacing, because pages differ
+ * in size and many templates have no lines at all.
  */
-inline QRectF defaultBox(qreal pageWidth, qreal pageHeight, qreal lineStep)
+inline QRectF defaultBox(qreal pageWidth, qreal pageHeight,
+                         qreal defaultWidthFraction = kDefaultWidthFraction,
+                         qreal defaultHeightFraction = kDefaultHeightFraction)
 {
-    const qreal step = clamp(lineStep, 4.0, 400.0);
     if (pageWidth <= 0.0 || pageHeight <= 0.0) {
-        return QRectF(0.0, 0.0, step * 7.0, step * 4.0);
+        return QRectF(0.0, 0.0, 60.0, 30.0);
     }
 
-    qreal w = pageWidth * defaultWidthFractionForPage(pageWidth);
+    const qreal wf = clampDefaultWidthFraction(defaultWidthFraction);
+    const qreal hf = clampDefaultHeightFraction(defaultHeightFraction);
+    qreal w = pageWidth * wf;
+    qreal h = pageHeight * hf;
     w = clamp(w, qMin(pageWidth, pageWidth * kMinWidthFraction), pageWidth);
-
-    const int lines = defaultBoxLines(pageHeight, step);
-    qreal h = step * lines;
-    if (h > pageHeight) h = pageHeight;
+    h = clamp(h, qMin(pageHeight, pageHeight * kMinHeightFraction), pageHeight);
 
     const qreal x = (pageWidth - w) * 0.5;
     qreal y = pageHeight * kDefaultTopFraction;
@@ -169,23 +179,29 @@ inline QRectF defaultBox(qreal pageWidth, qreal pageHeight, qreal lineStep)
 
 /// Initial state for a page (default box, no saved geometry applied).
 inline State initialState(int pageIndex, qreal pageWidth, qreal pageHeight,
-                          qreal lineStep = 32.0)
+                          qreal lineStep = 32.0,
+                          qreal defaultWidthFraction = kDefaultWidthFraction,
+                          qreal defaultHeightFraction = kDefaultHeightFraction)
 {
     State s;
     s.pageIndex = pageIndex;
     s.pageWidth = pageWidth;
     s.pageHeight = pageHeight;
     s.lineStep = clamp(lineStep, 4.0, 400.0);
-    s.box = defaultBox(pageWidth, pageHeight, s.lineStep);
+    s.defaultWidthFraction = clampDefaultWidthFraction(defaultWidthFraction);
+    s.defaultHeightFraction = clampDefaultHeightFraction(defaultHeightFraction);
+    s.box = defaultBox(pageWidth, pageHeight,
+                       s.defaultWidthFraction, s.defaultHeightFraction);
     normalize(s);
     clampBoxToPage(s);
     return s;
 }
 
-/// Reset just the box to the default geometry for the existing page.
+/// Reset just the box to the state's saved default geometry for the page.
 inline void resetBoxToDefault(State& s)
 {
-    s.box = defaultBox(s.pageWidth, s.pageHeight, s.lineStep);
+    s.box = defaultBox(s.pageWidth, s.pageHeight,
+                       s.defaultWidthFraction, s.defaultHeightFraction);
     normalize(s);
     clampBoxToPage(s);
 }
@@ -358,11 +374,11 @@ inline bool advanceForPagePoint(const QPointF& pagePos, State& s,
  * @param startBox Box geometry at drag start.
  * @param dx,dy Pointer displacement in page-local units since drag start.
  *
- * Edges may reach the page border (0..page). Width never drops below the
- * minimum width; height never drops below one ruled line. Vertical resizing
- * snaps to whole ruled lines when within 25% of a line multiple. The result
- * is always clamped inside the page so a degenerate/off-page box cannot
- * occur (the source of the v52 crashes).
+ * Edges may reach the page border (0..page). Width never drops below 20% of
+ * the page width; height never drops below 6% of the page height. v55: the
+ * resize is completely free (no ruled-line snapping, since many templates
+ * have no lines and page sizes vary). The result is always clamped inside
+ * the page so a degenerate/off-page box cannot occur (source of v52 crashes).
  */
 inline QRectF resizedBox(const State& s, int handle, const QRectF& startBox,
                          qreal dx, qreal dy, bool* outClamped = nullptr)
@@ -374,11 +390,12 @@ inline QRectF resizedBox(const State& s, int handle, const QRectF& startBox,
 
     const qreal pageW = s.pageWidth > 0.0 ? s.pageWidth : 100000.0;
     const qreal pageH = s.pageHeight > 0.0 ? s.pageHeight : 100000.0;
-    const qreal minW = qMin(pageW, s.pageWidth > 0.0
-                                      ? s.pageWidth * kMinWidthFraction
-                                      : 60.0);
-    const qreal step = clamp(s.lineStep, 4.0, 400.0);
-    const qreal minH = qMin(pageH, step);
+    const qreal minW = s.pageWidth > 0.0
+                           ? qMin(pageW, s.pageWidth * kMinWidthFraction)
+                           : 60.0;
+    const qreal minH = s.pageHeight > 0.0
+                           ? qMin(pageH, s.pageHeight * kMinHeightFraction)
+                           : 30.0;
 
     if (handle & HandleW) l += dx;
     if (handle & HandleE) r += dx;
@@ -391,28 +408,6 @@ inline QRectF resizedBox(const State& s, int handle, const QRectF& startBox,
     if (handle & HandleE) r = clamp(r, l + minW, pageW);
     if (handle & HandleN) t = clamp(t, 0.0, b - minH);
     if (handle & HandleS) b = clamp(b, t + minH, pageH);
-
-    // Snap vertical size to whole ruled lines when close to a multiple.
-    // Do not snap back when the dragged edge is pinned to a page border:
-    // flush boxes must be able to reach 0 / pageHeight exactly.
-    if (handle & (HandleN | HandleS)) {
-        const bool pinnedN = (handle & HandleN) && t <= 0.0;
-        const bool pinnedS = (handle & HandleS) && b >= pageH - 0.01;
-        if (!pinnedN && !pinnedS) {
-            const qreal rawH = b - t;
-            const qreal snappedH = clamp(qreal(qRound(rawH / step)) * step,
-                                         minH, pageH);
-            if (snappedH != rawH && qAbs(rawH - snappedH) <= step * 0.25) {
-                if (handle & HandleS) {
-                    const qreal nb = t + snappedH;
-                    if (nb <= pageH) b = nb;
-                } else {
-                    const qreal nt = b - snappedH;
-                    if (nt >= 0.0) t = nt;
-                }
-            }
-        }
-    }
 
     const bool clamped = qAbs(l - rawL) > 0.5 || qAbs(r - rawR) > 0.5
                          || qAbs(t - rawT) > 0.5 || qAbs(b - rawB) > 0.5;

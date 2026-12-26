@@ -96,6 +96,9 @@ private:
     QSpinBox *laserWidthSpin = nullptr;
     QComboBox *laserFadeCombo = nullptr;
     QCheckBox *laserClearOnNextCheck = nullptr;
+    // v55: Zoom Window default box size (percent of page width / height).
+    QSpinBox *zoomWindowWidthSpin = nullptr;
+    QSpinBox *zoomWindowHeightSpin = nullptr;
     void createToolsTab();
 
     // === Theme tab ===

@@ -24,29 +24,6 @@ constexpr qreal kButtonHeight = 22.0;
 constexpr qreal kBlueZoneWidth = 42.0;
 }
 
-QImage ZoomWindowPanel::renderViewportRegion(DocumentViewport* viewport,
-                                             const QRect& src, qreal dpr)
-{
-    if (!viewport || !viewport->testAttribute(Qt::WA_WState_Created)
-        || src.width() <= 0 || src.height() <= 0) {
-        return QImage();
-    }
-    dpr = qMax(1.0, dpr);
-    const QSize pxSize(qMax(1, qRound(src.width() * dpr)),
-                       qMax(1, qRound(src.height() * dpr)));
-    QImage canvas(pxSize, QImage::Format_RGB32);
-    if (canvas.isNull()) return canvas;
-    canvas.fill(Qt::white);
-    // Explicit painter scale + children-free render: paints the viewport
-    // canvas into the whole image at dpr resolution and never recurses into
-    // child widgets (this panel included).
-    QPainter p(&canvas);
-    p.scale(dpr, dpr);
-    viewport->render(&p, QPoint(0, 0), QRegion(src),
-                     QWidget::DrawWindowBackground | QWidget::IgnoreMask);
-    p.end();
-    return canvas;
-}
 
 ZoomWindowPanel::ZoomWindowPanel(DocumentViewport* viewport, QWidget* parent)
     : QWidget(parent), m_viewport(viewport)
@@ -116,6 +93,32 @@ void ZoomWindowPanel::savePanelFraction(qreal fraction)
     QSettings settings("SpeedyNote", "App");
     settings.setValue("zoomWindow/panelFraction",
                       ZoomWindowLogic::clampPanelFraction(fraction));
+}
+
+qreal ZoomWindowPanel::loadDefaultWidthFraction()
+{
+    QSettings settings("SpeedyNote", "App");
+    return ZoomWindowLogic::clampDefaultWidthFraction(
+        settings.value("zoomWindow/defaultWidthFraction",
+                       ZoomWindowLogic::kDefaultWidthFraction).toDouble());
+}
+
+qreal ZoomWindowPanel::loadDefaultHeightFraction()
+{
+    QSettings settings("SpeedyNote", "App");
+    return ZoomWindowLogic::clampDefaultHeightFraction(
+        settings.value("zoomWindow/defaultHeightFraction",
+                       ZoomWindowLogic::kDefaultHeightFraction).toDouble());
+}
+
+void ZoomWindowPanel::saveDefaultBoxFractions(qreal widthFraction,
+                                              qreal heightFraction)
+{
+    QSettings settings("SpeedyNote", "App");
+    settings.setValue("zoomWindow/defaultWidthFraction",
+                      ZoomWindowLogic::clampDefaultWidthFraction(widthFraction));
+    settings.setValue("zoomWindow/defaultHeightFraction",
+                      ZoomWindowLogic::clampDefaultHeightFraction(heightFraction));
 }
 
 void ZoomWindowPanel::setState(const ZoomWindowLogic::State& state)
@@ -268,34 +271,22 @@ void ZoomWindowPanel::paintEvent(QPaintEvent* event)
     const QSizeF winSize(width(), height());
     const QRectF r = ZoomWindowLogic::renderedBox(winSize, m_state);
 
-    // Show a magnified snapshot of the exact Zoom Box region on the page.
-    // This automatically includes PDF backgrounds, ruled paper, existing ink
-    // and inserted objects without duplicating DocumentViewport's render
-    // pipeline.
-    if (m_viewport && ZoomWindowLogic::isValid(m_state)) {
-        const QPointF tl = m_viewport->pageToViewport(
-            m_state.pageIndex, m_state.box.topLeft());
-        const QSizeF srcSize = m_state.box.size() * m_viewport->zoomLevel();
-        const QRectF srcRect(tl, srcSize);
-        const QRectF clipped = srcRect.intersected(
-            QRectF(0, 0, m_viewport->width(), m_viewport->height()));
-        if (clipped.width() >= 2 && clipped.height() >= 2) {
-            const QRect src = clipped.toAlignedRect();
-            const qreal dpr = qMax(1.0, m_viewport->devicePixelRatioF());
-            const QImage canvas = renderViewportRegion(m_viewport, src, dpr);
-            if (!canvas.isNull()) {
-                const qreal sx = (clipped.left() - srcRect.left()) / srcRect.width();
-                const qreal sy = (clipped.top() - srcRect.top()) / srcRect.height();
-                const QRectF dst(r.left() + sx * r.width(),
-                                 r.top() + sy * r.height(),
-                                 (clipped.width() / srcRect.width()) * r.width(),
-                                 (clipped.height() / srcRect.height()) * r.height());
-                painter.save();
-                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                painter.drawImage(dst, canvas,
-                                  QRectF(0, 0, canvas.width(), canvas.height()));
-                painter.restore();
-            }
+    // v55: Render the page region covered by the Zoom Box directly into an
+    // image sized to the letterboxed pane. The panel therefore always shows
+    // exactly the Zoom Box region (same rectangle the pen maps into), never
+    // a viewport-clipped or DPR-misaligned slice of the canvas.
+    if (m_viewport && ZoomWindowLogic::isValid(m_state) && r.width() >= 1.0
+        && r.height() >= 1.0) {
+        const qreal dpr = qMax(1.0, devicePixelRatioF());
+        const QSize px(qMax(1, qRound(r.width() * dpr)),
+                       qMax(1, qRound(r.height() * dpr)));
+        const QImage canvas = m_viewport->renderPageRegionImage(
+            m_state.pageIndex, m_state.box, px);
+        if (!canvas.isNull()) {
+            painter.save();
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            painter.drawImage(r, canvas);
+            painter.restore();
         }
     }
 
@@ -321,12 +312,7 @@ void ZoomWindowPanel::paintEvent(QPaintEvent* event)
     painter.drawLine(QPointF(1, kHeaderTop), QPointF(width() - 1, kHeaderTop));
 
     const qreal mag = ZoomWindowLogic::magnification(winSize, m_state);
-    const int lines = m_state.lineStep > 0.0
-                          ? qMax(1, qRound(m_state.box.height() / m_state.lineStep))
-                          : 1;
-    const QString title = tr("Zoom Window  %1x  ·  %2 lines")
-                              .arg(mag, 0, 'f', 1)
-                              .arg(lines);
+    const QString title = tr("Zoom Window  %1x").arg(mag, 0, 'f', 1);
     const QRectF titleRect(10.0, kHeaderTop, qMax(0.0, buttonRect(Button::AutoAdvance).left() - 16.0),
                            kHeaderHeight);
     painter.setPen(pal.color(QPalette::Text));

@@ -36,6 +36,7 @@ enum class TouchGestureMode {
 #include "../pdf/PdfProvider.h"
 #include "../pdf/PdfSearchEngine.h"
 #include <functional>
+#include <QImage>
 #include <QStack>
 #include <QMap>
 #include <QSet>
@@ -2579,6 +2580,13 @@ public:
     qreal zoomWindowPanelFraction() const;
     /// Called by ZoomWindowPanel with an already-mapped page-local pointer event.
     void forwardZoomWindowPointerEvent(const PointerEvent& pe);
+    /// v55: Render exactly `pageRect` (page-local) of the given page into an
+    /// image of `pxSize`. Used by the Zoom Window panel so the bottom window
+    /// and the Zoom Box share one rectangle; independent of pan/zoom, viewport
+    /// clipping and DPR. Includes the in-progress stroke when it is on this
+    /// page.
+    QImage renderPageRegionImage(int pageIndex, const QRectF& pageRect,
+                                 const QSize& pxSize);
     
     /**
      * @brief Convert page-local coordinates to document coordinates.
@@ -3332,6 +3340,15 @@ private:
     void syncZoomWindowState();
     void saveZoomWindowGeometry();
     void retargetZoomWindowToCurrentPage();
+    // v55: while the Zoom Window is open a single finger pans the page with
+    // its own direct path (see DocumentViewport::event touch branch).
+    bool m_zoomFingerPanActive = false;
+    bool m_zoomFingerTouchDelegated = false;
+    QPointF m_zoomFingerLastPos;
+    // v55: renderPage() switches to direct stroke rendering clipped to the
+    // region while the bottom panel renders a page slice offscreen.
+    bool m_regionRenderActive = false;
+    QRectF m_regionRenderRect;
 
     // ===== View State =====
     qreal m_zoomLevel = 1.0;

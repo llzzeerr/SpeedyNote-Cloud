@@ -6152,21 +6152,25 @@ public:
     }
 
     /**
-     * @brief v54: the panel snapshot is rendered at the requested device
-     * pixel ratio over the whole source region. The v53-fix pixmap path
-     * leaned on Qt's implicit high-DPI source-rect handling and blitted only
-     * a corner of the snapshot at 2x on iPad, so the Zoom Window showed a
-     * different region than the one the pen mapped into.
+     * @brief v55: the bottom panel renders the exact page rectangle covered by
+     * the Zoom Box (DocumentViewport::renderPageRegionImage), so the page
+     * region and the magnified window always share one rectangle regardless of
+     * viewport scroll/clipping/DPR. Verify page-aligned content and size.
      */
-    static bool testZoomWindowSnapshotDprScaled() {
-        printf("  testZoomWindowSnapshotDprScaled... ");
+    static bool testZoomWindowPageRegionRender() {
+        printf("  testZoomWindowPageRegionRender... ");
         auto fail = [](const char* message) {
             printf("FAILED: %s\n", message);
             return false;
         };
 
-        auto doc = Document::createNew("Zoom snapshot dpr");
-        doc->addPage();
+        auto doc = Document::createNew("Zoom region render");
+        Page* page = doc->page(0);
+        if (!page || !page->layer(0))
+            return fail("document page/layer missing");
+        page->backgroundType = Page::BackgroundType::None;
+        page->layer(0)->addStroke(eraserTestLine(
+            "redbar", QPointF(120, 260), QPointF(280, 260), 32, 12.0, Qt::red));
 
         DocumentViewport viewport;
         viewport.resize(900, 600);
@@ -6178,32 +6182,30 @@ public:
         viewport.setLayoutMode(LayoutMode::SingleColumn);
         QApplication::processEvents();
 
-        const QRect src(0, 0, 300, 200);
-        const QPixmap basePix = viewport.grab(src);
-        if (basePix.isNull())
-            return fail("baseline viewport grab failed");
-        const QImage baseline = basePix.toImage();
-        if (baseline.size() != src.size())
-            return fail("baseline grab is not at logical 1x size");
+        const QRectF region(100.0, 200.0, 200.0, 120.0);
+        const QSize px(400, 240);
+        const QImage img = viewport.renderPageRegionImage(0, region, px);
+        if (img.isNull() || img.size() != px)
+            return fail("region image has the wrong size");
 
-        const QImage scaled = ZoomWindowPanel::renderViewportRegion(&viewport, src, 2.0);
-        if (scaled.isNull()
-            || scaled.size() != QSize(src.width() * 2, src.height() * 2))
-            return fail("snapshot was not rendered at 2x device pixels");
-
-        // Sample near all four corners: partial/corner-only painting leaves
-        // the far side at the white fill instead of the viewport content.
-        const QPoint samples[] = {
-            QPoint(6, 6), QPoint(290, 8), QPoint(150, 195), QPoint(292, 192)
+        auto isRed = [](const QColor& c) {
+            return c.red() > 130 && c.red() > c.green() + 40
+                   && c.red() > c.blue() + 40;
         };
-        for (const QPoint& q : samples) {
-            const QColor want = baseline.pixelColor(q);
-            const QColor got = scaled.pixelColor(q.x() * 2 + 1, q.y() * 2 + 1);
-            if (qAbs(want.red() - got.red()) > 24
-                || qAbs(want.green() - got.green()) > 24
-                || qAbs(want.blue() - got.blue()) > 24)
-                return fail("2x snapshot content does not cover the full region");
-        }
+        // Page (200, 260) -> region-local (100, 60) -> image (200, 120).
+        if (!isRed(img.pixelColor(200, 120)))
+            return fail("stroke inside the page region is missing from the image");
+        if (isRed(img.pixelColor(380, 120)))
+            return fail("stroke leaked to the right of its page coordinates");
+        if (isRed(img.pixelColor(10, 10)))
+            return fail("empty corner of the region unexpectedly inked");
+
+        // Page-aligned: shifting the region right by 100 page px (200 image
+        // px) pushes the stroke's left end onto the image's left edge.
+        const QImage shifted = viewport.renderPageRegionImage(
+            0, QRectF(200.0, 200.0, 200.0, 120.0), px);
+        if (shifted.isNull() || !isRed(shifted.pixelColor(4, 120)))
+            return fail("shifted region is not aligned to page coordinates");
 
         viewport.hide();
         printf("PASSED\n");
@@ -7023,46 +7025,57 @@ public:
 
         const qreal W = 816.0, H = 1056.0, STEP = 32.0;
 
-        // ---- v54 defaults: page-size adaptive (A4/A5/A6 bands), whole-line
-        // height (~11.5% page height, 2..4 lines), centred horizontally.
+        // ---- v55 defaults: 23% of page width x 12% of page height,
+        // centred horizontally, independent of ruling / line spacing.
         State s = initialState(0, W, H, STEP);
         if (!isValid(s) || s.pageIndex != 0)
             return fail("initialState produced an invalid box");
-        if (qAbs(s.box.width() - W * defaultWidthFractionForPage(W)) > 0.01)
-            return fail("default box width is not adaptive for the page width");
+        if (qAbs(s.box.width() - W * kDefaultWidthFraction) > 0.01)
+            return fail("default box width is not 23% of the page width");
+        if (qAbs(s.box.height() - H * kDefaultHeightFraction) > 0.01)
+            return fail("default box height is not 12% of the page height");
         if (qAbs(s.box.center().x() - W * 0.5) > 0.01)
             return fail("default box is not horizontally centred");
-        if (qAbs(s.box.height() - qRound(s.box.height() / STEP) * STEP) > 0.01)
-            return fail("default box height is not a whole number of lines");
-        {
-            const int expectLines = defaultBoxLines(H, STEP);
-            if (expectLines < 2 || expectLines > 4)
-                return fail("default line count is outside 2..4 lines");
-            if (qAbs(s.box.height() - STEP * expectLines) > 0.01)
-                return fail("default box height does not match the line rule");
-        }
         if (s.triggerFraction < 0.59 || s.triggerFraction > 0.61)
             return fail("default blue trigger is not 60%");
 
-        // PDF paper bands (page logical px at 96 dpi): A4 ~793x1123,
-        // A5 ~560x793, A6 ~397x560. Each gets its own default box instead of
-        // one fixed fraction, so small pages no longer open with a box that
-        // is relatively oversized.
-        auto paperDefault = [&](qreal pw, qreal ph, qreal widthFrac, int lines) {
+        // Ruling / line spacing must not change the default geometry (pages
+        // differ in size and many templates have no ruled lines at all).
+        if (initialState(0, W, H, 8.0).box != s.box
+            || initialState(0, W, H, 120.0).box != s.box)
+            return fail("default box depends on line spacing");
+
+        // Every page size scales proportionally: A4 ~793x1123, A5 ~560x793,
+        // A6 ~397x560 get progressively smaller boxes.
+        auto scaled = [&](qreal pw, qreal ph) {
             const State st = initialState(0, pw, ph, STEP);
-            return qAbs(st.box.width() - pw * widthFrac) <= 0.01
-                   && qAbs(st.box.height() - STEP * lines) <= 0.01
+            return qAbs(st.box.width() - pw * kDefaultWidthFraction) <= 0.01
+                   && qAbs(st.box.height() - ph * kDefaultHeightFraction) <= 0.01
                    && qAbs(st.box.center().x() - pw * 0.5) <= 0.01;
         };
-        if (!paperDefault(793.0, 1123.0, 0.55, 4))
-            return fail("A4 page default box is not 55% width / 4 lines");
-        if (!paperDefault(560.0, 793.0, 0.65, 3))
-            return fail("A5 page default box is not 65% width / 3 lines");
-        if (!paperDefault(397.0, 560.0, 0.78, 2))
-            return fail("A6 page default box is not 78% width / 2 lines");
+        if (!scaled(793.0, 1123.0) || !scaled(560.0, 793.0) || !scaled(397.0, 560.0))
+            return fail("default box is not proportional across A4/A5/A6 pages");
         if (!(initialState(0, 397.0, 560.0, STEP).box.width()
               < initialState(0, 793.0, 1123.0, STEP).box.width()))
             return fail("smaller PDF pages did not get a smaller box");
+
+        // User-configurable defaults (Control Panel): custom fractions are
+        // stored on the state and used by resetBoxToDefault().
+        State custom = initialState(0, W, H, STEP, 0.40, 0.20);
+        if (qAbs(custom.box.width() - W * 0.40) > 0.01
+            || qAbs(custom.box.height() - H * 0.20) > 0.01)
+            return fail("custom default fractions were not applied");
+        custom.box = QRectF(0.0, 0.0, 100.0, 40.0);
+        normalize(custom);
+        resetBoxToDefault(custom);
+        if (qAbs(custom.box.width() - W * 0.40) > 0.01
+            || qAbs(custom.box.height() - H * 0.20) > 0.01)
+            return fail("resetBoxToDefault did not use the state's custom defaults");
+        if (clampDefaultWidthFraction(0.01) != kMinDefaultWidthFraction
+            || clampDefaultWidthFraction(5.0) != kMaxDefaultWidthFraction
+            || clampDefaultHeightFraction(0.0) != kMinDefaultHeightFraction
+            || clampDefaultHeightFraction(5.0) != kMaxDefaultHeightFraction)
+            return fail("default fraction clamps are out of range");
 
         // ---- Edges can be reached (0 margin): no unreachable page border.
         QRectF moved;
@@ -7187,10 +7200,13 @@ public:
             || off.box != offBox)
             return fail("auto-advance fired while disabled");
 
-        // ---- Eight-handle resize: edges, corners, snapping, clamping.
+        // ---- Eight-handle resize: free resize (v55: no ruled-line snap),
+        // minimum 20% page width / 6% page height, flush edges allowed.
         State t = initialState(0, W, H, STEP);
-        t.box = QRectF(100.0, 200.0, 480.0, STEP * 4.0);  // 480 x 128
+        t.box = QRectF(100.0, 200.0, 480.0, 128.0);  // 480 x 128
         normalize(t);
+        const qreal minW = W * kMinWidthFraction;
+        const qreal minH = H * kMinHeightFraction;
         QRectF box = resizedBox(t, HandleE, t.box, 50.0, 0.0);
         if (qAbs(box.left() - 100.0) > 0.01 || qAbs(box.width() - 530.0) > 0.01
             || qAbs(box.height() - 128.0) > 0.01)
@@ -7199,8 +7215,8 @@ public:
         if (qAbs(box.left() - 50.0) > 0.01 || qAbs(box.width() - 530.0) > 0.01)
             return fail("west handle did not move left edge and resize width");
         box = resizedBox(t, HandleE, t.box, -5000.0, 0.0);
-        if (qAbs(box.width() - W * kMinWidthFraction) > 0.01)
-            return fail("east handle did not enforce minimum width");
+        if (qAbs(box.width() - minW) > 0.01)
+            return fail("east handle did not enforce minimum width (20%)");
         box = resizedBox(t, HandleE, t.box, 5000.0, 0.0);
         if (qAbs(box.right() - W) > 0.01)
             return fail("east handle did not allow reaching the page right edge");
@@ -7208,18 +7224,21 @@ public:
         if (qAbs(box.left()) > 0.01)
             return fail("west handle did not allow reaching the page left edge");
         box = resizedBox(t, HandleS, t.box, 0.0, 30.0);
-        if (qAbs(box.height() - 160.0) > 0.01 || qAbs(box.bottom() - 360.0) > 0.01)
-            return fail("south handle did not snap height to whole lines");
+        if (qAbs(box.height() - 158.0) > 0.01 || qAbs(box.bottom() - 358.0) > 0.01)
+            return fail("south handle did not resize height freely (no line snap)");
         box = resizedBox(t, HandleN, t.box, 0.0, -30.0);
-        if (qAbs(box.height() - 160.0) > 0.01 || qAbs(box.top() - 168.0) > 0.01
+        if (qAbs(box.height() - 158.0) > 0.01 || qAbs(box.top() - 170.0) > 0.01
             || qAbs(box.bottom() - 328.0) > 0.01)
-            return fail("north handle did not snap height from the top edge");
+            return fail("north handle did not resize height freely from the top edge");
+        box = resizedBox(t, HandleS, t.box, 0.0, 17.0);
+        if (qAbs(box.height() - 145.0) > 0.01)
+            return fail("south handle snapped height to a ruled line");
         box = resizedBox(t, HandleS, t.box, 0.0, -9000.0);
-        if (qAbs(box.height() - STEP) > 0.01)
-            return fail("south handle did not enforce minimum one-line height");
+        if (qAbs(box.height() - minH) > 0.01)
+            return fail("south handle did not enforce minimum height (6%)");
         box = resizedBox(t, HandleN, t.box, 0.0, 9000.0);
-        if (qAbs(box.height() - STEP) > 0.01)
-            return fail("north handle did not enforce minimum one-line height");
+        if (qAbs(box.height() - minH) > 0.01)
+            return fail("north handle did not enforce minimum height (6%)");
         box = resizedBox(t, HandleS, t.box, 0.0, 5000.0);
         if (qAbs(box.bottom() - H) > 0.01)
             return fail("south handle did not allow reaching the page bottom edge");
@@ -7227,11 +7246,11 @@ public:
         if (qAbs(box.top()) > 0.01)
             return fail("north handle did not allow reaching the page top edge");
         box = resizedBox(t, HandleE | HandleS, t.box, 100.0, 30.0);
-        if (qAbs(box.width() - 580.0) > 0.01 || qAbs(box.height() - 160.0) > 0.01)
+        if (qAbs(box.width() - 580.0) > 0.01 || qAbs(box.height() - 158.0) > 0.01)
             return fail("south-east corner did not resize both axes");
         box = resizedBox(t, HandleW | HandleN, t.box, -40.0, -25.0);
         if (qAbs(box.left() - 60.0) > 0.01 || qAbs(box.right() - 580.0) > 0.01
-            || box.height() < STEP || box.top() < 0.0)
+            || box.height() < 100.0 || box.top() < 0.0)
             return fail("north-west corner produced an invalid box");
 
         // ---- Saved geometry round-trip and validation.
@@ -9261,8 +9280,8 @@ public:
                 "testGestureSnapshotExcludesChildren");
         runTest(testZoomWindowPaintNoReentry,
                 "testZoomWindowPaintNoReentry");
-        runTest(testZoomWindowSnapshotDprScaled,
-                "testZoomWindowSnapshotDprScaled");
+        runTest(testZoomWindowPageRegionRender,
+                "testZoomWindowPageRegionRender");
         runTest(testPdfWarningState, "testPdfWarningState");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");
