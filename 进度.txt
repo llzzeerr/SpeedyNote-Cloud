@@ -2007,3 +2007,24 @@ F. v53 iPad 点击 Zoom Window 按钮闪退修复（commit d1fcdc3，本地零�
    - 验证：run 51954126971（06e08a6 首次编译因 QSizeF(QRect) 不存在失败，amend 为
      d1fcdc3）Linux 离屏单测 green：69 passed, 0 failed，新用例 PASSED。
    - 触发 iPadOS 预校验 run 51954627389（dispatch, d1fcdc3）重新出 IPA 待用户验证。
+
+G. v54（commit 70fc3a4，Linux 单测 70 passed / 0 failed，run 51961869065）：
+   - 用户实测 v53 预校验版反馈：单指拖框拖一下停、手指不能滚页、底窗字迹与
+     落笔位置错位、滚到底只显示放大区一部分、默认框 A4/A5/A6 都太大。
+   - 默认框按 PDF 页宽分档（96dpi 逻辑 px：A4 793→55% 宽 4 行；A5 560→65%
+     3 行；A6 397→78% 2 行），行数按页高 11.5% 取整钳 2..4 行。
+   - 面板内容区从 Y=44（握条 14 + 标题 30）开始：ZoomWindowLogic 新增
+     contentRect/kWindowContentTop，magnification/renderedBox 基于内容区，
+     映射与显示统一，不再被标题栏压住顶部。
+   - 底窗快照改为 ZoomWindowPanel::renderViewportRegion：自建 QImage、
+     painter.scale(dpr) 显式 2x 渲染、children-free render，再按显式像素
+     矩形贴图；修复高 DPR pixmap 源矩形导致只贴局部/错位。新增
+     testZoomWindowSnapshotDprScaled。
+   - 单指触摸不再拖 Zoom Box：移除 touchEvent 中 v53 拦截块，手指恢复
+     TouchGestureHandler 滚动/捏合；Pencil/鼠标仍拖框与 8 手柄缩放；删去
+     m_zoomBoxTouchDragging（第二触点导致拖一下就断的根因）。
+   - 新增 retargetZoomWindowToCurrentPage：滚动换页时按旧框归一化比例在
+     新页重定位并重算行高，保留 autoAdvance；updateCurrentPageIndex 里调用并
+     刷新面板（滚动时底窗同步刷新）。
+   - 待用户复测 v54 预校验 IPA（run 51962365469, 70fc3a4）；"工具栏映射小图标
+     残留"未复现定位，待截图；通过后再打 tag 五平台发布。
