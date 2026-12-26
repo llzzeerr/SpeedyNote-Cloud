@@ -3,6 +3,17 @@ name: Publish download manifest
 on:
   release:
     types: [published, edited, released]
+  # Releases created by the build workflows use the repository token, so the
+  # `release` event above does not fire for them. Refresh after every platform
+  # build finishes so the website picks up each new asset as it lands.
+  workflow_run:
+    workflows:
+      - "Build SpeedyNote iPadOS"
+      - "Build SpeedyNote macOS"
+      - "Build SpeedyNote Linux Packages"
+      - "Build SpeedyNote Windows Installer"
+      - "Build SpeedyNote Android"
+    types: [completed]
   schedule:
     # Assets from the five platform builds arrive asynchronously after the
     # release is created. Refresh both manifests every 15 minutes so the
