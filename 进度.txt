@@ -2040,3 +2040,20 @@ H. v54 直接发布（按用户要求改用 release 区分稳定/nightly，不�
      release 上传时对 nightly-* 设 prerelease=true（不进 GitHub latest / 下载页默认
      稳定版）；稳定版继续用 `v1.6.3-vNN`。`nightly-YYMMDD` 仅作不稳定渠道。
    - 系统日志：/Users/apple/WorkBuddy/2026-12-25-09-20-31/.workbuddy/memory/2026-12-26.md。
+
+I. v55 Zoom Window 重构（commit 90902c6，本地零编译；用户批准审阅稿并把默认框定为宽 23%/高 12%）：
+   - 底窗不再截图/裁剪 viewport，改为 `DocumentViewport::renderPageRegionImage(pageIndex, pageRect, pxSize)`
+     直接按页面坐标渲染 Zoom Box 同一矩形（RenderTier::Direct，m_regionRenderActive 期间不驱逐缓存、
+     不画选区/搜索高亮/页边框，叠加当前未提交笔画），修复偏移与底窗只见局部。
+   - 手指滚页与 Pencil 拖框分离：Zoom Window 可见时单指触摸走直连平移（beginPanGesture/updatePanGesture，
+     YAxisOnly 时 X 归零），双指交给 TouchGestureHandler；handlePointerPress 的 Zoom Box 命中仅允许
+     Stylus 或真实 Mouse（iOS 上要求 IOSTouchTracker::getNativeTouchCount()==0）。
+   - 默认框改为页面分数 23%×12%（与 lineStep 无关，最小 20%×6%），去掉行距吸附与大小档位；
+     控制面板 Tools 页新增 Zoom Window 组可改默认宽高（QSettings zoomWindow/defaultWidthFraction|
+     defaultHeightFraction，宽 10–90%、高 4–60%），重置按钮读取最新默认值；跨页跟随保留默认比例。
+   - 底窗顶栏只显示 “Zoom Window  Nx”，去掉 “N lines”。
+   - 单测：Linux run 51973029077 = 70 passed / 0 failed，含 testZoomWindowPageRegionRender（新增，
+     取代 testZoomWindowSnapshotDprScaled）、testZoomWindowLogic、testZoomWindowPaintNoReentry。
+   - iPadOS 预校验构建 run 51973555209 success，artifact SpeedyNote-1.6.3-iPadOS（80,221,770 bytes），
+     待用户在 iPad SideStore 实测确认后再决定是否打 v1.6.3-v55 tag 发布五平台。
+   - 仍未定位：工具栏 Zoom Window 映射按钮残影（等用户截图/复现）；Mac 本机 App 仍是旧版待更新。
