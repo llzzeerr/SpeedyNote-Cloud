@@ -1827,3 +1827,8 @@ forwardTap() 计数并输出日志后无处投递。
   并在系统动作非 SwitchEraser/SwitchPrevious 时给出「改系统设置或选 Always switch eraser」提示；无回调时输出告警日志。
 - MainWindow::handlePencilTap 增加 [PencilTap] 调试日志（systemAction/action/mode/current/target/applied）。
 - 仍按用户要求：本地零编译，仅用 GitHub Actions 验证。
+
+【v51 发布完成】
+CI：单测 67 passed / 0 failed；iPadOS 预校验 workflow_dispatch success（产物 SpeedyNote-1.6.3-iPadOS 可供提前安装）。
+tag v1.6.3-v51 五平台：Linux / Windows / iPadOS / macOS / Android 全部一次 success，无失败重跑。
+release v1.6.3-v51 已写入完整说明与 11 资产 SHA-256；Publish download manifest 已将 docs/latest.json 更新为 v1.6.3-v51。
