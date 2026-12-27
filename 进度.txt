@@ -2396,3 +2396,15 @@ R. 全平台 GPU 构建配置与首轮跨平台验证（feat/gpu-rendering，202
    - 仍未做（需要真机/桌面实跑）：macOS（Metal）/ Windows（D3D11）/ Linux / Android / iPadOS
      上默认开启 GPU 后的真实画面正确性、窗口叠加透明性、滚动缩放帧时间与 CPU 像素一致性对比；
      达到标准后再决定合并 main 并打 nightly-* 发布。当前 main 仍是 v1.6.3-v55 稳定版。
+   - 重跑结果补记：macOS arm64 rerun（run 52098996497）success，bundle 同样含 QtQml/QtQuick/
+     QtQuickWidgets 等 15 个 framework，arm64 DMG ~67MB 上传成功；macos-latest 的 iOS 主
+     工作流（build-ios.yml）第二次排队 15 分钟仍被取消（11:22:24→11:37:25，未拿到 runner）。
+     改用既有 build-ios-intel.yml（macos-15-intel，run 52102783239）从 feat/gpu-rendering
+     触发成功：Configure 显示 Qt6::Quick/Qt6::QuickWidgets 找到 + GPU enabled；.ipa/.deb
+     生成并审计通过；Qt for iOS 为静态链接（IPA 内只有 ~90MB speedynote 主二进制，
+     无 Frameworks 目录），Quick/Qml/QuickWidgets 已链入二进制。至此 Linux(deb amd64/arm64
+     +rpm)、Windows(x64/arm64)、macOS(x64/arm64)、Android(arm32/arm64)、iPadOS 全部完成一次
+     带 GPU 层的构建验证（均只产 artifact，未建 release，未动 main/v55）。
+   - 结论与后续：代码与构建配置已可做全平台构建；剩下只有真机/桌面实跑验证 GPU 画面与性能
+     （Metal/D3D11/OpenGL/Vulkan）以及主 iOS workflow 在 macos-latest 排队被取消的问题
+     （可用 intel fallback 或等 runner）。验证达标前不合并 main、不发 nightly-*。
