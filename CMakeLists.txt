@@ -12,9 +12,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # SPEEDYNOTE_BUILD_NAME. Strip the leading version and make sure any non-empty
 # suffix starts with '-' so every display is "1.6.3-v54" /
 # "1.6.3-nightly-20261227-4" (stable keeps its short -vNN label, nightly keeps
-# the full channel/date/number tag). SPEEDYNOTE_FULL_VERSION is what packages
-# (Info.plist, Android versionName, installer) record, so installed builds
-# stay distinguishable without lengthening the base version elsewhere.
+# the full channel/date/number tag). SPEEDYNOTE_FULL_VERSION feeds Android
+# versionName and the Windows installer AppVersion; Apple bundles keep their
+# plist short version numeric (x.y.z) so Sideloadly does not read the suffix as
+# a pre-release downgrade, and carry the label in the filename + in-app About.
 set(SPEEDYNOTE_BUILD_NAME "" CACHE STRING "Extra build label shown in About")
 if(NOT SPEEDYNOTE_BUILD_NAME AND DEFINED ENV{SPEEDYNOTE_BUILD_NAME})
     set(SPEEDYNOTE_BUILD_NAME "$ENV{SPEEDYNOTE_BUILD_NAME}")
@@ -1312,10 +1313,16 @@ elseif(IOS)
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/ios/Info.plist"
         MACOSX_BUNDLE_GUI_IDENTIFIER "org.speedynote.speedynote"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "${SPEEDYNOTE_FULL_VERSION}"
+        # Keep Apple's plist short version strictly numeric (x.y.z). Sideloadly
+        # compares CFBundleShortVersionString against the installed build, and
+        # "1.6.3-nightly-..." sorts BELOW plain "1.6.3" as a semver pre-release;
+        # it then treated the update as a downgrade and reinstalled the app
+        # fresh, wiping the iPad app container (notebooks + PDFs). The full
+        # label still ships in the download filename and in-app About/CLI.
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2"
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "org.speedynote.speedynote"
-        XCODE_ATTRIBUTE_MARKETING_VERSION "${SPEEDYNOTE_FULL_VERSION}"
+        XCODE_ATTRIBUTE_MARKETING_VERSION "${PROJECT_VERSION}"
         XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "${PROJECT_VERSION}"
         XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
     )

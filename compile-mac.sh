@@ -371,18 +371,10 @@ create_app_bundle() {
     
     local version=$(get_version)
 
-    # v60: full version for CFBundleShortVersionString, using the same rule as
-    # CMakeLists.txt: stable tag v1.6.3-v54 -> 1.6.3-v54, nightly tag ->
-    # 1.6.3-nightly-20261227-4. CFBundleVersion stays the numeric base version.
-    local full_version="${version}"
-    local build_tag="${SPEEDYNOTE_BUILD_NAME:-${GITHUB_REF_NAME:-}}"
-    if [[ -n "${build_tag}" ]]; then
-        if [[ "${build_tag}" == v${version}* ]]; then
-            full_version="${version}${build_tag#v${version}}"
-        elif [[ "${build_tag}" == nightly-* ]]; then
-            full_version="${version}-${build_tag}"
-        fi
-    fi
+    # Keep Apple's plist versions strictly numeric: Apple's tooling and
+    # Sideloadly-style updaters compare them as versions, where a
+    # "1.6.3-nightly-..." suffix sorts below plain "1.6.3". The full build
+    # label stays in the DMG filename and in-app About (APP_VERSION+APP_BUILD).
     
     # Clean up any existing bundle
     rm -rf "${APP_BUNDLE}"
@@ -471,7 +463,7 @@ create_app_bundle() {
     <key>CFBundleVersion</key>
     <string>${version}</string>
     <key>CFBundleShortVersionString</key>
-    <string>${full_version}</string>
+    <string>${version}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>

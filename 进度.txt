@@ -2212,3 +2212,13 @@ N. v60 版本标识全平台 + 激光/缩放性能数据修复（2026-12-27）�
      macOS DMG Info.plist CFBundleShortVersionString=`1.6.3-nightly-20261227-5` / CFBundleVersion=`1.6.3`，
      iOS IPA 同上，iOS DEB Version=`1.6.3-nightly-20261227-5`，Android APK Manifest versionName=
      `1.6.3-nightly-20261227-5`；docs/nightly.json 已自动刷新 tag=nightly-20261227-5、11 资产均带后缀。
+   - 事故修复（Sideloadly 重装丢笔记/PDF）：nightly-20261227-5 把 iOS/macOS Info.plist 的
+     CFBundleShortVersionString 写成 `1.6.3-nightly-20261227-5`（旧版是 `1.6.3`）；Sideloadly 按版本比较
+     把预发布后缀视为低于 1.6.3 的降级，于是卸载重装、清空 iPad 应用容器（Library/Application Support
+     里的 notebook_library.json/notebooks/pdfs 全丢）。修复：Apple plist 短版本恢复纯数字 x.y.z
+     （CMake iOS 块回退为 PROJECT_VERSION；compile-mac.sh 回退为 version）；构建下载文件名与
+     About/CLI（APP_BUILD）仍带完整标签；行内说明 Sideloadly 版本比较原因。build-ios.yml 与
+     build-darwin.yml 新增 “Verify Info.plist versions are numeric” 守卫，非纯数字直接 fail，防回归。
+   - macOS 构速（audit/04 阶段 A）：build-darwin.yml 的 Setup ccache 加 `if: matrix.arch == 'arm64'`，
+     Intel 不再白烧 300s Homebrew 源码编译超时；后续在 main 分支 workflow_dispatch 预热 x86_64 的
+     Qt/MuPDF Actions 缓存（缓存按 ref 作用域，标签只能读默认分支 main 的缓存）。

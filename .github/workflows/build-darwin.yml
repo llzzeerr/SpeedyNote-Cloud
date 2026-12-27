@@ -174,10 +174,13 @@ jobs:
           echo "Xcode ${XCODE}, macosx SDK ${SDK}"
 
       # ccache is a nice-to-have, not a requirement: it shaves time off the
-      # C++ compile between tags, where most sources are unchanged. Both
-      # slices build on Apple Silicon runners, where Homebrew has bottles.
+      # C++ compile between tags, where most sources are unchanged. Only the
+      # Apple Silicon runner gets it: Homebrew stopped Intel bottles, so
+      # installing ccache on macos-15-intel compiles LLVM/Rust from source and
+      # burns the full 5-minute timeout on every run before giving up.
       - name: Setup ccache
         id: ccache
+        if: matrix.arch == 'arm64'
         uses: hendrikmuhs/ccache-action@v1
         continue-on-error: true
         timeout-minutes: 5
@@ -188,9 +191,9 @@ jobs:
         run: |
           set -euo pipefail
           # Setting the launcher unconditionally would break every compile
-          # command if the step above bailed out, so probe for it. CMake reads
-          # CMAKE_CXX_COMPILER_LAUNCHER from the environment, which means
-          # compile-mac.sh needs no changes either way.
+          # command if the step above was skipped or bailed out, so probe for
+          # it. CMake reads CMAKE_CXX_COMPILER_LAUNCHER from the environment,
+          # which means compile-mac.sh needs no changes either way.
           if command -v ccache >/dev/null 2>&1; then
             echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> $GITHUB_ENV
             echo "ccache: $(ccache --version | head -1)"
@@ -239,6 +242,25 @@ jobs:
           # references /opt/homebrew, /usr/local or /Users runs on the runner
           # and nowhere else.
           ./compile-mac.sh -d --no-cli --strict
+
+      # Apple plist versions must stay numeric x.y.z; the full build label
+      # (e.g. 1.6.3-nightly-20261227-5) lives in the DMG filename and in-app
+      # About (APP_VERSION + APP_BUILD), never in CFBundleShortVersionString.
+      - name: Verify Info.plist versions are numeric
+        run: |
+          set -euo pipefail
+          PLIST="SpeedyNote.app/Contents/Info.plist"
+          SHORT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${PLIST}")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "${PLIST}")
+          echo "CFBundleShortVersionString=${SHORT} CFBundleVersion=${BUILD}"
+          if ! [[ "${SHORT}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::CFBundleShortVersionString '${SHORT}' must be numeric x.y.z"
+            exit 1
+          fi
+          if ! [[ "${BUILD}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::CFBundleVersion '${BUILD}' must be numeric"
+            exit 1
+          fi
 
       # -----------------------------------------------------------------------
       # Deployment target and linkage audit.
