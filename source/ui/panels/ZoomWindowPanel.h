@@ -2,6 +2,7 @@
 #define ZOOMWINDOWPANEL_H
 
 #include <QPointF>
+#include <QImage>
 #include <QPointer>
 #include <QRect>
 #include <QRectF>
@@ -153,6 +154,21 @@ private:
     // v59: latches whether each touch id started on the page (proxied to the
     // viewport) or on the panel.
     TouchZoneTracker m_touchZone;
+
+    // v60: cached magnified region image. renderPageRegionImage() is only
+    // re-run when the page/box/pixel size/DPR or viewport content key changes;
+    // laser moves and repeated show/hide blit the cached image instead. Laser
+    // ink is composited live on top (never baked into the cached image).
+    struct RegionCache {
+        bool valid = false;
+        QImage image;
+        int pageIndex = -1;
+        QRectF box;
+        QSize pxSize;
+        qreal dpr = 0.0;
+        quint64 contentKey = 0;
+    };
+    RegionCache m_regionCache;
 };
 
 #endif // ZOOMWINDOWPANEL_H

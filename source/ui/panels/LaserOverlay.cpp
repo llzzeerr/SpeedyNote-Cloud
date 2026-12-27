@@ -250,98 +250,70 @@ void LaserOverlay::onFadeTick()
 // Painting — three-layer light column
 // ---------------------------------------------------------------------------
 
-static void drawBeamPath(QPainter& painter, const QVector<QPointF>& points,
+static void drawBeamPath(QPainter& painter, const QPointF* points, int count,
                          qreal width, const QColor& color)
 {
-    if (points.isEmpty()) return;
+    if (!points || count <= 0) return;
     QPen pen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     painter.setPen(pen);
-    if (points.size() == 1) {
-        painter.drawPoint(points.first());
+    if (count == 1) {
+        painter.drawPoint(points[0]);
     } else {
-        painter.drawPolyline(points.constData(), points.size());
+        painter.drawPolyline(points, count);
     }
 }
 
 namespace {
-// v59: shared paint core. Templated on the point mapper so the identity path
-// (paintBeams) never pays std::function call overhead per point, and the
-// mapped buffer is reused across beams instead of allocated every frame.
-template <typename MapFn>
-void paintBeamsCore(const QVector<LaserOverlay::BeamView>& beams,
-                    QPainter& painter, const MapFn& mapPoint, qreal widthScale)
+// Draw one already-positioned beam with its three layers: halo, body, core
+// (or the radial dot). Shared by the direct and mapped paint paths so the
+// identity path can pass the beam's own point array with zero copying.
+void drawBeamGeometry(QPainter& painter, const QPointF* pts, int count,
+                      const QColor& c, qreal w, qreal a, bool dot)
 {
-    if (beams.isEmpty()) return;
-
-    // The caller's painter has already drawn the document and ink this frame.
-    // Never clear here: clearing a translucent child widget's backing store
-    // punches through to the viewport and erases the PDF/strokes underneath.
-    painter.save();
-    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-
-    const qreal wScale = qMax(0.01, widthScale);
-    QVector<QPointF> pts;
-
-    for (const LaserOverlay::BeamView& beam : beams) {
-        const qreal a = beam.alpha;
-        if (a <= 0.0) continue;
-
-        const qreal w = static_cast<qreal>(LaserOverlay::clampWidth(beam.width)) * wScale;
-        const QColor c = beam.color;
-        pts.clear();
-        pts.reserve(beam.pointCount);
-        for (int i = 0; i < beam.pointCount; ++i)
-            pts.append(mapPoint(beam.points[i]));
-
-        if (beam.dot) {
-            // Radial gradient: white core -> red -> transparent red.
-            const QPointF p = pts.isEmpty() ? QPointF(0, 0) : pts.first();
-            const qreal radius = w * 2.0;
-            QRadialGradient gradient(p, radius);
-            gradient.setColorAt(0.0, QColor(255, 255, 255, qRound(250 * a)));
-            gradient.setColorAt(0.26, QColor(255, 255, 255, qRound(235 * a)));
-            gradient.setColorAt(0.30, QColor(c.red(), c.green(), c.blue(), qRound(250 * a)));
-            gradient.setColorAt(0.62, QColor(c.red(), c.green(), c.blue(), qRound(180 * a)));
-            gradient.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0));
-            painter.setBrush(gradient);
-            painter.setPen(Qt::NoPen);
-            painter.drawEllipse(p, radius, radius);
-        } else {
-            // Halo: wide, faint red.
-            drawBeamPath(painter, pts, w * 2.4,
-                         QColor(c.red(), c.green(), c.blue(), qRound(42 * a)));
-            // Body: solid red.
-            drawBeamPath(painter, pts, w,
-                         QColor(c.red(), c.green(), c.blue(), qRound(245 * a)));
-            // Hot core: thin white.
-            drawBeamPath(painter, pts, qMax<qreal>(1.5, w * 0.34),
-                         QColor(255, 255, 255, qRound(245 * a)));
-        }
+    if (!pts || count <= 0) return;
+    if (dot) {
+        const QPointF p = pts[0];
+        const qreal radius = w * 2.0;
+        QRadialGradient gradient(p, radius);
+        gradient.setColorAt(0.0, QColor(255, 255, 255, qRound(250 * a)));
+        gradient.setColorAt(0.26, QColor(255, 255, 255, qRound(235 * a)));
+        gradient.setColorAt(0.30, QColor(c.red(), c.green(), c.blue(), qRound(250 * a)));
+        gradient.setColorAt(0.62, QColor(c.red(), c.green(), c.blue(), qRound(180 * a)));
+        gradient.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0));
+        painter.setBrush(gradient);
+        painter.setPen(Qt::NoPen);
+        painter.drawEllipse(p, radius, radius);
+    } else {
+        // Halo: wide, faint. Body: solid. Hot core: thin white.
+        drawBeamPath(painter, pts, count, w * 2.4,
+                     QColor(c.red(), c.green(), c.blue(), qRound(42 * a)));
+        drawBeamPath(painter, pts, count, w,
+                     QColor(c.red(), c.green(), c.blue(), qRound(245 * a)));
+        drawBeamPath(painter, pts, count, qMax<qreal>(1.5, w * 0.34),
+                     QColor(255, 255, 255, qRound(245 * a)));
     }
-    painter.restore();
 }
 } // namespace
 
 void LaserOverlay::paintBeams(QPainter& painter) const
 {
     if (m_beams.isEmpty()) return;
-    QVector<BeamView> views;
-    views.reserve(m_beams.size());
+
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    painter.save();
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    // Identity path: draw straight from the stored beam points (no per-point
+    // copy, no std::function indirection).
     for (const Beam& beam : m_beams) {
         const qreal a = beamAlpha(beam.bornMs, now, beam.fadeMs, beam.fading);
         if (a <= 0.0) continue;
-        BeamView v;
-        v.points = beam.points.constData();
-        v.pointCount = beam.points.size();
-        v.color = beam.color;
-        v.width = beam.width;
-        v.alpha = a;
-        v.dot = beam.dot;
-        views.append(v);
+        const qreal w = static_cast<qreal>(clampWidth(beam.width));
+        drawBeamGeometry(painter, beam.points.constData(), beam.points.size(),
+                         beam.color, w, a, beam.dot);
     }
-    paintBeamsCore(views, painter, [](const QPointF& p) { return p; }, 1.0);
+    painter.restore();
 }
 
 void LaserOverlay::paintBeamsMapped(
@@ -350,20 +322,67 @@ void LaserOverlay::paintBeamsMapped(
     qreal widthScale) const
 {
     if (m_beams.isEmpty()) return;
-    QVector<BeamView> views;
-    views.reserve(m_beams.size());
+
+    painter.save();
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const qreal wScale = qMax(0.01, widthScale);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QVector<QPointF> pts;
     for (const Beam& beam : m_beams) {
         const qreal a = beamAlpha(beam.bornMs, now, beam.fadeMs, beam.fading);
         if (a <= 0.0) continue;
-        BeamView v;
-        v.points = beam.points.constData();
-        v.pointCount = beam.points.size();
-        v.color = beam.color;
-        v.width = beam.width;
-        v.alpha = a;
-        v.dot = beam.dot;
-        views.append(v);
+        const qreal w = static_cast<qreal>(clampWidth(beam.width)) * wScale;
+        if (beam.dot) {
+            const QPointF p = beam.points.isEmpty() ? QPointF(0, 0)
+                                                    : mapPoint(beam.points.first());
+            drawBeamGeometry(painter, &p, 1, beam.color, w, a, true);
+            continue;
+        }
+        pts.clear();
+        pts.reserve(beam.points.size());
+        for (const QPointF& p : beam.points)
+            pts.append(mapPoint(p));
+        drawBeamGeometry(painter, pts.constData(), pts.size(),
+                         beam.color, w, a, false);
     }
-    paintBeamsCore(views, painter, mapPoint, widthScale);
+    painter.restore();
+}
+
+int LaserOverlay::totalPointCount() const
+{
+    int total = 0;
+    for (const Beam& beam : m_beams)
+        total += beam.points.size();
+    return total;
+}
+
+QRectF LaserOverlay::beamsBoundingRect() const
+{
+    bool any = false;
+    QRectF total;
+    for (const Beam& beam : m_beams) {
+        if (beam.points.isEmpty()) continue;
+        qreal minX = beam.points.first().x();
+        qreal maxX = minX;
+        qreal minY = beam.points.first().y();
+        qreal maxY = minY;
+        for (int i = 1; i < beam.points.size(); ++i) {
+            const QPointF& p = beam.points.at(i);
+            if (p.x() < minX) minX = p.x();
+            else if (p.x() > maxX) maxX = p.x();
+            if (p.y() < minY) minY = p.y();
+            else if (p.y() > maxY) maxY = p.y();
+        }
+        QRectF bounds(minX, minY, maxX - minX, maxY - minY);
+        // Halo half-width is 1.2*w, round caps extend by the same amount and
+        // dot mode's radial glow reaches 2*w. Padding covers antialiasing too.
+        const qreal margin = 4.0 + static_cast<qreal>(clampWidth(beam.width))
+                                      * (beam.dot ? 2.2 : 1.4);
+        bounds.adjust(-margin, -margin, margin, margin);
+        total = any ? total.united(bounds) : bounds;
+        any = true;
+    }
+    return any ? total : QRectF();
 }

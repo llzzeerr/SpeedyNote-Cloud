@@ -2594,6 +2594,21 @@ public:
     /// page.
     QImage renderPageRegionImage(int pageIndex, const QRectF& pageRect,
                                  const QSize& pxSize);
+    /// v60: Zoom Window region image WITHOUT laser ink (cached by the panel);
+    /// laser ink is composited on top by paintZoomWindowLaser() so moving the
+    /// laser never invalidates the cached region and never re-rasterises ink.
+    void paintZoomWindowLaser(QPainter& painter, int pageIndex,
+                              const QRectF& pageRect,
+                              const QRectF& targetRect) const;
+    /// v60: cheap cache key covering everything renderPageRegionImage() depends
+    /// on in the viewport (document identity/revision, undo state, in-progress
+    /// stroke, zoom level, page size/paper). Panel-side geometry (page index,
+    /// box, pixel size, DPR) is compared separately by the panel.
+    quint64 zoomRegionContentKey(int pageIndex, const QRectF& box,
+                                 const QSize& pxSize, qreal dpr) const;
+    /// v60: A/B switch for the laser base-frame cache (benchmarks/tests).
+    static void setLaserFrameCacheEnabled(bool enabled) { s_laserFrameCacheEnabled = enabled; }
+    static bool laserFrameCacheEnabled() { return s_laserFrameCacheEnabled; }
     /// v56: Persist the current Zoom Box / panel geometry (called when a
     /// gesture that moved or resized the box from the bottom panel ends).
     void commitZoomWindowGeometry();
@@ -3352,8 +3367,13 @@ private:
     int m_zoomBoxHandle = 0;             ///< ZoomWindowLogic::ResizeHandle bitmask
     QPointF m_zoomBoxDragStartPage;
     QRectF m_zoomBoxDragStartRect;
+    /// v60: Zoom Box rect (with handles) painted by the last sync/paint, so a
+    /// box move can repaint the old area even though the state was mutated.
+    QRect m_zoomBoxSyncedRect;
     void layoutZoomWindowPanel();
     QRectF zoomWindowBoxRectViewport() const;
+    /// v60: viewport dirty rect covering the Zoom Box + its handles.
+    QRect zoomBoxDirtyRect() const;
     void paintZoomWindowBox(QPainter& painter);
     bool hitZoomWindowHandle(const QPointF& viewportPos, int& outHandle) const;
     void updateZoomWindowHandleDrag(const QPointF& viewportPos);
@@ -3891,6 +3911,17 @@ private:
     LaserOverlay* m_laserOverlay = nullptr;  ///< Temporary presentation ink layer
     bool m_laserTouchActive = false;         ///< A single-finger laser stroke is in flight
     bool m_laserStylusDown = false;          ///< v50: pen tip contact for laser tablet strokes
+    // v60: laser-only repaint cache. A cached base frame (document without
+    // laser) is blitted for laser-driven repaints so a long laser stroke no
+    // longer re-renders the whole page every sample; any other repaint
+    // invalidates the cache and renders normally.
+    static bool s_laserFrameCacheEnabled;
+    QPixmap m_laserBaseCache;
+    bool m_laserBaseCacheValid = false;
+    bool m_laserOnlyUpdate = false;
+    QRect m_laserUpdateRect;
+    QRect m_laserLastBounds;
+    bool m_suppressLaserInk = false;         ///< base-frame capture: skip laser guard
     InlineTextEditSession m_inlineEditSession;
     AdjustSession m_adjustSession;
     PositionLinkPairing m_positionPairing;

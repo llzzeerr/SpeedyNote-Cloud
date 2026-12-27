@@ -49,6 +49,7 @@
 #include <QJsonObject>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QPair>
 #include <QFontComboBox>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -9513,16 +9514,23 @@ public:
                totalMs, first10, last10);
 
         QWidget host;
-        auto benchBeam = [&host](int targetPoints) -> double {
+        auto benchBeam = [&host](int targetPoints) -> QPair<double, int> {
             LaserOverlay ov(&host);
             LaserOverlay::Config c;
             c.mode = LaserOverlay::Mode::Trail;
             c.fadeMs = 0;
             c.clearOnNextStroke = true;
             ov.setConfig(c);
-            ov.beginStroke(QPointF(20.0, 300.0));
-            for (int i = 1; i < targetPoints; ++i)
-                ov.moveStroke(QPointF(20.0 + i * 1.0, 300.0 + qSin(i * 0.15) * 25.0));
+            ov.beginStroke(QPointF(20.0, 60.0));
+            // Serpentine path: 400 columns x 2 px + small wave, so samples
+            // are kept until the trail cap kicks in while staying on-screen.
+            for (int i = 1; i < targetPoints; ++i) {
+                const int col = i % 400;
+                const int row = i / 400;
+                ov.moveStroke(QPointF(20.0 + col * 2.2,
+                                      60.0 + row * 60.0 + qSin(col * 0.2) * 18.0));
+            }
+            const int actualPoints = ov.totalPointCount();
             QElapsedTimer t;
             const int reps = 12;
             t.start();
@@ -9532,13 +9540,16 @@ public:
                 QPainter p(&img);
                 ov.paintBeams(p);
             }
-            return t.nsecsElapsed() / 1e6 / reps;
+            return QPair<double, int>(t.nsecsElapsed() / 1e6 / reps, actualPoints);
         };
-        const double beam300 = benchBeam(300);
-        const double beam750 = benchBeam(750);
-        const double beam1500 = benchBeam(1500);
-        printf("[BENCH laserBeams] points=300 meanMs=%.3f points=750 meanMs=%.3f "
-               "points=1500 meanMs=%.3f\n", beam300, beam750, beam1500);
+        const QPair<double, int> beam300 = benchBeam(300);
+        const QPair<double, int> beam750 = benchBeam(750);
+        const QPair<double, int> beam1500 = benchBeam(1500);
+        printf("[BENCH laserBeams] moves=300 actualPts=%d meanMs=%.3f "
+               "moves=750 actualPts=%d meanMs=%.3f "
+               "moves=1500 actualPts=%d meanMs=%.3f\n",
+               beam300.second, beam300.first, beam750.second, beam750.first,
+               beam1500.second, beam1500.first);
 
         viewport.hide();
         if (paints == 0) {
@@ -9627,6 +9638,149 @@ public:
         return (showPaints + hidePaints) > 0;
     }
 
+    /**
+     * @brief v60: with the laser base-frame cache, repeated laser samples on a
+     *        dense page must not re-render the page per sample, and clearing
+     *        the beam must also stay on the cached path.
+     */
+    static bool testLaserCacheAvoidsPageRepaint()
+    {
+        printf("  testLaserCacheAvoidsPageRepaint... ");
+        auto fail = [](const char* m) { printf("FAILED: %s\n", m); return false; };
+        auto doc = Document::createNew("Laser cache");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (!page || !page->layer(0)) return fail("missing page/layer");
+        page->backgroundType = Page::BackgroundType::None;
+        for (int i = 0; i < 100; ++i) {
+            page->layer(0)->addStroke(eraserTestLine(
+                QString("lc%1").arg(i), QPointF(30, 40 + i * 9),
+                QPointF(740, 40 + i * 9), 28, 3.0, Qt::black));
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(900, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        DocumentViewport::LaserConfig cfg;
+        cfg.mode = 0;
+        cfg.fadeSeconds = 0;
+        cfg.clearOnNextStroke = true;
+        DocumentViewport::setLaserConfig(cfg);
+        viewport.syncLaserOverlayConfig();
+        viewport.ensureLaserOverlay();
+        if (!viewport.m_laserOverlay) return fail("no laser overlay");
+
+        DocumentViewport::setLaserFrameCacheEnabled(true);
+        const quint64 rp0 = viewport.m_renderPageCallCount;
+        const quint64 pe0 = viewport.m_paintEventCallCount;
+        viewport.m_laserOverlay->beginStroke(QPointF(40, 300));
+        for (int i = 1; i <= 24; ++i) {
+            viewport.m_laserOverlay->moveStroke(
+                QPointF(40.0 + i * 8.0, 300.0 + qSin(i * 0.2) * 40.0));
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+        }
+        const quint64 renders = viewport.m_renderPageCallCount - rp0;
+        const quint64 paints = viewport.m_paintEventCallCount - pe0;
+        if (paints < 12) return fail("laser samples did not produce paints");
+        if (renders > 2) return fail("laser samples still re-rendered the page");
+
+        // Clearing the trail must erase it from the cached base frame too.
+        const quint64 rp1 = viewport.m_renderPageCallCount;
+        viewport.m_laserOverlay->endStroke();
+        viewport.m_laserOverlay->clearAll();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (viewport.m_renderPageCallCount - rp1 > 1)
+            return fail("clearAll re-rendered the page");
+
+        DocumentViewport::setLaserFrameCacheEnabled(false);
+        viewport.hide();
+        printf("PASSED (paints=%llu renderPages=%llu)\n",
+               (unsigned long long)paints, (unsigned long long)renders);
+        return true;
+    }
+
+    /**
+     * @brief v60: Zoom Window region image is cached across laser moves
+     *        (laser is composited live on top), and invalidated when the
+     *        document content changes.
+     */
+    static bool testZoomWindowRegionCacheReuse()
+    {
+        printf("  testZoomWindowRegionCacheReuse... ");
+        auto fail = [](const char* m) { printf("FAILED: %s\n", m); return false; };
+        auto doc = Document::createNew("Zoom region cache");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (!page || !page->layer(0)) return fail("missing page/layer");
+        page->backgroundType = Page::BackgroundType::None;
+        for (int i = 0; i < 80; ++i) {
+            page->layer(0)->addStroke(eraserTestLine(
+                QString("zc%1").arg(i), QPointF(40, 50 + i * 11),
+                QPointF(700, 50 + i * 11), 24, 3.0, Qt::black));
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(900, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        viewport.setZoomWindowVisible(true);
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (!viewport.m_zoomWindowPanel) return fail("no panel");
+        viewport.m_zoomWindowPanel->repaint();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+
+        DocumentViewport::LaserConfig cfg;
+        cfg.mode = 0;
+        cfg.fadeSeconds = 0;
+        cfg.clearOnNextStroke = true;
+        DocumentViewport::setLaserConfig(cfg);
+        viewport.syncLaserOverlayConfig();
+        viewport.ensureLaserOverlay();
+        if (!viewport.m_laserOverlay) return fail("no laser overlay");
+
+        const quint64 rg0 = viewport.m_regionRenderCallCount;
+        viewport.m_laserOverlay->beginStroke(QPointF(60, 300));
+        for (int i = 1; i <= 16; ++i) {
+            viewport.m_laserOverlay->moveStroke(
+                QPointF(60.0 + i * 10.0, 300.0 + qSin(i * 0.25) * 35.0));
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+        }
+        viewport.m_laserOverlay->endStroke();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        const quint64 laserRegionRenders = viewport.m_regionRenderCallCount - rg0;
+        if (laserRegionRenders != 0)
+            return fail("laser moves re-rendered the Zoom Window region");
+
+        // A document content edit must change the cache key and re-render.
+        page->layer(0)->addStroke(eraserTestLine(
+            "zc-new", QPointF(100, 400), QPointF(400, 400), 10, 4.0, Qt::red));
+        doc->markPageDirty(0);
+        const quint64 rg1 = viewport.m_regionRenderCallCount;
+        viewport.m_zoomWindowPanel->repaint();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (viewport.m_regionRenderCallCount == rg1)
+            return fail("document edit did not invalidate the region cache");
+
+        viewport.m_laserOverlay->clearAll();
+        DocumentViewport::setZoomWindowVisible(false);
+        viewport.hide();
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -9663,6 +9817,8 @@ public:
         runTest(testTouchZoneTracker, "testTouchZoneTracker");
         runTest(testLaserStrokePaintBenchmark, "testLaserStrokePaintBenchmark");
         runTest(testZoomToggleCostBenchmark, "testZoomToggleCostBenchmark");
+        runTest(testLaserCacheAvoidsPageRepaint, "testLaserCacheAvoidsPageRepaint");
+        runTest(testZoomWindowRegionCacheReuse, "testZoomWindowRegionCacheReuse");
         runTest(testObjectAlternateMouseMode, "testObjectAlternateMouseMode");
         runTest(testObjectGestureCancellation, "testObjectGestureCancellation");
         runTest(testObjectPageContainment, "testObjectPageContainment");

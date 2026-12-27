@@ -38,6 +38,9 @@ ZoomWindowPanel::ZoomWindowPanel(DocumentViewport* viewport, QWidget* parent)
     setAttribute(Qt::WA_TabletTracking, true);
     setFocusPolicy(Qt::NoFocus);
     setAutoFillBackground(false);
+    // paintEvent fills the whole rect with the window colour first, so the
+    // panel is opaque: showing it does not need a parent repaint underneath.
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
     setMouseTracking(true);
     m_state.autoAdvance = loadAutoAdvance();
     m_panelFraction = loadPanelFraction();
@@ -303,14 +306,35 @@ void ZoomWindowPanel::paintEvent(QPaintEvent* event)
         const qreal dpr = qMax(1.0, devicePixelRatioF());
         const QSize px(qMax(1, qRound(r.width() * dpr)),
                        qMax(1, qRound(r.height() * dpr)));
-        const QImage canvas = m_viewport->renderPageRegionImage(
-            m_state.pageIndex, m_state.box, px);
-        if (!canvas.isNull()) {
+        const quint64 contentKey = m_viewport->zoomRegionContentKey(
+            m_state.pageIndex, m_state.box, px, dpr);
+        RegionCache& cache = m_regionCache;
+        if (!cache.valid || cache.pageIndex != m_state.pageIndex
+            || cache.box != m_state.box || cache.pxSize != px
+            || !qFuzzyCompare(cache.dpr, dpr) || cache.contentKey != contentKey) {
+            cache.valid = false;
+            QImage canvas = m_viewport->renderPageRegionImage(
+                m_state.pageIndex, m_state.box, px);
+            if (!canvas.isNull()) {
+                cache.valid = true;
+                cache.image = canvas;
+                cache.pageIndex = m_state.pageIndex;
+                cache.box = m_state.box;
+                cache.pxSize = px;
+                cache.dpr = dpr;
+                cache.contentKey = contentKey;
+            }
+        }
+        if (cache.valid && !cache.image.isNull()) {
             painter.save();
             painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            painter.drawImage(r, canvas);
+            painter.drawImage(r, cache.image);
             painter.restore();
         }
+        // Laser ink is live presentation ink composited on top of the cached
+        // region image, so laser moves never invalidate the cache.
+        m_viewport->paintZoomWindowLaser(painter, m_state.pageIndex,
+                                         m_state.box, r);
     }
 
     // Blue advance zone: shown when a stroke reaches the trigger line.

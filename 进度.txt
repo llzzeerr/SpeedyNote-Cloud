@@ -2173,3 +2173,29 @@ M. v59 长激光轨迹性能 + Zoom Window 触摸目标残留/全局 native 计�
    - 单测：DocumentViewportTests 新增 testLaserTrailThinning（最小点距丢弃/重复丢弃/超限减半保首尾/
      阈值翻倍上限 8px/默认 1500 上限）与 testTouchZoneTracker（锁存/混合/释放遗忘/Cancel/隐藏 forceProxied/
      无锁存 Released 分类），登记 runUnitTests。
+
+N. v60 版本标识全平台 + 激光/缩放性能数据修复（2026-12-27）：
+   - 版本标识（报告01）：CMake 顶层统一推导 SPEEDYNOTE_BUILD_NAME（stable 短版 -v54；nightly 完整
+     -nightly-YYYYMMDD-N）与 SPEEDYNOTE_FULL_VERSION；APP_BUILD 分隔符修复（About/CLI 不再 1.6.3nightly）。
+     各平台产物文件名与包内字段：Android versionName、iOS Info.plist 短版本/marketing version + DEB
+     Version、macOS Info.plist 短版本、Windows 安装器 AppVersion、CLI --version；stable 保持短后缀。
+   - 基线数据（Linux offscreen CI run 52058604908）：140 笔画密集页激光 120 moves → paints=121
+     renderPageCalls=121，first10Avg=0.643ms last10Avg=4.119ms（逐帧全页渲染）；paintBeams 300/750/1500
+     点分别 4.318/11.870/21.206ms；Zoom Window toggle 6 次：showAvg 2.39ms hideAvg 3.90ms，
+     每次 show 4.0 renderPage + 2.0 regionRender + 2.0 paint，hide 1.0 renderPage + 1.0 paint。
+   - 修复1（激光基帧缓存）：LaserOverlay 新增 beamsBoundingRect()/totalPointCount()；repaintNeeded 改为
+     只 update 新旧光束包围盒的并集（±2px），paintEvent 新增 laser-only 快速路径：首次覆盖采样时用
+     grabOpaqueViewport() 抓取不含激光的基帧存入 QPixmap 缓存，后续激光帧仅 setClipRegion+blit 基帧并
+     由 LaserInkGuard 叠画光束，不再 renderPage；任何其他 paint 路径使缓存失效；setDocument/resize 清缓存；
+     新增 A/B 开关 setLaserFrameCacheEnabled()。激光轨迹上限 1500→400 点、最小点距 0.75→1.5px，
+     绘制改为指针复用缓冲、identity 路径零拷贝。
+   - 修复2（Zoom Window 区域缓存 + 局部刷新）：renderPageRegionImage 不再烘焙激光；ZoomWindowPanel
+     新增 RegionCache（页面/box/pixel size/DPR + viewport zoomRegionContentKey：文档 generation/revision、
+     undo/redo 栈、进行中笔画、缩放/页面尺寸/纸张），命中直接 drawImage，激光通过 paintZoomWindowLaser
+     实时叠画（Document::revision 在 markModified 递增）；apt 开关 true 设为 opaque paint。show/hide/
+     box 拖动/缩放 syncZoomWindowState 改为局部 update（新增 zoomBoxDirtyRect + m_zoomBoxSyncedRect 跟踪
+     旧框）；hide 不再同步 saveZoomWindowGeometry（仅实际几何变化时保存）；paintEvent isPartialUpdate 改为
+     dirtyRect != rect()。
+   - 测试：新增 testLaserCacheAvoidsPageRepaint（断言激光期间 renderPage ≤2 且 clearAll 不再整页渲染）、
+     testZoomWindowRegionCacheReuse（激光期间区域重渲染=0，文档编辑后必须失效）；基准增加实际采样点数。
+     提交后先仅跑 Linux/Windows 快速平台 CI 对比基线数据，全平台构建待用户确认后再触发。

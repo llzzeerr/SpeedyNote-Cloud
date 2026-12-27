@@ -4,6 +4,7 @@
 #include <QVector>
 #include <QPointF>
 #include <QColor>
+#include <QRectF>
 #include <QString>
 #include <QTimer>
 #include <functional>
@@ -67,6 +68,11 @@ public:
         const std::function<QPointF(const QPointF&)>& mapPoint,
         qreal widthScale) const;
 
+    // v60: conservative bounds of all live beams in viewport pixels (already
+    // padded for the round caps + halo). Used by the viewport to update only
+    // the laser's dirty rectangle instead of repainting the whole page.
+    QRectF beamsBoundingRect() const;
+
     // Per-instance config (kept in sync with the app-wide static config).
     void setConfig(const Config& config) { m_config = config; }
     Config config() const { return m_config; }
@@ -74,6 +80,7 @@ public:
     bool hasBeams() const { return !m_beams.isEmpty(); }
     bool isDrawing() const { return m_drawing; }
     int beamCount() const { return m_beams.size(); }  ///< For regression tests
+    int totalPointCount() const;  ///< v60: points across live beams (metrics/tests)
 
     /// Read-only view of one live beam for the shared paint core (v59).
     struct BeamView {
@@ -98,8 +105,12 @@ public:
     // than kMinTrailDist to the last kept point are dropped, and once a trail
     // exceeds kMaxTrailPoints it is downsampled by two (doubling the spacing)
     // so the painted point count stays bounded while the shape is preserved.
-    static constexpr int kMaxTrailPoints = 1500;
-    static constexpr qreal kMinTrailDist = 0.75;
+    // v60: measured 3-layer polyline paint cost on CI: 300 pts ~4.3 ms,
+    // 750 pts ~11.9 ms, 1500 pts ~21.2 ms per frame. A 400-point cap with a
+    // 1.5 px minimum spacing keeps the trail visually smooth on 2-18 px beams
+    // while bounding per-frame beam paint to the low end of that scale.
+    static constexpr int kMaxTrailPoints = 400;
+    static constexpr qreal kMinTrailDist = 1.5;
     static constexpr qreal kMaxMinTrailDist = 8.0;
 
     // ---- Pure helpers (unit-testable without a widget) ----

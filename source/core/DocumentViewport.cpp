@@ -31,6 +31,7 @@
 // App-wide laser preference (defined out of line: nested struct with default
 // member initializers cannot be instantiated inside the enclosing class body).
 DocumentViewport::LaserConfig DocumentViewport::s_laserConfig;
+bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include "../../markdown/qmarkdowntextedit.h"
 
 #include <QPainter>
@@ -572,6 +573,11 @@ void DocumentViewport::setDocument(Document* doc)
     m_document = doc;
     // Invalidate in-flight background PDF renders of the outgoing document.
     ++m_documentGeneration;
+    // v60: cached laser base frame belongs to the outgoing document.
+    m_laserBaseCache = QPixmap();
+    m_laserBaseCacheValid = false;
+    m_laserLastBounds = QRect();
+    m_laserOnlyUpdate = false;
     // Gesture snapshots belong to the outgoing document's pages.
     clearGestureContentSnapshots();
     
@@ -3363,12 +3369,51 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         DocumentViewport* self;
         QPainter& painter;
         ~LaserInkGuard() {
-            if (self->m_laserOverlay && self->m_laserOverlay->hasBeams()) {
+            if (!self->m_suppressLaserInk && self->m_laserOverlay
+                && self->m_laserOverlay->hasBeams()) {
                 self->m_laserOverlay->paintBeams(painter);
             }
         }
     };
     LaserInkGuard laserInkGuard{this, painter};
+
+    // ========== v60 FAST PATH: laser-only repaint from cached base frame ==========
+    // A laser sample used to call update() on the whole viewport, forcing a
+    // full renderPage() (all strokes/objects/PDF) for every pointer move. The
+    // first laser frame captures the document WITHOUT laser ink into
+    // m_laserBaseCache; subsequent laser frames only blit that cached frame
+    // and let LaserInkGuard paint the beams on top. Any non-laser repaint
+    // clears the validity flag below and renders normally.
+    const bool laserOnlyFrame = s_laserFrameCacheEnabled && !m_suppressLaserInk
+        && m_laserOnlyUpdate
+        && event->region().subtracted(QRegion(m_laserUpdateRect)).isEmpty();
+    m_laserOnlyUpdate = false;
+    if (laserOnlyFrame) {
+        const qreal dpr = devicePixelRatioF();
+        const QSize expectedPx(qMax(1, qRound(width() * dpr)),
+                               qMax(1, qRound(height() * dpr)));
+        if (!m_laserBaseCacheValid && m_laserOverlay) {
+            m_suppressLaserInk = true;
+            QPixmap base = grabOpaqueViewport();
+            m_suppressLaserInk = false;
+            if (!base.isNull()) {
+                m_laserBaseCache = base;
+                m_laserBaseCacheValid = true;
+            }
+        }
+        if (m_laserBaseCacheValid && !m_laserBaseCache.isNull()
+            && m_laserBaseCache.size() == expectedPx) {
+            painter.setClipRegion(event->region());
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            painter.drawPixmap(QPointF(0.0, 0.0), m_laserBaseCache);
+            return;  // LaserInkGuard destructor paints the beams on top
+        }
+    }
+    // Any other paint path invalidates the cached base frame.
+    m_laserBaseCacheValid = false;
+    // v60: slow paints reflect the current Zoom Box position; remember it so
+    // the next box move repaints the right old area.
+    m_zoomBoxSyncedRect = isZoomWindowVisible() ? zoomBoxDirtyRect() : QRect();
 
     // ========== FAST PATH: Viewport Gesture (Zoom or Pan) ==========
     // During viewport gestures, draw transformed cached frame instead of re-rendering.
@@ -3503,7 +3548,10 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     // ========== OPTIMIZATION: Dirty Region Rendering ==========
     // Only repaint what's needed. During stroke drawing, the dirty region is small.
     QRect dirtyRect = event->rect();
-    bool isPartialUpdate = (dirtyRect.width() < width() / 2 || dirtyRect.height() < height() / 2);
+    // v60: any sub-rect repaint (Zoom Box, panel strip, laser rect) can take
+    // the partial path; previously a half-height/width repaint was still
+    // treated as full, walking every visible page and stroke unclipped.
+    bool isPartialUpdate = (dirtyRect != rect());
     
     // Fill background - only the dirty region for partial updates
     if (isPartialUpdate) {
@@ -3906,6 +3954,10 @@ void DocumentViewport::resizeEvent(QResizeEvent* event)
     if (m_laserOverlay) {
         m_laserOverlay->setGeometry(rect());
     }
+    m_laserBaseCache = QPixmap();
+    m_laserBaseCacheValid = false;
+    m_laserLastBounds = QRect();
+    m_laserOnlyUpdate = false;
 
     // The floating text bar must switch between one and two rows when the
     // window gets narrow; do this before the geometry update so it reports the
@@ -11202,10 +11254,32 @@ void DocumentViewport::ensureLaserOverlay()
     m_laserOverlay->raise();
     syncLaserOverlayConfig();
     // Beam data lives in the overlay but is painted by THIS viewport's painter
-    // (see paintEvent). Any beam change asks the viewport to repaint.
+    // (see paintEvent). Any beam change asks the viewport to repaint only the
+    // area the old and new beams cover (prev -> new), so the cached base frame
+    // is blitted and the document is not re-rendered per laser sample.
     connect(m_laserOverlay, &LaserOverlay::repaintNeeded,
             this, [this]() {
-        update();
+        QRect now;
+        if (m_laserOverlay && m_laserOverlay->hasBeams()) {
+            now = m_laserOverlay->beamsBoundingRect()
+                      .toAlignedRect().intersected(rect());
+        }
+        QRect dirty;
+        if (now.isEmpty()) dirty = m_laserLastBounds;
+        else if (m_laserLastBounds.isEmpty()) dirty = now;
+        else dirty = now.united(m_laserLastBounds);
+        m_laserLastBounds = now;
+        if (dirty.isEmpty()) {
+            // No visible beam before or after (e.g. off-screen): nothing to erase.
+            if (isZoomWindowVisible() && m_zoomWindowPanel)
+                m_zoomWindowPanel->update();
+            return;
+        }
+        dirty = dirty.adjusted(-2, -2, 2, 2).intersected(rect());
+        if (dirty.isEmpty()) dirty = rect();
+        m_laserOnlyUpdate = true;
+        m_laserUpdateRect = dirty;
+        update(dirty);
         if (isZoomWindowVisible() && m_zoomWindowPanel)
             m_zoomWindowPanel->update();
     });
@@ -11223,6 +11297,9 @@ void DocumentViewport::clearLaserOverlay()
 
 void DocumentViewport::setZoomWindowVisible(bool visible)
 {
+    const QRect oldBoxDirty = zoomBoxDirtyRect();
+    const QRect oldPanelRect = (m_zoomWindowPanel && m_zoomWindowPanel->isVisible())
+        ? m_zoomWindowPanel->geometry() : QRect();
     if (visible) {
         if (!m_zoomWindowPanel) {
             m_zoomWindowPanel = new ZoomWindowPanel(this, this);
@@ -11276,6 +11353,11 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         m_zoomWindowPanel->raise();
         layoutZoomWindowPanel();
         emit zoomWindowVisibilityChanged(true);
+        // v60: only the Zoom Box area needs a viewport repaint; the opaque
+        // panel paints itself (no full-page re-render on show).
+        const QRect boxDirty = zoomBoxDirtyRect();
+        if (boxDirty.isEmpty() && oldBoxDirty.isEmpty()) update();
+        else update(QRegion(oldBoxDirty) + QRegion(boxDirty));
     } else if (m_zoomWindowPanel) {
         cancelZoomWindowTouchGesture();
         m_panelTouchZone.clear();
@@ -11288,17 +11370,27 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
             m_pointerActive = false;
             m_activeSource = PointerEvent::Unknown;
         }
-        if (m_zoomWindowPanel->isVisible())
-            saveZoomWindowGeometry();
+        // v60: geometry is already persisted whenever the box/panel actually
+        // changes (drag end, reset, new line, pinch, panel fraction). Hiding is
+        // not a data change, so no synchronous QSettings write on hide.
         m_zoomWindowPanel->hide();
         m_zoomWindowPanel->setAdvanceHighlighted(false);
         m_zoomBoxHandleDragging = false;
         m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
         m_zoomPencilTapPending = false;
         m_stylusContactActive = false;
+        m_zoomBoxSyncedRect = QRect();
         emit zoomWindowVisibilityChanged(false);
+        // v60: repaint only the exposed panel area + the vanished Zoom Box,
+        // instead of re-rendering the whole page on hide.
+        const QRect boxDirty = zoomBoxDirtyRect();
+        QRegion dirty(oldPanelRect);
+        dirty += QRegion(oldBoxDirty);
+        dirty += QRegion(boxDirty);
+        dirty &= QRegion(rect());
+        if (dirty.isEmpty()) update();
+        else update(dirty);
     }
-    update();
 }
 
 bool DocumentViewport::isZoomWindowVisible() const
@@ -11321,11 +11413,19 @@ void DocumentViewport::setZoomWindowState(const ZoomWindowLogic::State& state)
 
 void DocumentViewport::syncZoomWindowState()
 {
+    // v60: repaint only the old and new Zoom Box rects (drag/resize/pan used
+    // to trigger a whole-viewport re-render per pointer move). Callers usually
+    // mutated m_zoomWindowState before calling, so the old rect comes from the
+    // last painted/synced box rect rather than from the current state.
+    const QRect before = m_zoomBoxSyncedRect;
     if (m_zoomWindowPanel) {
         m_zoomWindowPanel->setState(m_zoomWindowState);
     }
     emit zoomWindowStateChanged(m_zoomWindowState);
-    update();
+    const QRect after = zoomBoxDirtyRect();
+    m_zoomBoxSyncedRect = after;
+    if (before.isEmpty() && after.isEmpty()) return;
+    update(QRegion(before) + QRegion(after));
 }
 
 void DocumentViewport::commitZoomWindowGeometry()
@@ -12168,6 +12268,14 @@ QRectF DocumentViewport::zoomWindowBoxRectViewport() const
     const QPointF tl = pageToViewport(
         m_zoomWindowState.pageIndex, m_zoomWindowState.box.topLeft());
     return QRectF(tl, m_zoomWindowState.box.size() * m_zoomLevel);
+}
+
+QRect DocumentViewport::zoomBoxDirtyRect() const
+{
+    const QRectF r = zoomWindowBoxRectViewport();
+    if (r.isEmpty()) return QRect();
+    // 2px border + 10px square handles centred on the edges/corners.
+    return r.toAlignedRect().adjusted(-12, -12, 12, 12).intersected(rect());
 }
 
 bool DocumentViewport::hitZoomWindowHandle(const QPointF& viewportPos,
@@ -22973,22 +23081,91 @@ QImage DocumentViewport::renderPageRegionImage(int pageIndex,
         VectorLayer::renderStroke(painter, m_currentStroke);
         painter.restore();
     }
-    // v56: laser ink is temporary presentation ink stored in viewport pixels.
-    // Map it into the same page-local painting space so the Zoom Window shows
-    // the laser beam too (previously it only appeared on the main page).
-    if (m_laserOverlay && m_laserOverlay->hasBeams()) {
-        const QPointF pageOrigin = pageToDocument(pageIndex, QPointF(0.0, 0.0));
-        painter.save();
-        m_laserOverlay->paintBeamsMapped(
-            painter,
-            [this, pageOrigin](const QPointF& vp) {
-                return viewportToDocument(vp) - pageOrigin;
-            },
-            qMax(0.01, m_zoomLevel) > 0.0 ? 1.0 / qMax(0.01, m_zoomLevel) : 1.0);
-        painter.restore();
-    }
     painter.end();
     return image;
+}
+
+// v60: laser ink is temporary presentation ink and is NOT baked into the
+// cached Zoom Window region image; the panel composites it on top each paint.
+// Same page-local mapping the region image used (viewport pixels -> page-local
+// coordinates, then transformed by the panel's letterboxed target rect).
+void DocumentViewport::paintZoomWindowLaser(QPainter& painter, int pageIndex,
+                                            const QRectF& pageRect,
+                                            const QRectF& targetRect) const
+{
+    if (!m_laserOverlay || !m_laserOverlay->hasBeams() || !m_document) return;
+    if (pageRect.width() <= 0.0 || pageRect.height() <= 0.0) return;
+    if (pageIndex < 0 || pageIndex >= m_document->pageCount()) return;
+    Page* page = m_document->page(pageIndex);
+    if (!page) return;
+
+    const QPointF pageOrigin = pageToDocument(pageIndex, QPointF(0.0, 0.0));
+    const qreal zoom = qMax(0.01, m_zoomLevel);
+    painter.save();
+    painter.setClipRect(targetRect);
+    painter.translate(targetRect.topLeft());
+    painter.scale(targetRect.width() / pageRect.width(),
+                  targetRect.height() / pageRect.height());
+    painter.translate(-pageRect.left(), -pageRect.top());
+    m_laserOverlay->paintBeamsMapped(
+        painter,
+        [this, pageOrigin](const QPointF& vp) {
+            return viewportToDocument(vp) - pageOrigin;
+        },
+        zoom > 0.0 ? 1.0 / zoom : 1.0);
+    painter.restore();
+}
+
+// v60: content-only cache key for the Zoom Window region image. Everything
+// not listed here that changes the pixels is compared by the panel itself
+// (page index, box, pixel size, DPR). Document edits bump Document::revision
+// through markModified()/markPageDirty()/markTileDirty(); undo state catches
+// undo/redo and committed edits; in-progress stroke state covers live ink.
+quint64 DocumentViewport::zoomRegionContentKey(int pageIndex, const QRectF& box,
+                                               const QSize& pxSize, qreal dpr) const
+{
+    quint64 h = 1469598103934665603ULL;
+    auto mix = [&h](quint64 v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix(static_cast<quint64>(m_documentGeneration));
+    mix(m_document ? m_document->revision : 0);
+    mix(static_cast<quint64>(m_undoStack.size()));
+    mix(static_cast<quint64>(m_redoStack.size()));
+    mix(m_isDrawing ? 1u : 0u);
+    mix(static_cast<quint64>(m_activeDrawingPage + 1));
+    if (m_isDrawing) {
+        mix(static_cast<quint64>(m_currentStroke.points.size()));
+        if (!m_currentStroke.points.isEmpty()) {
+            const QPointF a = m_currentStroke.points.first().pos;
+            const QPointF b = m_currentStroke.points.last().pos;
+            mix(static_cast<quint64>(qRound64(a.x() * 100.0)));
+            mix(static_cast<quint64>(qRound64(a.y() * 100.0)));
+            mix(static_cast<quint64>(qRound64(b.x() * 100.0)));
+            mix(static_cast<quint64>(qRound64(b.y() * 100.0)));
+        }
+    }
+    mix(static_cast<quint64>(qRound64(m_zoomLevel * 10000.0)));
+    mix(static_cast<quint64>(pageIndex + 1));
+    mix(static_cast<quint64>(qRound64(box.x() * 100.0)));
+    mix(static_cast<quint64>(qRound64(box.y() * 100.0)));
+    mix(static_cast<quint64>(qRound64(box.width() * 100.0)));
+    mix(static_cast<quint64>(qRound64(box.height() * 100.0)));
+    mix(static_cast<quint64>(pxSize.width()));
+    mix(static_cast<quint64>(pxSize.height()));
+    mix(static_cast<quint64>(qRound64(dpr * 1000.0)));
+    if (m_document && pageIndex >= 0 && pageIndex < m_document->pageCount()) {
+        Page* page = m_document->page(pageIndex);
+        if (page) {
+            mix(static_cast<quint64>(qRound64(page->size.width() * 100.0)));
+            mix(static_cast<quint64>(qRound64(page->size.height() * 100.0)));
+            mix(static_cast<quint64>(page->backgroundType));
+            const QColor paper = paperColorForPage(page);
+            mix(static_cast<quint64>(paper.rgba()));
+        }
+    }
+    return h;
 }
 
 // ===== Edgeless Mode Rendering (Phase E2) =====
