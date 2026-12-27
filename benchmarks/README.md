@@ -192,7 +192,8 @@ for key in sorted(set(b) & set(h), key=lambda t: tuple(str(x) for x in t)):
 ```
 
 首个基线数据保存在 `benchmarks/baseline/linux-offscreen-efe6603/`（含 CPU/GPU 两份
-JSON、日志和 `SUMMARY.md`），后续对比直接以该目录为 base。
+JSON、日志、`SUMMARY.md`，以及逐行审计用的 `REPORT.html`；HTML 由
+`python3 benchmarks/render_report.py <baseline-dir>` 生成，自包含无外部依赖），后续对比直接以该目录为 base。
 
 ## 在 CI 中运行
 

@@ -2492,3 +2492,14 @@ U. benchmark 首次跑通并产出基线（2026-12-27，commit ba773a7 → efe66
      写字/抬笔/撤销/首次挂载上比 CPU 路径慢 4-13 倍，只在静态整窗重绘上有 3-4 倍收益；
      后续优化目标明确为把 write/edit/firstPaint 拉回接近 CPU 基线同时保留 repaint/滚动收益。
      未改任何 GPU 渲染行为；未合并 main，稳定版 v1.6.3-v55 保持不动。
+
+V. 基线 HTML 审计报告（2026-12-28，commit 待提交）
+   - 用户要求“整理成 html 给我审计，详细一些，从每一处 benchmark”。生成
+     benchmarks/baseline/linux-offscreen-efe6603/REPORT.html（自包含，无外链）与生成器
+     benchmarks/render_report.py（仅用标准库；命令：python3 benchmarks/render_report.py <baseline-dir>）。
+   - 报告内容：元数据对照（逐项 env 差异）、三档 fixture、标准/亮/重三档可切换的全局倍率点图
+     （对数刻度、1.0x 参考线、红=慢/绿=快/灰=±15%）、9 个 suite 的文字解读 + 全部 83 行明细
+     （n、输入/输出、CPU/GPU mean/p50/p95/max、平均倍数、p95 倍数、µs 基线/单次样本标记）、
+     校验与警告（0/0）、口径与限制、审计重点 6 项、复现命令与原始产物链接。支持按 stage/suite
+     搜索与按档位/判定筛选。
+   - 只整理数据，未改任何渲染/benchmark 逻辑；未合并 main，稳定版未动。

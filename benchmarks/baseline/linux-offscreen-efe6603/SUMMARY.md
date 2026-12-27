@@ -1,5 +1,7 @@
 # 首个基准基线：Linux offscreen Release（commit efe6603）
 
+> 逐行审计用的完整 HTML 报告见 [REPORT.html](REPORT.html)（全部 83 行 × 三档、全局倍率图、筛选与口径说明）。
+
 - 运行：GitHub Actions `SpeedyNote Benchmarks` run 52119182306（Ubuntu 24.04，Qt 6.4.2，
   Release，`SPEEDYNOTE_GPU_DEFAULT_ON=ON`，`QT_QPA_PLATFORM=offscreen`）
 - 原始数据：同目录 `benchmark-cpu.json`（`SPEEDYNOTE_GPU=0`）、`benchmark-gpu.json`
