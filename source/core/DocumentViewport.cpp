@@ -3610,14 +3610,16 @@ bool DocumentViewport::gpuContentUsable() const
     return true;
 }
 
-QString DocumentViewport::gpuContentCacheKey() const
+QString DocumentViewport::gpuContentGeometryKey() const
 {
     if (!m_document) {
         return QString();
     }
-    return QStringLiteral("content:%1:%2:%3:%4:%5:%6:%7:%8:%9")
+    // Everything that changes the viewport-space raster apart from document
+    // content revisions. Revisions alone can be refreshed by repainting just
+    // the dirty region into the existing image.
+    return QStringLiteral("%1:%2:%3:%4:%5:%6:%7:%8")
         .arg(m_documentGeneration)
-        .arg(m_document->revision)
         .arg(m_zoomLevel, 0, 'g', 17)
         .arg(m_panOffset.x(), 0, 'g', 17)
         .arg(m_panOffset.y(), 0, 'g', 17)
@@ -3627,15 +3629,38 @@ QString DocumentViewport::gpuContentCacheKey() const
         .arg(m_isDarkMode ? 1 : 0);
 }
 
+QString DocumentViewport::gpuContentCacheKey() const
+{
+    if (!m_document) {
+        return QString();
+    }
+    return QStringLiteral("content:%1:%2")
+        .arg(gpuContentGeometryKey())
+        .arg(m_document->revision);
+}
+
 bool DocumentViewport::ensureGpuContentImage()
 {
     if (!m_document || width() <= 0 || height() <= 0) {
         return false;
     }
+    const QString geometryKey = gpuContentGeometryKey();
+    const quint64 revision = m_document->revision;
     const QString key = gpuContentCacheKey();
-    if (!m_gpuContentPixmap.isNull() && key == m_gpuContentKey) {
+    const bool haveImage = !m_gpuContentImage.isNull()
+        && !m_gpuContentPixmap.isNull();
+    if (haveImage && geometryKey == m_gpuContentGeometryKey
+        && revision == m_gpuContentRevision && key == m_gpuContentKey) {
+        // Repaints that did not change the cached content must not keep
+        // enlarging the next partial-update region.
+        m_gpuContentPendingRegion = QRegion();
         return true;
     }
+
+    const QRect pendingBounds = m_gpuContentPendingRegion.boundingRect();
+    const bool pendingIsLocal = !m_gpuContentPendingRegion.isEmpty()
+        && qint64(pendingBounds.width()) * pendingBounds.height()
+            <= qint64(width()) * height() * 3 / 4;
 
     const qreal dpr = devicePixelRatioF();
     const QSize pxSize(qMax(1, qRound(width() * dpr)),
@@ -3643,6 +3668,40 @@ bool DocumentViewport::ensureGpuContentImage()
     if (pxSize.width() > 8192 || pxSize.height() > 8192) {
         return false;
     }
+
+    // Dirty-region refresh: same viewport transform/size, only document
+    // content changed, and the viewport already knows which region is dirty.
+    // Repaint just that region into the existing image (clearing it to
+    // transparent first) instead of rasterising the whole viewport.
+    if (haveImage && geometryKey == m_gpuContentGeometryKey
+        && pendingIsLocal
+        && m_gpuContentImage.size() == pxSize) {
+        QPainter painter(&m_gpuContentImage);
+        if (painter.isActive()) {
+            painter.scale(dpr, dpr);
+            const QRect clipLogical = m_gpuContentPendingRegion.boundingRect();
+            painter.setClipRegion(m_gpuContentPendingRegion);
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.fillRect(clipLogical, Qt::transparent);
+            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            renderGpuContentInto(painter);
+            painter.end();
+
+            QPixmap pixmap = QPixmap::fromImage(m_gpuContentImage);
+            if (!pixmap.isNull()) {
+                pixmap.setDevicePixelRatio(dpr);
+                m_gpuContentPixmap = pixmap;
+                m_gpuContentKey = key;
+                m_gpuContentRevision = revision;
+                m_gpuContentPendingRegion = QRegion();
+                ++m_gpuContentPartialBuilds;
+                return true;
+            }
+        } else {
+            painter.end();
+        }
+    }
+
     QImage image(pxSize, QImage::Format_ARGB32_Premultiplied);
     if (image.isNull()) {
         return false;
@@ -3661,8 +3720,13 @@ bool DocumentViewport::ensureGpuContentImage()
         return false;
     }
     pixmap.setDevicePixelRatio(dpr);
+    m_gpuContentImage = image;
     m_gpuContentPixmap = pixmap;
     m_gpuContentKey = key;
+    m_gpuContentGeometryKey = geometryKey;
+    m_gpuContentRevision = revision;
+    m_gpuContentPendingRegion = QRegion();
+    ++m_gpuContentFullBuilds;
     return true;
 }
 
@@ -3720,6 +3784,15 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
             // the transparent overlay that paints text/ink/overlays on top.
             if (m_gpuItem) {
                 m_gpuItem->update();
+            }
+            if (contentActive) {
+                m_gpuContentPendingRegion += event->region();
+            } else {
+                // Re-entering the GPU content path must rebuild the full
+                // texture; partial dirty regions accumulated while another
+                // path owned the screen are not a complete invalidation.
+                m_gpuContentPendingRegion = QRegion();
+                m_gpuContentGeometryKey.clear();
             }
             m_gpuCanvas->update();
             if (contentModeChanged) {

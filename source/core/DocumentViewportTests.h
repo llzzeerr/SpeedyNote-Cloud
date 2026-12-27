@@ -8113,12 +8113,15 @@ public:
         const QImage firstImage = viewport.m_gpuContentPixmap.toImage();
         const qreal pxScale = viewport.width() > 0
             ? qreal(firstImage.width()) / viewport.width() : 1.0;
-        auto sampleViewportPoint = [&](const QImage& img, const QPointF& pagePt) {
+        auto mapPagePoint = [&](const QPointF& pagePt) {
             const QPointF pos = viewport.pagePosition(0);
             const QPointF pan = viewport.panOffset();
             const qreal zoom = viewport.zoomLevel();
-            const QPointF vp((pos.x() + pagePt.x() - pan.x()) * zoom,
-                             (pos.y() + pagePt.y() - pan.y()) * zoom);
+            return QPointF((pos.x() + pagePt.x() - pan.x()) * zoom,
+                           (pos.y() + pagePt.y() - pan.y()) * zoom);
+        };
+        auto sampleViewportPoint = [&](const QImage& img, const QPointF& pagePt) {
+            const QPointF vp = mapPagePoint(pagePt);
             const int x = qBound(0, qRound(vp.x() * pxScale), img.width() - 1);
             const int y = qBound(0, qRound(vp.y() * pxScale), img.height() - 1);
             return img.pixelColor(x, y);
@@ -8133,7 +8136,14 @@ public:
             || viewport.m_gpuContentPixmap.cacheKey() != firstPixmapKey)
             return fail("content texture was not reused for an unchanged frame");
 
-        // A content edit must change the key and pick up the new ink.
+        // A content edit with a known dirty region must patch only that region
+        // into the existing image instead of rebuilding the whole viewport.
+        const QRectF strokeRectVp(mapPagePoint(QPointF(80.0, 285.0)),
+                                  mapPagePoint(QPointF(330.0, 355.0)));
+        viewport.m_gpuContentPendingRegion =
+            QRegion(strokeRectVp.toAlignedRect());
+        const quint64 fullBefore = viewport.m_gpuContentFullBuilds;
+        const quint64 partialBefore = viewport.m_gpuContentPartialBuilds;
         page->activeLayer()->addStroke(strokeAtY(320.0, Qt::blue));
         doc->markPageDirty(0);
         if (!viewport.ensureGpuContentImage())
@@ -8141,9 +8151,22 @@ public:
         if (viewport.m_gpuContentKey == firstKey
             || viewport.m_gpuContentPixmap.cacheKey() == firstPixmapKey)
             return fail("content texture did not invalidate after edit");
+        if (viewport.m_gpuContentPartialBuilds != partialBefore + 1
+            || viewport.m_gpuContentFullBuilds != fullBefore)
+            return fail("dirty edit did not take the partial-update path");
         const QImage editedImage = viewport.m_gpuContentPixmap.toImage();
         if (sampleViewportPoint(editedImage, QPointF(200.0, 320.0)).alpha() == 0)
             return fail("content texture did not pick up the new ink");
+        if (sampleViewportPoint(editedImage, QPointF(200.0, 150.0)).alpha() == 0)
+            return fail("partial update erased untouched content outside dirty region");
+
+        // Revision changes without a known dirty region fall back to a full
+        // rebuild so no stale pixels can survive.
+        const quint64 fullBeforeFallback = viewport.m_gpuContentFullBuilds;
+        doc->markPageDirty(0);
+        if (!viewport.ensureGpuContentImage()
+            || viewport.m_gpuContentFullBuilds != fullBeforeFallback + 1)
+            return fail("edit without dirty region did not rebuild fully");
 
         // Pan/zoom changes must also invalidate the viewport-space texture.
         viewport.setZoomLevel(2.0);

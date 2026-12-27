@@ -39,6 +39,7 @@ enum class TouchGestureMode {
 #include "../pdf/PdfSearchEngine.h"
 #include <functional>
 #include <QImage>
+#include <QRegion>
 #include <QStack>
 #include <QMap>
 #include <QSet>
@@ -5739,6 +5740,7 @@ private:
     // viewport-sized GPU texture; interactive overlays stay on the QPainter
     // overlay above the canvas.
     bool gpuContentUsable() const;
+    QString gpuContentGeometryKey() const;
     QString gpuContentCacheKey() const;
     bool ensureGpuContentImage();
     void renderGpuContentInto(QPainter& painter);
@@ -5754,8 +5756,14 @@ private:
     bool m_gpuSkipStaticContent = false;
     bool m_gpuContentRenderUsable = false;
     bool m_gpuLastContentActive = false;
+    QImage m_gpuContentImage;
     QPixmap m_gpuContentPixmap;
     QString m_gpuContentKey;
+    QString m_gpuContentGeometryKey;
+    quint64 m_gpuContentRevision = 0;
+    QRegion m_gpuContentPendingRegion;
+    quint64 m_gpuContentFullBuilds = 0;
+    quint64 m_gpuContentPartialBuilds = 0;
 
     // ===== Rendering Helpers (Task 1.3.3) =====
     
