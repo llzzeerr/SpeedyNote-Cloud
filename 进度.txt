@@ -2256,3 +2256,14 @@ O. v61/v62（2026-12-27）：Sideloadly 丢数据修复 + 云端按需下载 PDF
      52072415337）；SyncIntegrationTests 新增 testCloudPdfFetchRestoresMissingPdf（种子同步→删本地
      →按需下载字节一致→删远端后提示 Not on the server 且无残留文件），Linux 新增 sync-integration
      step 全部通过（WebDav 测试服务器在本机 loopback，无外部依赖）。
+   - v62 发布 nightly-20261227-7（tag 指向 f80ff95，避开 [skip ci] 记录提交）：5 个 workflow 全
+     success（macOS 52074563948、iPadOS 52074563960、Android 52074564013、Windows 52074564003、
+     Linux 52074563963），11 个资产均带 -nightly-20261227-7；IPA Info.plist 实测
+     CFBundleShortVersionString=1.6.3、CFBundleVersion=1.6.3；docs/nightly.json 已刷新。
+   - Intel ccache 阶段 B 验证：main 预热 run 52073158193（arm64 129s / x86_64 673s）把
+     ccache-macos-x86_64-xcode16.4-... 写入 refs/heads/main（11.1MB）。nightly-7 x86_64 构建
+     460s（7m40s），ccache 命中 80/142 = 56.34%（与 arm 相同），Build SpeedyNote 426s → 334s；
+     逐对象对比：x86 141 个对象合计 230.7s vs arm 91.1s，单文件编译慢约 2.5 倍（KeyCaptureDialog
+     18.4s vs 7.1s、MarkdownNote 15.6s vs ~2s），属 Intel runner 硬件/编译速度差异；Qt 安装
+     62s vs 26s、configure 9.7s vs 5.4s。剩余 62 个 ccache miss 主要因 main 源树未同步 v62；
+     代码不变的下一次构建预期接近全命中。
