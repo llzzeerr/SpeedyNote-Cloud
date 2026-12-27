@@ -2122,3 +2122,17 @@ K. v57 Zoom Window 定位按钮 + Pencil 点按置框 + 掌托拒独自愈 + 工
      Android apk）；首次 macOS arm64 任务 15 分钟无 runner 被 cancel，gh run rerun --failed 后 3m53s success；
      GitHub latest 仍为稳定版 v1.6.3-v54。网页 nightly.json 已自动刷新为 nightly-20261227-2 / 11 资产。
    - 待用户 iPad 实测：工具栏手指单点、定位 Pn 跳转、Pencil 点按置框/拖页、Pencil 拖页后手指恢复。
+
+L. v58 笔记库容器路径重定位修复（2026-12-27）：
+   - 现象：iPad 用 Sideloadly 安装每个新 IPA 后，启动器列表为空，笔记文件仍在，必须手动点一次 Sync 才重新出现。
+   - 根因：iOS 更新/重装会给应用分配新的沙盒容器 UUID，数据随容器迁移但 notebook_library.json 中
+     保存的 bundlePath 绝对路径仍是旧容器前缀；NotebookLibrary::load() 校验 QFileInfo(path).exists()
+     失败把所有条目当 stale 丢弃并回写空列表（星标/文件夹分组也一起丢），Sync 扫描当前 notebooks 目录
+     relocate/adopt 后才恢复。Sync 侧原本已有 relocateStaleBundlePath，但库加载路径未使用。
+   - 修复：NotebookLibrary::relocateBundlePath(storedPath, expectedDocumentId) 统一重定位（/Documents/、
+     /Library/Application Support/、/App/notebooks/ 标记映射 + 逐级后缀匹配 AppData/Documents 根，
+     候选必须含 document.json 且 notebook_id 与库记录一致）；load() 先重定位再判 stale，保留星标/文件夹/
+     时间戳，relocatedCount>0 立即 save() 回写新路径；WebDavSyncEngine::relocateStaleBundlePath 改为委托
+     该函数；新增 NotebookLibraryTests::testRelocatesStaleContainerPaths；Linux test.yml 新增
+     --test-notebooklibrary 步骤，run 52041366855 = viewport 70 passed/0 failed + NotebookLibrary 全 PASSED。
+   - commit 403d71c，Nightly tag `nightly-20261227-3`（待五平台构建完成确认资产与网页 nightly.json 刷新）。
