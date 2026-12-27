@@ -2271,3 +2271,9 @@ O. v61/v62（2026-12-27）：Sideloadly 丢数据修复 + 云端按需下载 PDF
      触发五平台稳定版构建（macOS 52077723249、iPadOS 52077723209、Android 52077723266、
      Windows 52077723285、Linux 52077723213）；新增 docs/CPU_STABLE_V1.6.3-v55.md 记录 CPU
      渲染架构、已知限制与后续发版约定；以后 GPU 实验只进 nightly-*，稳定版入口固定 v1.6.3-v55。
+   - 主线合并：2026-12-27 将 feat/ui-font-and-text-modes 合并入 public/main（合并提交 e42f2e4，
+     父提交 24a3b7b + 3af41c5）；仅 docs/latest.json、docs/nightly.json 冲突，保留 main 侧
+     自动生成清单（v1.6.3-v55 / nightly-20261227-7）；合并后树与功能分支仅差异这两个清单。
+     public/main 合并后触发单测 run 52079509840（main 的 Linux 核心 + macOS 全量）全部 success；
+     Pages 已重新构建成功，本地 main 已同步并切换。三个旧分支（feat/pdf-canvas-margins、
+     fix/rightmost-file-manager-list、fix/text-font-paste-assets）已完全包含在 main 中。
