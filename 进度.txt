@@ -2206,3 +2206,9 @@ N. v60 版本标识全平台 + 激光/缩放性能数据修复（2026-12-27）�
      Zoom Window toggle：showAvgMs 2.39→0.27、hideAvgMs 3.90→0.26，showRenderPages 4.0→0.0、
      showRegionRenders 2.0→0.0、showPaints 2.0→0.0、hidePaints 1.0→1.0（隐藏仍 1 次局部页渲染）。
      待用户确认后再触发全平台 Nightly 构建验证真实产物版本标识。
+   - Nightly tag `nightly-20261227-5`（指向 1045cd7，全平台构建）验证通过：5 个 workflow 全部 success
+     （iPadOS 因 macOS runner 排队两次各 15 分钟无 runner 被取消，第三次重跑成功），Release 11 个资产
+     全部带 `-nightly-20261227-5`；实测包内：Linux DEB control Version 仍 `1.6.3-1`（仅文件名带标签），
+     macOS DMG Info.plist CFBundleShortVersionString=`1.6.3-nightly-20261227-5` / CFBundleVersion=`1.6.3`，
+     iOS IPA 同上，iOS DEB Version=`1.6.3-nightly-20261227-5`，Android APK Manifest versionName=
+     `1.6.3-nightly-20261227-5`；docs/nightly.json 已自动刷新 tag=nightly-20261227-5、11 资产均带后缀。
