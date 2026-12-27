@@ -5770,6 +5770,7 @@ private:
     bool m_gpuSkipStaticContent = false;
     bool m_gpuTileRenderActive = false;
     QRectF m_gpuTileRenderRect;
+    bool m_gpuTileContentActive = false;
     bool m_gpuContentRenderUsable = false;
     bool m_gpuLastContentActive = false;
     bool m_gpuFailed = false;

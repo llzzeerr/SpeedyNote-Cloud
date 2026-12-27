@@ -3848,7 +3848,7 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
 
         QRectF dirtyPageLocal;
         if (pendingIsLocal) {
-            for (const QRect& r : pendingRegion.rects()) {
+            for (const QRect& r : pendingRegion) {
                 const QRectF local(
                     r.x() * invZoom + m_panOffset.x() - pos.x(),
                     r.y() * invZoom + m_panOffset.y() - pos.y(),
