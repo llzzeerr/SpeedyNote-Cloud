@@ -2199,3 +2199,10 @@ N. v60 版本标识全平台 + 激光/缩放性能数据修复（2026-12-27）�
    - 测试：新增 testLaserCacheAvoidsPageRepaint（断言激光期间 renderPage ≤2 且 clearAll 不再整页渲染）、
      testZoomWindowRegionCacheReuse（激光期间区域重渲染=0，文档编辑后必须失效）；基准增加实际采样点数。
      提交后先仅跑 Linux/Windows 快速平台 CI 对比基线数据，全平台构建待用户确认后再触发。
+   - 结果（Linux offscreen CI run 52059676527，76 passed/0 failed）：
+     激光长笔画：renderPageCalls 121→1、paints 121→122、totalMs 276.56→139.00、first10Avg 0.643→0.248ms、
+     last10Avg 4.119→2.273ms；testLaserCacheAvoidsPageRepaint PASSED (paints=25 renderPages=1)；
+     testZoomWindowRegionCacheReuse PASSED（激光期间区域重渲染 0 次，文档编辑后失效重渲染）；
+     Zoom Window toggle：showAvgMs 2.39→0.27、hideAvgMs 3.90→0.26，showRenderPages 4.0→0.0、
+     showRegionRenders 2.0→0.0、showPaints 2.0→0.0、hidePaints 1.0→1.0（隐藏仍 1 次局部页渲染）。
+     待用户确认后再触发全平台 Nightly 构建验证真实产物版本标识。
