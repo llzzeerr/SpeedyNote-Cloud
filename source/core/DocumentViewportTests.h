@@ -9775,7 +9775,7 @@ public:
             return fail("document edit did not invalidate the region cache");
 
         viewport.m_laserOverlay->clearAll();
-        DocumentViewport::setZoomWindowVisible(false);
+        viewport.setZoomWindowVisible(false);
         viewport.hide();
         printf("PASSED\n");
         return true;
