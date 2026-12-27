@@ -1,0 +1,98 @@
+name: SpeedyNote Benchmarks
+
+# End-to-end benchmark harness (`speedynote --benchmark`). Runs headless on a
+# Linux runner only: no macOS/iPadOS runner queue is consumed. Results are
+# uploaded as JSON + log artefacts so runs can be diffed over time.
+#
+# The CPU baseline (SPEEDYNOTE_GPU=0) is always measured. A second run uses
+# the build default (GPU compositor ON) so the GPU path is exercised where the
+# offscreen platform can provide a scene graph; the JSON records
+# `meta.gpu_active_observed` so runs where it fell back to CPU are obvious.
+on:
+  push:
+    branches:
+      - 'feat/**'
+      - 'fix/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark-linux:
+    name: End-to-end benchmarks (Linux, offscreen)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            qt6-base-dev qt6-declarative-dev libqt6svg6-dev \
+            libmupdf-dev libmujs-dev \
+            libasound2-dev libfreetype-dev libharfbuzz-dev \
+            libjpeg-dev libopenjp2-7-dev libjbig2dec0-dev libgumbo-dev
+
+      - name: Configure (Release, GPU default on)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-bench \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSPEEDYNOTE_GPU_DEFAULT_ON=ON
+
+      - name: Build
+        run: cmake --build build-bench --parallel "$(nproc)"
+
+      - name: Run benchmark (CPU baseline)
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SPEEDYNOTE_GPU: '0'
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark --benchmark-out benchmark-cpu.json \
+            2>&1 | tee bench-cpu.log
+          {
+            echo '### CPU baseline (SPEEDYNOTE_GPU=0)'
+            echo '```'
+            grep '^\[BENCH\]' bench-cpu.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run benchmark (default build / GPU path)
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark --benchmark-out benchmark-gpu.json \
+            2>&1 | tee bench-gpu.log
+          {
+            echo '### Build default (GPU compositor enabled)'
+            echo '```'
+            grep '^\[BENCH\]' bench-gpu.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ github.sha }}
+          path: |
+            benchmark-cpu.json
+            benchmark-gpu.json
+            bench-cpu.log
+            bench-gpu.log
+          if-no-files-found: warn
+          retention-days: 30

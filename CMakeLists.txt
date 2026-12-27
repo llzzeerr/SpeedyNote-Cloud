@@ -1222,6 +1222,16 @@ if(NOT ANDROID AND NOT IOS AND NOT OHOS AND ENABLE_DEBUG_OUTPUT)
     )
 endif()
 
+# End-to-end benchmark harness (`speedynote --benchmark`, see benchmarks/README.md).
+# Available in both Debug and Release desktop builds so release artefacts can be
+# measured directly; excluded on mobile targets where there is no CLI surface.
+set(BENCH_SOURCES "")
+if(NOT ANDROID AND NOT IOS AND NOT OHOS)
+    set(BENCH_SOURCES
+        source/bench/BenchmarkRunner.cpp
+    )
+endif()
+
 # ============================================================================
 # Optional GPU background compositor (Layer 1, Qt Quick scene graph)
 # ============================================================================
@@ -1277,6 +1287,7 @@ set(APP_SOURCES
     ${MACOS_PLATFORM_SOURCES}
     ${HARMONY_PLATFORM_SOURCES}
     ${DESKTOP_ONLY_SOURCES}
+    ${BENCH_SOURCES}
     ${GPU_SOURCES}
         ${QMARKDOWNTEXTEDIT_SOURCES}
     ${QMARKDOWNTEXTEDIT_MOC_SOURCES}

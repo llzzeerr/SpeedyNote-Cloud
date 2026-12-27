@@ -1226,6 +1226,14 @@ public:
      * @brief Check if performance instrumentation is currently active.
      */
     bool isBenchmarking() const { return m_perf.isEnabled(); }
+
+    /**
+     * @brief True when the GPU compositor canvas currently drives this
+     *        viewport's backgrounds (false on the CPU painter path).
+     *
+     * Read-only diagnostic used by the benchmark harness.
+     */
+    bool gpuCompositingActive() const { return gpuBaseInUse(); }
     
     /**
      * @brief Get rolling paint statistics for one class of frames.

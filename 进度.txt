@@ -2426,3 +2426,38 @@ S. 首次 GPU nightly 发布（nightly-20261227-8，2026-12-27，用户明确指
    - 仍待真机/桌面实测：各平台默认开启 GPU（SPEEDYNOTE_GPU_DEFAULT_ON=ON）后的 Metal /
      D3D11 / OpenGL 画面正确性、透明叠层与滚动缩放性能；可用 SPEEDYNOTE_GPU=0 对比 CPU。
      macos-latest arm64 runner 排队严重，必要时继续 rerun 或复用 intel fallback。
+
+T. 端到端 benchmark 基准建设（2026-12-27，用户要求先建立可量化基准）
+   - 背景：用户实验 nightly-20261227-8 的 V8 体感变卡，明确要求“先不要提交也不要测试，
+     先审计”；随后要求不能零散改代码，先建立覆盖完整用户流程（打开→滚动缩放→写字→
+     切工具→撤销/重做→保存→导出→关闭）的可量化 benchmark 作为后续所有改动（含换 AI）
+     的基准。
+   - 实现：
+     * source/bench/BenchmarkRunner.h/.cpp（桌面 Release/Debug 都编入，移动端排除）：
+       CLI `speedynote --benchmark[=suite,...] --benchmark-profiles=... --benchmark-out file.json`。
+     * 三档确定性 fixture（固定种子 LCG，页 816×1056，背景 None/Lines/Grid 轮换）：
+       light 3页×20笔×1文本框+1图；standard 12页×100笔×3文本框+4图；
+       heavy 20页×240笔×5文本框+8图。
+     * 9 个 suite：open(load.bundle / viewport.create / attach.firstPaint / repaint.full)、
+       scroll(pan.step@1.0 和 2.0、pageJump、resize)、zoom(step 序列)、
+       write(pen.sample / pen.commit / pen.strokeTotal、marker、eraser；QMouseEvent 模拟
+       并校验落笔数 / 擦除 digest)、tools(switch 8 种 ToolType、style)、edit(undo/redo)、
+       save(page / saveAs / overwrite)、export(pdf.direct / pdf.batch / snbx)、
+       close(viewport / document)。
+     * 输出：stdout `[BENCH] suite/stage[profile] n= mean= p50= p95= max= ms extra=...`；
+       JSON(schema 1) 含 meta(app_version/app_build/qt_version/os/cpu_arch/cpu_cores/
+       build_type/env/gpu_default_on/gpu_active_observed/peak_rss_mb/run_wall_ms/profiles)、
+       results、warnings、validation_failures；退出码 0 成功 / 1 校验失败 / 2 参数或 fixture 失败。
+     * DocumentViewport.h 新增只读诊断 gpuCompositingActive()（benchmark 记录实际是否走
+       GPU 合成，不改变运行行为）。
+     * Main.cpp 在 QApplication 创建后、翻译/QSettings/通知初始化之前分发 --benchmark；
+       CMakeLists.txt 新增 BENCH_SOURCES（NOT ANDROID AND NOT IOS AND NOT OHOS 时加入
+       APP_SOURCES，Release 可用）。
+     * .github/workflows/benchmark.yml：Linux ubuntu-24.04，Release 且
+       SPEEDYNOTE_GPU_DEFAULT_ON=ON；先以 SPEEDYNOTE_GPU=0 跑 CPU 基线，再以默认配置跑
+       GPU 路径（offscreen，若平台无场景图则按运行期回退逻辑落到 CPU，meta.
+       gpu_active_observed 记录实际路径），上传 JSON+日志 artifact 并写入 job summary；
+       只占用 Linux runner。
+     * benchmarks/README.md：档位/suite/口径与限制/JSON schema/对比脚本/CI/扩展指南。
+   - 后续：以 CI 产物为基线再处理 V8 卡顿（逐项验证优化前后数据）；未获进一步指示前
+     不改 GPU 渲染行为，不合并 main，不动稳定版 v1.6.3-v55。
