@@ -8050,6 +8050,112 @@ public:
         return true;
     }
 
+    /**
+     * @brief Layer-2 GPU content texture: cached viewport-sized ink/text image.
+     *
+     * Runs headless without a GPU window: the layer builder/cache is pure
+     * CPU rendering into an offscreen QImage, so Linux CI can validate the
+     * content-only pass, cache reuse and revision/zoom invalidation.
+     */
+    static bool testGpuContentTextureCache() {
+        printf("  testGpuContentTextureCache... ");
+
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        auto doc = Document::createNew("GPU content texture");
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setDarkMode(false);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+
+        Page* page = doc->page(0);
+        if (!page) return fail("document has no first page");
+
+        // No GPU canvas in headless tests: the CPU overlay must stay in charge.
+        if (viewport.gpuContentUsable())
+            return fail("GPU content usable without a GPU canvas");
+
+        if (!viewport.ensureGpuContentImage())
+            return fail("could not render the content image");
+        const qreal dpr = viewport.devicePixelRatioF();
+        if (viewport.m_gpuContentPixmap.isNull()
+            || viewport.m_gpuContentPixmap.width() != qRound(viewport.width() * dpr)
+            || viewport.m_gpuContentPixmap.height() != qRound(viewport.height() * dpr))
+            return fail("content texture size does not match the viewport");
+
+        auto strokeAtY = [](qreal y, const QColor& color) {
+            VectorStroke stroke;
+            stroke.color = color;
+            stroke.baseThickness = 8.0;
+            for (int i = 0; i <= 10; ++i) {
+                StrokePoint pt;
+                pt.pos = QPointF(100.0 + i * 20.0, y);
+                pt.pressure = 1.0;
+                stroke.points.append(pt);
+            }
+            stroke.updateBoundingBox();
+            return stroke;
+        };
+
+        page->activeLayer()->addStroke(strokeAtY(150.0, Qt::red));
+        doc->markPageDirty(0);
+        if (!viewport.ensureGpuContentImage())
+            return fail("could not render the content image with ink");
+
+        const QString firstKey = viewport.m_gpuContentKey;
+        const qint64 firstPixmapKey = viewport.m_gpuContentPixmap.cacheKey();
+        const QImage firstImage = viewport.m_gpuContentPixmap.toImage();
+        const qreal pxScale = viewport.width() > 0
+            ? qreal(firstImage.width()) / viewport.width() : 1.0;
+        auto sampleViewportPoint = [&](const QImage& img, const QPointF& pagePt) {
+            const QPointF pos = viewport.pagePosition(0);
+            const QPointF pan = viewport.panOffset();
+            const qreal zoom = viewport.zoomLevel();
+            const QPointF vp((pos.x() + pagePt.x() - pan.x()) * zoom,
+                             (pos.y() + pagePt.y() - pan.y()) * zoom);
+            const int x = qBound(0, qRound(vp.x() * pxScale), img.width() - 1);
+            const int y = qBound(0, qRound(vp.y() * pxScale), img.height() - 1);
+            return img.pixelColor(x, y);
+        };
+
+        if (sampleViewportPoint(firstImage, QPointF(200.0, 150.0)).alpha() == 0)
+            return fail("content texture is missing committed ink");
+
+        // Unchanged document/transform must reuse the cached texture.
+        if (!viewport.ensureGpuContentImage()
+            || viewport.m_gpuContentKey != firstKey
+            || viewport.m_gpuContentPixmap.cacheKey() != firstPixmapKey)
+            return fail("content texture was not reused for an unchanged frame");
+
+        // A content edit must change the key and pick up the new ink.
+        page->activeLayer()->addStroke(strokeAtY(320.0, Qt::blue));
+        doc->markPageDirty(0);
+        if (!viewport.ensureGpuContentImage())
+            return fail("could not render the content image after edit");
+        if (viewport.m_gpuContentKey == firstKey
+            || viewport.m_gpuContentPixmap.cacheKey() == firstPixmapKey)
+            return fail("content texture did not invalidate after edit");
+        const QImage editedImage = viewport.m_gpuContentPixmap.toImage();
+        if (sampleViewportPoint(editedImage, QPointF(200.0, 320.0)).alpha() == 0)
+            return fail("content texture did not pick up the new ink");
+
+        // Pan/zoom changes must also invalidate the viewport-space texture.
+        viewport.setZoomLevel(2.0);
+        if (!viewport.ensureGpuContentImage())
+            return fail("could not render the content image after zoom");
+        if (viewport.m_gpuContentKey == firstKey)
+            return fail("content texture did not invalidate after zoom");
+
+        printf("PASSED\n");
+        return true;
+    }
+
     // ===== Run All Unit Tests =====
     
 /**
@@ -10060,6 +10166,7 @@ public:
         runTest(testPdfBannerCloudButton, "testPdfBannerCloudButton");
         runTest(testPdfWarningState, "testPdfWarningState");
         runTest(testGpuBackgroundLayers, "testGpuBackgroundLayers");
+        runTest(testGpuContentTextureCache, "testGpuContentTextureCache");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");
         runTest(testEraserPartialRepaintMatchesFull, "testEraserPartialRepaintMatchesFull");

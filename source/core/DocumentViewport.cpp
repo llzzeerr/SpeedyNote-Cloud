@@ -3569,7 +3569,136 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuBackgroundLayers(qreal /*d
             }
         }
     }
+
+    // Layer 2: static ink/text/objects as one viewport-sized GPU texture,
+    // composited above every page background once the page loop finishes.
+    if (gpuContentUsable() && ensureGpuContentImage()) {
+        GpuBackgroundLayer content;
+        content.kind = GpuBackgroundLayer::Kind::Texture;
+        content.rect = viewportRect;
+        content.pixmap = m_gpuContentPixmap;
+        content.textureKey = m_gpuContentKey;
+        layers.append(content);
+    }
     return layers;
+}
+
+bool DocumentViewport::gpuContentUsable() const
+{
+    if (!gpuBaseInUse() || !m_document || m_document->isEdgeless()) {
+        return false;
+    }
+    // Gestures use their own cached-frame fast paths; selection/drag/edit
+    // states either move content or hide part of it from the base render.
+    if (m_gesture.isActive() || m_zoomGestureActive || isScrolling()) {
+        return false;
+    }
+    if (m_lassoSelection.isValid() || m_isDrawingLasso || m_isDrawingEraserLasso) {
+        return false;
+    }
+    if (m_isDraggingObjects || m_isResizingObject || m_skipSelectedObjectRendering) {
+        return false;
+    }
+    if (m_inlineEditSession.active) {
+        return false;
+    }
+    // Erasers mutate committed strokes live, so the base texture would go
+    // stale between updates; keep the CPU path while erasing.
+    if (m_isDrawing && m_currentTool == ToolType::Eraser) {
+        return false;
+    }
+    return true;
+}
+
+QString DocumentViewport::gpuContentCacheKey() const
+{
+    if (!m_document) {
+        return QString();
+    }
+    return QStringLiteral("content:%1:%2:%3:%4:%5:%6:%7:%8:%9")
+        .arg(m_documentGeneration)
+        .arg(m_document->revision)
+        .arg(m_zoomLevel, 0, 'g', 17)
+        .arg(m_panOffset.x(), 0, 'g', 17)
+        .arg(m_panOffset.y(), 0, 'g', 17)
+        .arg(width())
+        .arg(height())
+        .arg(devicePixelRatioF(), 0, 'g', 17)
+        .arg(m_isDarkMode ? 1 : 0);
+}
+
+bool DocumentViewport::ensureGpuContentImage()
+{
+    if (!m_document || width() <= 0 || height() <= 0) {
+        return false;
+    }
+    const QString key = gpuContentCacheKey();
+    if (!m_gpuContentPixmap.isNull() && key == m_gpuContentKey) {
+        return true;
+    }
+
+    const qreal dpr = devicePixelRatioF();
+    const QSize pxSize(qMax(1, qRound(width() * dpr)),
+                       qMax(1, qRound(height() * dpr)));
+    if (pxSize.width() > 8192 || pxSize.height() > 8192) {
+        return false;
+    }
+    QImage image(pxSize, QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull()) {
+        return false;
+    }
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    if (!painter.isActive()) {
+        return false;
+    }
+    painter.scale(dpr, dpr);
+    renderGpuContentInto(painter);
+    painter.end();
+
+    QPixmap pixmap = QPixmap::fromImage(image);
+    if (pixmap.isNull()) {
+        return false;
+    }
+    pixmap.setDevicePixelRatio(dpr);
+    m_gpuContentPixmap = pixmap;
+    m_gpuContentKey = key;
+    return true;
+}
+
+void DocumentViewport::renderGpuContentInto(QPainter& painter)
+{
+    if (!m_document || m_document->isEdgeless()) {
+        return;
+    }
+    const bool prevOverlay = m_gpuOverlayPass;
+    const bool prevSkip = m_gpuSkipStaticContent;
+    const bool prevContentOnly = m_gpuContentOnlyPass;
+    m_gpuSkipStaticContent = false;
+    m_gpuContentOnlyPass = true;
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter.translate(-m_panOffset.x() * m_zoomLevel,
+                      -m_panOffset.y() * m_zoomLevel);
+    painter.scale(m_zoomLevel, m_zoomLevel);
+    const QVector<int> visible = visiblePages();
+    for (int pageIdx : visible) {
+        Page* page = m_document->page(pageIdx);
+        if (!page) {
+            continue;
+        }
+        painter.save();
+        painter.translate(pagePosition(pageIdx));
+        renderPage(painter, page, pageIdx);
+        painter.restore();
+    }
+    painter.restore();
+
+    m_gpuOverlayPass = prevOverlay;
+    m_gpuSkipStaticContent = prevSkip;
+    m_gpuContentOnlyPass = prevContentOnly;
 }
 
 void DocumentViewport::paintEvent(QPaintEvent* event)
@@ -3583,13 +3712,23 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         }
         if (useGpu) {
             syncGpuChildrenGeometry();
+            const bool contentActive = gpuContentUsable();
+            const bool contentModeChanged =
+                (contentActive != m_gpuLastContentActive);
+            m_gpuLastContentActive = contentActive;
             // Repaint the GPU canvas (scene-graph sync pulls fresh layers) and
             // the transparent overlay that paints text/ink/overlays on top.
             if (m_gpuItem) {
                 m_gpuItem->update();
             }
             m_gpuCanvas->update();
-            m_gpuOverlay->update(event->region());
+            if (contentModeChanged) {
+                // Switching the overlay between "draws static content" and
+                // "overlays only" leaves stale pixels otherwise.
+                m_gpuOverlay->update();
+            } else {
+                m_gpuOverlay->update(event->region());
+            }
             return;
         }
     }
@@ -3604,7 +3743,11 @@ void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect
     if (!gpuBaseInUse()) {
         return;
     }
+    // Layer 2: make sure the static content texture for this frame exists;
+    // paintScene() will then skip strokes/objects in the overlay pass.
+    m_gpuContentRenderUsable = gpuContentUsable() && ensureGpuContentImage();
     paintScene(painter, dirtyRect, dirtyRegion, true, true);
+    m_gpuContentRenderUsable = false;
 }
 
 void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,
@@ -3612,6 +3755,7 @@ void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,
                                   bool allowFastPaths)
 {
     ++m_paintEventCallCount;
+    m_gpuSkipStaticContent = false;
     // Perf instrumentation. Declared before the QPainter on purpose: the
     // painter must be destroyed (and its work flushed) before the sampler's
     // destructor takes the end timestamp. Recording from a destructor also
@@ -3862,6 +4006,7 @@ void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,
     // Render each visible page
     // For partial updates, only render pages that intersect the dirty region
     m_gpuOverlayPass = overlayOnly;
+    m_gpuSkipStaticContent = overlayOnly && m_gpuContentRenderUsable;
     for (int pageIdx : visible) {
         Page* page = m_document->page(pageIdx);
         if (!page) continue;
@@ -3890,6 +4035,7 @@ void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,
         
         painter.restore();
     }
+    m_gpuSkipStaticContent = false;
     m_gpuOverlayPass = false;
     
     painter.restore();
@@ -23041,9 +23187,9 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
     QSizeF pageSize = page->size;
     QRectF pageRect(0, 0, pageSize.width(), pageSize.height());
     
-    // In the GPU overlay pass the background canvas has already rendered the
-    // paper colour and page background (PDF / custom / grid / lines).
-    if (!m_gpuOverlayPass) {
+    // The GPU canvas renders the page background; overlay and content-only
+    // passes skip paper/background here.
+    if (!m_gpuOverlayPass && !m_gpuContentOnlyPass) {
     // 1. Fill with page background color
     painter.fillRect(pageRect, paperColorForPage(page));
     
@@ -23167,7 +23313,7 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
             }
             break;
     }
-    } // !m_gpuOverlayPass
+    } // !m_gpuOverlayPass && !m_gpuContentOnlyPass
     
     // 2b. v48: Gesture content snapshot.
     // While a pinch/zoom gesture runs, every step changes the zoom, so the
@@ -23178,7 +23324,8 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
     // frame instead. The PDF background above stays live from the cache; the
     // snapshot is dropped in endZoomGesture(), which repaints crisp.
     bool usedGestureSnapshot = false;
-    if (s_zoomUsesFullRender && m_zoomGestureActive) {
+    if (s_zoomUsesFullRender && m_zoomGestureActive
+        && !m_gpuContentOnlyPass && !m_gpuSkipStaticContent) {
         const GestureContentSnapshot* snap =
             ensureGestureContentSnapshot(page, pageIndex, devicePixelRatioF());
         if (snap) {
@@ -23197,7 +23344,7 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
         }
     }
 
-    if (!usedGestureSnapshot) {
+    if (!usedGestureSnapshot && !m_gpuSkipStaticContent) {
         // 3. Render objects with affinity = -1 (below all stroke layers)
         // This is for objects like pasted test paper images that should appear
         // underneath all strokes.
@@ -23315,7 +23462,7 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
     
     // 5/5b/6: Overlays and the page border belong to the on-screen canvas,
     // not to the plain page slice the Zoom Window magnifies.
-    if (!m_regionRenderActive) {
+    if (!m_regionRenderActive && !m_gpuContentOnlyPass) {
         // 5. Render text selection overlay (Phase A: Highlighter tool)
         if (m_currentTool == ToolType::Highlighter) {
             renderTextSelectionOverlay(painter, pageIndex);

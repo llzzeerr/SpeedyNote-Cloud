@@ -5735,6 +5735,13 @@ private:
     /// on top of the GPU background canvas (used by GpuOverlayWidget).
     void paintGpuOverlay(QPainter& painter, const QRect& dirtyRect,
                          const QRegion& dirtyRegion);
+    // Layer 2: static page content (ink/text/objects) is cached as one
+    // viewport-sized GPU texture; interactive overlays stay on the QPainter
+    // overlay above the canvas.
+    bool gpuContentUsable() const;
+    QString gpuContentCacheKey() const;
+    bool ensureGpuContentImage();
+    void renderGpuContentInto(QPainter& painter);
     void paintScene(QPainter& painter, const QRect& dirtyRect,
                     const QRegion& dirtyRegion, bool overlayOnly,
                     bool allowFastPaths);
@@ -5743,6 +5750,12 @@ private:
     GpuBackgroundItem* m_gpuItem = nullptr;
     GpuOverlayWidget* m_gpuOverlay = nullptr;
     bool m_gpuOverlayPass = false;
+    bool m_gpuContentOnlyPass = false;
+    bool m_gpuSkipStaticContent = false;
+    bool m_gpuContentRenderUsable = false;
+    bool m_gpuLastContentActive = false;
+    QPixmap m_gpuContentPixmap;
+    QString m_gpuContentKey;
 
     // ===== Rendering Helpers (Task 1.3.3) =====
     

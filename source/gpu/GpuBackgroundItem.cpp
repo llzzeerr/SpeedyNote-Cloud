@@ -193,6 +193,18 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
         }
     }
 
+    // Viewport-sized content snapshots change on pan/zoom/edits; stale ones
+    // are pure GPU memory overhead, so drop them immediately after a rebuild.
+    for (auto it = m_textures.begin(); it != m_textures.end();) {
+        if (it.key().startsWith(QLatin1String("content:"))
+            && !usedKeys.contains(it.key())) {
+            delete it.value();
+            it = m_textures.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     // Lazy LRU-ish eviction: only when the cache grows past the cap, drop
     // textures not used by this frame. Old nodes were deleted above.
     if (m_textures.size() > kMaxCachedTextures) {
