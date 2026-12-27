@@ -2277,3 +2277,40 @@ O. v61/v62（2026-12-27）：Sideloadly 丢数据修复 + 云端按需下载 PDF
      public/main 合并后触发单测 run 52079509840（main 的 Linux 核心 + macOS 全量）全部 success；
      Pages 已重新构建成功，本地 main 已同步并切换。三个旧分支（feat/pdf-canvas-margins、
      fix/rightmost-file-manager-list、fix/text-font-paste-assets）已完全包含在 main 中。
+
+P. GPU 渐进式迁移（feat/gpu-rendering，2026-12-27，全程仅 Linux CI，未占用 macOS/iPadOS runner）
+   - 架构定位：原生平台 GPU 合成（Qt Quick 场景图 / QQuickWidget + QSG 节点），Qt 6.4.2 Linux
+     与 Qt 6.9.3 的 QQuickWidget/QSG API 均确认兼容；CPU QPainter 路径完整保留，运行期开关
+     SPEEDYNOTE_GPU（空/0/false/off 关闭；其他非空值启用），编译期宏 SPEEDYNOTE_HAS_QUICK。
+     CMake 可选查找 Qt6::Quick + Qt6::QuickWidgets（Ubuntu 需 qt6-declarative-dev；macOS/iOS
+     的 install-qt-action 后续需加 modules: qtdeclarative；无该模块时自动退回纯 CPU 编译）。
+   - 第一层（77b3c44/f773397/1c4df1f/3c018e4）：DocumentViewport 在底层嵌入透明鼠标的
+     QQuickWidget，GpuBackgroundItem 用 QSG 节点绘制视口底色、各页纸色、PDF（纹理缓存）、
+     自定义背景（纹理缓存）、Grid/Lines 线层（间距随缩放）；GpuOverlayWidget 透明覆盖层
+     通过 paintGpuOverlay→paintScene(overlayOnly) 继续 CPU 画文字/墨迹/交互叠层。
+     grabOpaqueViewport GPU 模式下用 CPU paintScene(allowFastPaths=false) 渲染保证快照像素一致；
+     纹理按 key 缓存、陈旧 content 纹理即时淘汰，PDF 纹理沿用原缓存/异步 dpi 策略。
+     文件：source/gpu/{GpuBackgroundScene.h,GpuBackgroundItem.h/.cpp,GpuOverlayWidget.h/.cpp}、
+     DocumentViewport 增加 GPU 初始化/几何同步/buildGpuBackgroundLayers/resolveGpuPdfPixmap。
+   - 第二层（5875ffe）：静态页内容（墨迹+文字+对象）改为视口尺寸透明纹理缓存
+     （ensureGpuContentImage→renderGpuContentInto 复用 renderPage 内容段，跳过背景/叠层/边框），
+     经 GPU 画在背景之上；覆盖层在纹理可用时只画当前笔画/选区/文本选区/搜索高亮/橡皮光标/
+     缩放框等交互叠层，renderPage 跳过静态内容。手势/选区/对象拖拽/内联文本/橡皮实时擦除/
+     滚动期间自动退回 CPU 路径；内容缓存 key = 文档代数+revision+缩放+平移+视口尺寸+dpr+暗色。
+   - 第三层（3b87158）：内容纹理支持脏区局部失效。仅 document revision 变化且视口变换/尺寸/
+     dpr 不变、并有局部 paint dirty region（且面积≤视口 3/4）时，在已有 QImage 上清空该
+     区域后局部重绘并重新上传；否则全量重建。无变更的 repaint 清空累积脏区，避免脏区膨胀。
+   - 单元测试（DocumentViewportTests.h）：testGpuBackgroundLayers（背景层类型/矩形映射/缩放
+     间距/textureKey 变化/PDF 无源退化/edgeless/无 GPU 时 overlay no-op）与
+     testGpuContentTextureCache（尺寸、墨迹像素、缓存复用、revision 局部更新计数与像素、
+     无脏区回退全量、缩放失效）。test.yml Linux job 安装 qt6-declarative-dev 并 grep 新测试。
+   - Linux CI 验证：run 52085706027（层 1，78 passed）、52086857230（层 2，79 passed）、
+     52087622127（层 3，79 passed）均 success；Configure 日志确认 Qt Quick/QuickWidgets
+     找到并启用 SPEEDYNOTE_HAS_QUICK。本次未触发任何 macOS/iPadOS/Android/Windows 构建。
+   - 待办（全平台阶段）：build-darwin.yml / build-ios.yml 的 install-qt-action 增加
+     modules: qtdeclarative；build-linux.yml 的 Debian12 容器安装 qt6-declarative-dev 并把
+     libQt6Quick6/libQt6QuickWidgets6 纳入 .deb Depends 审计；给测试设备提供启用方式
+     （Mac 用 SPEEDYNOTE_GPU=1 启动，iPad nightly 可加 CMake 选项默认开启或编译期开关）；
+     真机验证 Metal(iOS/macOS)/D3D11(Windows)/Vulkan/Linux 下 GPU 画面与 CPU 像素/性能对比，
+     达标后再发 nightly-*，稳定版 v1.6.3-v55 保持冻结。后续可选：墨迹真正 GPU 顶点/着色器、
+     文字字形图集（当前以视口纹理+局部更新替代，跨版本更稳）。
