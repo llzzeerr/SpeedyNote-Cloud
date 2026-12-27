@@ -24,6 +24,12 @@
 #include "../ui/panels/LaserOverlay.h"
 #include "../ui/panels/ZoomWindowPanel.h"
 #include "../ui/widgets/ActionBarButton.h"
+#include "../gpu/GpuBackgroundScene.h"
+#ifdef SPEEDYNOTE_HAS_QUICK
+#include "../gpu/GpuBackgroundItem.h"
+#include "../gpu/GpuOverlayWidget.h"
+#include <QQuickWidget>
+#endif
 #ifdef Q_OS_IOS
 #include "../ios/IOSTouchTracker.h"
 #endif
@@ -440,11 +446,17 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     // first input as fast as subsequent ones without delaying this constructor.
     QTimer::singleShot(0, this, &DocumentViewport::prewarmTextBoxControls);
 
+    initGpuBackgroundIfRequested();
     startZoomBenchIfRequested();
 }
 
 DocumentViewport::~DocumentViewport()
 {
+#ifdef SPEEDYNOTE_HAS_QUICK
+    if (m_gpuItem) {
+        m_gpuItem->setViewport(nullptr);
+    }
+#endif
     closeTextBoxFormatPopups(true);
     closeLinkObjectBarPopups(true);
     finishTextBoxFormatInteraction(true);
@@ -3350,17 +3362,262 @@ QVector<int> DocumentViewport::visiblePages() const
 
 // ===== Qt Event Overrides =====
 
+// ============================================================================
+// GPU background canvas (Layer 1)
+// ============================================================================
+
+void DocumentViewport::initGpuBackgroundIfRequested()
+{
+#ifdef SPEEDYNOTE_HAS_QUICK
+    const QByteArray flag = qgetenv("SPEEDYNOTE_GPU");
+    if (flag.isEmpty() || flag == "0" || flag == "false" || flag == "off") {
+        return;
+    }
+    auto* canvas = new QQuickWidget(this);
+    canvas->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    canvas->setAttribute(Qt::WA_NoSystemBackground, true);
+    canvas->setFocusPolicy(Qt::NoFocus);
+    canvas->setResizeMode(QQuickWidget::SizeRootObjectToView);
+    canvas->setClearColor(m_backgroundColor);
+
+    auto* item = new GpuBackgroundItem;
+    item->setViewport(this);
+    canvas->setContent(QUrl(), nullptr, item);
+    canvas->setGeometry(rect());
+    canvas->lower();
+    m_gpuCanvas = canvas;
+    m_gpuItem = item;
+
+    auto* overlay = new GpuOverlayWidget(this, this);
+    overlay->setGeometry(rect());
+    m_gpuOverlay = overlay;
+
+    // Stay hidden until paintEvent confirms the paged GPU path is active;
+    // edgeless documents never show them.
+    canvas->hide();
+    overlay->hide();
+#endif
+}
+
+bool DocumentViewport::gpuBaseInUse() const
+{
+    return m_gpuCanvas && m_gpuOverlay
+        && (!m_document || !m_document->isEdgeless());
+}
+
+void DocumentViewport::syncGpuChildrenGeometry()
+{
+#ifdef SPEEDYNOTE_HAS_QUICK
+    if (m_gpuCanvas && m_gpuCanvas->geometry() != rect()) {
+        m_gpuCanvas->setGeometry(rect());
+    }
+    if (m_gpuOverlay && m_gpuOverlay->geometry() != rect()) {
+        m_gpuOverlay->setGeometry(rect());
+    }
+#endif
+}
+
+QPixmap DocumentViewport::resolveGpuPdfPixmap(Page* page, qreal dpi)
+{
+    if (!m_document || !page || page->pdfPageNumber < 0) {
+        return QPixmap();
+    }
+    PdfProvider* prov = m_document->providerForSource(page->pdfSourceId);
+    if (!prov || !prov->isValid()) {
+        return QPixmap();
+    }
+    const int resolvedPage = m_document->resolveSourcePageIndex(
+        page->pdfSourceId, page->pdfPageNumber);
+    if (resolvedPage < 0 || resolvedPage >= prov->pageCount()) {
+        return QPixmap();
+    }
+
+    QPixmap pdfPixmap;
+    if (isScrolling()) {
+        pdfPixmap = lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
+        if (pdfPixmap.isNull()) {
+            pdfPixmap = lookupAnyCachedPdfPage(page->pdfSourceId, page->pdfPageNumber);
+        }
+    } else {
+        pdfPixmap = lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
+        if (pdfPixmap.isNull()) {
+            qreal fallbackDpi = 0.0;
+            pdfPixmap = lookupAnyCachedPdfPage(page->pdfSourceId,
+                                               page->pdfPageNumber,
+                                               &fallbackDpi);
+            if (!pdfPixmap.isNull()) {
+                if (fallbackDpi + 0.5 < dpi) {
+                    requestAsyncPdfRender(page->pdfSourceId,
+                                          page->pdfPageNumber, dpi);
+                }
+            } else {
+                pdfPixmap = getCachedPdfPage(page->pdfSourceId,
+                                             page->pdfPageNumber, dpi);
+            }
+        }
+    }
+    return pdfPixmap;
+}
+
+QVector<GpuBackgroundLayer> DocumentViewport::buildGpuBackgroundLayers(qreal /*dpr*/)
+{
+    QVector<GpuBackgroundLayer> layers;
+    auto addSolid = [&layers](const QRectF& rect, const QColor& color) {
+        if (rect.isEmpty()) return;
+        GpuBackgroundLayer layer;
+        layer.kind = GpuBackgroundLayer::Kind::Solid;
+        layer.rect = rect;
+        layer.color = color;
+        layers.append(layer);
+    };
+
+    // The viewport backdrop behind/around pages.
+    addSolid(QRectF(rect()), m_backgroundColor);
+
+    if (!m_document || m_document->isEdgeless()) {
+        return layers;
+    }
+
+    const QRectF viewportRect(rect());
+    const QVector<int> visible = visiblePages();
+    for (int pageIdx : visible) {
+        Page* page = m_document->page(pageIdx);
+        if (!page) continue;
+
+        const QPointF pos = pagePosition(pageIdx);
+        auto mapPageRect = [this, &pos](const QRectF& local) {
+            return QRectF((pos.x() + local.x() - m_panOffset.x()) * m_zoomLevel,
+                          (pos.y() + local.y() - m_panOffset.y()) * m_zoomLevel,
+                          local.width() * m_zoomLevel,
+                          local.height() * m_zoomLevel);
+        };
+        const QRectF pageLocal(0.0, 0.0, page->size.width(), page->size.height());
+        const QRectF pageVp = mapPageRect(pageLocal);
+        if (pageVp.isEmpty()) continue;
+
+        // Paper colour is always drawn, even when a PDF/texture covers it.
+        addSolid(pageVp, paperColorForPage(page));
+
+        if (pageVp.intersects(viewportRect)) {
+            switch (page->backgroundType) {
+            case Page::BackgroundType::PDF: {
+                if (page->pdfPageNumber >= 0) {
+                    const qreal dpi = effectivePdfDpi();
+                    QPixmap pdfPixmap = resolveGpuPdfPixmap(page, dpi);
+                    if (!pdfPixmap.isNull()) {
+                        const QRectF targetLocal = page->hasPdfMargins()
+                            ? page->pdfContentRect() : pageLocal;
+                        GpuBackgroundLayer layer;
+                        layer.kind = GpuBackgroundLayer::Kind::Texture;
+                        layer.rect = mapPageRect(targetLocal);
+                        layer.pixmap = pdfPixmap;
+                        layer.textureKey = QStringLiteral("pdf:%1:%2:%3:%4:%5")
+                            .arg(page->pdfSourceId)
+                            .arg(page->pdfPageNumber)
+                            .arg(dpi, 0, 'f', 2)
+                            .arg(m_isDarkMode ? 1 : 0)
+                            .arg(QString::number(pdfPixmap.cacheKey()));
+                        layers.append(layer);
+                    }
+                }
+                break;
+            }
+            case Page::BackgroundType::Custom: {
+                if (!page->customBackground.isNull()) {
+                    GpuBackgroundLayer layer;
+                    layer.kind = GpuBackgroundLayer::Kind::Texture;
+                    layer.rect = pageVp;
+                    layer.pixmap = page->customBackground;
+                    layer.textureKey = QStringLiteral("custom:%1:%2")
+                        .arg(QString::number(page->customBackground.cacheKey()))
+                        .arg(m_isDarkMode ? 1 : 0);
+                    layers.append(layer);
+                }
+                break;
+            }
+            case Page::BackgroundType::Grid: {
+                const qreal spacing = page->gridSpacing * m_zoomLevel;
+                if (spacing > 0.0) {
+                    GpuBackgroundLayer layer;
+                    layer.kind = GpuBackgroundLayer::Kind::Lines;
+                    layer.rect = pageVp;
+                    layer.color = page->gridColor;
+                    layer.drawVerticalLines = true;
+                    layer.lineSpacing = spacing;
+                    layer.lineStartX = spacing;
+                    layer.lineStartY = spacing;
+                    layers.append(layer);
+                }
+                break;
+            }
+            case Page::BackgroundType::Lines: {
+                const qreal spacing = page->lineSpacing * m_zoomLevel;
+                if (spacing > 0.0) {
+                    GpuBackgroundLayer layer;
+                    layer.kind = GpuBackgroundLayer::Kind::Lines;
+                    layer.rect = pageVp;
+                    layer.color = page->gridColor;
+                    layer.drawVerticalLines = false;
+                    layer.lineSpacing = spacing;
+                    layer.lineStartY = spacing;
+                    layers.append(layer);
+                }
+                break;
+            }
+            case Page::BackgroundType::None:
+                break;
+            }
+        }
+    }
+    return layers;
+}
+
 void DocumentViewport::paintEvent(QPaintEvent* event)
+{
+#ifdef SPEEDYNOTE_HAS_QUICK
+    if (m_gpuCanvas && m_gpuOverlay) {
+        const bool useGpu = gpuBaseInUse();
+        if (m_gpuCanvas->isHidden() == useGpu) {
+            m_gpuCanvas->setVisible(useGpu);
+            m_gpuOverlay->setVisible(useGpu);
+        }
+        if (useGpu) {
+            syncGpuChildrenGeometry();
+            // Repaint the GPU canvas (scene-graph sync pulls fresh layers) and
+            // the transparent overlay that paints text/ink/overlays on top.
+            if (m_gpuItem) {
+                m_gpuItem->update();
+            }
+            m_gpuCanvas->update();
+            m_gpuOverlay->update(event->region());
+            return;
+        }
+    }
+#endif
+    QPainter painter(this);
+    paintScene(painter, event->rect(), event->region(), false, true);
+}
+
+void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect,
+                                       const QRegion& dirtyRegion)
+{
+    if (!gpuBaseInUse()) {
+        return;
+    }
+    paintScene(painter, dirtyRect, dirtyRegion, true, true);
+}
+
+void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,
+                                  const QRegion& dirtyRegion, bool overlayOnly,
+                                  bool allowFastPaths)
 {
     ++m_paintEventCallCount;
     // Perf instrumentation. Declared before the QPainter on purpose: the
     // painter must be destroyed (and its work flushed) before the sampler's
     // destructor takes the end timestamp. Recording from a destructor also
     // means the early returns in the fast paths below are all measured.
-    ViewportPerfMonitor::FrameSampler perfSample(m_perf, event->rect(), size(),
+    ViewportPerfMonitor::FrameSampler perfSample(m_perf, dirtyRect, size(),
                                                  devicePixelRatioF());
-    
-    QPainter painter(this);
     // Note: Antialiasing is deferred until after gesture fast paths.
     // Gesture paths only blit cached pixmaps and don't need it.
 
@@ -3388,9 +3645,9 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     // m_laserBaseCache; subsequent laser frames only blit that cached frame
     // and let LaserInkGuard paint the beams on top. Any non-laser repaint
     // clears the validity flag below and renders normally.
-    const bool laserOnlyFrame = s_laserFrameCacheEnabled && !m_suppressLaserInk
-        && m_laserOnlyUpdate
-        && event->region().subtracted(QRegion(m_laserUpdateRect)).isEmpty();
+    const bool laserOnlyFrame = allowFastPaths && s_laserFrameCacheEnabled
+        && !m_suppressLaserInk && m_laserOnlyUpdate
+        && dirtyRegion.subtracted(QRegion(m_laserUpdateRect)).isEmpty();
     m_laserOnlyUpdate = false;
     if (laserOnlyFrame) {
         const qreal dpr = devicePixelRatioF();
@@ -3407,7 +3664,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         }
         if (m_laserBaseCacheValid && !m_laserBaseCache.isNull()
             && m_laserBaseCache.size() == expectedPx) {
-            painter.setClipRegion(event->region());
+            painter.setClipRegion(dirtyRegion);
             painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
             painter.drawPixmap(QPointF(0.0, 0.0), m_laserBaseCache);
             return;  // LaserInkGuard destructor paints the beams on top
@@ -3422,7 +3679,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     // ========== FAST PATH: Viewport Gesture (Zoom or Pan) ==========
     // During viewport gestures, draw transformed cached frame instead of re-rendering.
     // This provides smooth FPS during rapid zoom/pan operations.
-    if (m_gesture.isActive() && !m_gesture.cachedFrame.isNull() 
+    if (allowFastPaths && m_gesture.isActive() && !m_gesture.cachedFrame.isNull()
         && m_gesture.startZoom > 0) {  // Guard against division by zero
         
         // Background is filled per branch below, not here: the pan path only
@@ -3498,7 +3755,8 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     // ========== FAST PATH: Selection Transform ==========
     // During selection transform, draw cached background + transformed selection cache.
     // This avoids re-rendering all tiles/pages, providing smooth transform performance.
-    if (m_isTransformingSelection && !m_selectionBackgroundSnapshot.isNull() 
+    if (allowFastPaths && m_isTransformingSelection
+        && !m_selectionBackgroundSnapshot.isNull()
         && m_lassoSelection.isValid() && !m_skipSelectionRendering) {
         
         perfSample.setPath(ViewportPerfMonitor::FramePath::SelectionTransform);
@@ -3524,7 +3782,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     // ========== FAST PATH: Object Drag/Resize (Phase O4.1) ==========
     // During object drag/resize, draw cached background + objects at current position.
     // Same optimization pattern as lasso selection transform above.
-    if ((m_isDraggingObjects || m_isResizingObject) 
+    if (allowFastPaths && (m_isDraggingObjects || m_isResizingObject)
         && !m_objectDragBackgroundSnapshot.isNull()
         && !m_skipSelectedObjectRendering) {
         
@@ -3551,17 +3809,21 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     
     // ========== OPTIMIZATION: Dirty Region Rendering ==========
     // Only repaint what's needed. During stroke drawing, the dirty region is small.
-    QRect dirtyRect = event->rect();
+    // (dirtyRect is the paint region passed by the caller.)
     // v60: any sub-rect repaint (Zoom Box, panel strip, laser rect) can take
     // the partial path; previously a half-height/width repaint was still
     // treated as full, walking every visible page and stroke unclipped.
     bool isPartialUpdate = (dirtyRect != rect());
     
-    // Fill background - only the dirty region for partial updates
-    if (isPartialUpdate) {
-        painter.fillRect(dirtyRect, m_backgroundColor);
-    } else {
-        painter.fillRect(rect(), m_backgroundColor);
+    // Fill background - only the dirty region for partial updates. In the GPU
+    // overlay pass the canvas already painted the backgrounds, so leave the
+    // overlay transparent.
+    if (!overlayOnly) {
+        if (isPartialUpdate) {
+            painter.fillRect(dirtyRect, m_backgroundColor);
+        } else {
+            painter.fillRect(rect(), m_backgroundColor);
+        }
     }
     
     if (!m_document) {
@@ -3599,6 +3861,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     
     // Render each visible page
     // For partial updates, only render pages that intersect the dirty region
+    m_gpuOverlayPass = overlayOnly;
     for (int pageIdx : visible) {
         Page* page = m_document->page(pageIdx);
         if (!page) continue;
@@ -3627,6 +3890,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         
         painter.restore();
     }
+    m_gpuOverlayPass = false;
     
     painter.restore();
     
@@ -3950,6 +4214,8 @@ int DocumentViewport::dropInsertIndexAt(const QPointF& viewportPos, QLineF& outL
 void DocumentViewport::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
+
+    syncGpuChildrenGeometry();
 
     // v52: keep the bottom Zoom Window sized to the viewport on rotation/resize.
     layoutZoomWindowPanel();
@@ -20143,6 +20409,26 @@ QPixmap DocumentViewport::grabOpaqueViewport()
     if (width() <= 0 || height() <= 0) {
         return QPixmap();
     }
+    if (gpuBaseInUse()) {
+        // GPU mode: the canvas lives in a child QQuickWidget, so QWidget::render()
+        // cannot see it. Render the same frame through the CPU backend into an
+        // image; snapshots (gesture fast paths, selection drags) stay pixel-
+        // identical to the CPU path.
+        const qreal dpr = devicePixelRatioF();
+        QImage frame(QSize(qRound(width() * dpr), qRound(height() * dpr)),
+                     QImage::Format_RGB32);
+        if (frame.isNull()) {
+            return QPixmap();
+        }
+        frame.setDevicePixelRatio(dpr);
+        frame.fill(m_backgroundColor);
+        QPainter p(&frame);
+        paintScene(p, QRect(0, 0, width(), height()), QRegion(rect()), false, false);
+        p.end();
+        QPixmap snapshot = QPixmap::fromImage(std::move(frame));
+        snapshot.setDevicePixelRatio(dpr);
+        return snapshot;
+    }
     
     // Mirrors what grab() does, differing in the format it renders into and in
     // leaving the child widgets out. Callers all blit this frame translated or
@@ -22755,6 +23041,9 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
     QSizeF pageSize = page->size;
     QRectF pageRect(0, 0, pageSize.width(), pageSize.height());
     
+    // In the GPU overlay pass the background canvas has already rendered the
+    // paper colour and page background (PDF / custom / grid / lines).
+    if (!m_gpuOverlayPass) {
     // 1. Fill with page background color
     painter.fillRect(pageRect, paperColorForPage(page));
     
@@ -22878,6 +23167,7 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
             }
             break;
     }
+    } // !m_gpuOverlayPass
     
     // 2b. v48: Gesture content snapshot.
     // While a pinch/zoom gesture runs, every step changes the zoom, so the

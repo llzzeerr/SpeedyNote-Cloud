@@ -7898,6 +7898,158 @@ public:
         return true;
     }
 
+    /**
+     * @brief Layer-1 GPU compositor: page backgrounds described as GPU layers.
+     *
+     * The QSG item is compiled only when Qt Quick is available, so these tests
+     * cover the platform-neutral layer list produced by the viewport and the
+     * CPU fallback guards. They run headless on Linux CI without a GPU window.
+     */
+    static bool testGpuBackgroundLayers() {
+        printf("  testGpuBackgroundLayers... ");
+
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        auto rectNear = [](const QRectF& a, const QRectF& b) {
+            return qAbs(a.x() - b.x()) < 1e-4 && qAbs(a.y() - b.y()) < 1e-4
+                && qAbs(a.width() - b.width()) < 1e-4
+                && qAbs(a.height() - b.height()) < 1e-4;
+        };
+
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        auto doc = Document::createNew("GPU background layers");
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setDarkMode(false);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+
+        Page* page = doc->page(0);
+        if (!page) return fail("document has no first page");
+
+        // No GPU canvas (no SPEEDYNOTE_GPU / no Qt Quick): gpuBaseInUse() is
+        // false and the overlay pass must leave the target untouched.
+        if (viewport.gpuBaseInUse())
+            return fail("GPU base reported active without a GPU canvas");
+        QImage untouched(4, 4, QImage::Format_ARGB32);
+        untouched.fill(Qt::magenta);
+        {
+            QPainter painter(&untouched);
+            viewport.paintGpuOverlay(painter, viewport.rect(),
+                                     QRegion(viewport.rect()));
+        }
+        if (untouched.pixelColor(0, 0) != QColor(Qt::magenta))
+            return fail("GPU overlay pass painted with no GPU base");
+
+        auto expectedPageRect = [&]() {
+            const QPointF pos = viewport.pagePosition(0);
+            const QPointF pan = viewport.panOffset();
+            const qreal zoom = viewport.zoomLevel();
+            return QRectF((pos.x() - pan.x()) * zoom,
+                          (pos.y() - pan.y()) * zoom,
+                          page->size.width() * zoom,
+                          page->size.height() * zoom);
+        };
+
+        // None: viewport backdrop + paper solid only.
+        page->backgroundType = Page::BackgroundType::None;
+        page->backgroundColor = QColor(250, 240, 230);
+        QVector<GpuBackgroundLayer> layers = viewport.buildGpuBackgroundLayers(1.0);
+        if (layers.size() != 2)
+            return fail("None background should describe backdrop + paper");
+        if (layers[0].kind != GpuBackgroundLayer::Kind::Solid
+            || !rectNear(layers[0].rect, QRectF(viewport.rect()))
+            || layers[0].color != viewport.m_backgroundColor)
+            return fail("viewport backdrop layer mismatch");
+        if (layers[1].kind != GpuBackgroundLayer::Kind::Solid
+            || !rectNear(layers[1].rect, expectedPageRect())
+            || layers[1].color != viewport.paperColorForPage(page))
+            return fail("paper layer does not track pan/zoom mapping");
+
+        // Grid: both directions, spacing follows zoom, colour is gridColor.
+        page->backgroundType = Page::BackgroundType::Grid;
+        page->gridColor = QColor(10, 120, 220);
+        page->gridSpacing = 40;
+        viewport.setZoomLevel(1.5);
+        viewport.setPanOffset(QPointF(30, 40));
+        layers = viewport.buildGpuBackgroundLayers(1.0);
+        if (layers.size() != 3)
+            return fail("Grid background should add one line layer");
+        const GpuBackgroundLayer& grid = layers[2];
+        if (grid.kind != GpuBackgroundLayer::Kind::Lines
+            || !grid.drawVerticalLines
+            || grid.color != page->gridColor
+            || !qFuzzyCompare(grid.lineSpacing, 40.0 * 1.5)
+            || !qFuzzyCompare(grid.lineStartX, 40.0 * 1.5)
+            || !qFuzzyCompare(grid.lineStartY, 40.0 * 1.5)
+            || !rectNear(grid.rect, expectedPageRect()))
+            return fail("grid layer does not match grid settings / transform");
+
+        // Ruled lines: horizontal only, first line offset vertically.
+        page->backgroundType = Page::BackgroundType::Lines;
+        page->lineSpacing = 24;
+        layers = viewport.buildGpuBackgroundLayers(1.0);
+        if (layers.size() != 3)
+            return fail("Lines background should add one line layer");
+        const GpuBackgroundLayer& ruled = layers[2];
+        if (ruled.kind != GpuBackgroundLayer::Kind::Lines
+            || ruled.drawVerticalLines
+            || ruled.color != page->gridColor
+            || !qFuzzyCompare(ruled.lineSpacing, 24.0 * 1.5)
+            || !qFuzzyCompare(ruled.lineStartX, 0.0)
+            || !qFuzzyCompare(ruled.lineStartY, 24.0 * 1.5)
+            || !rectNear(ruled.rect, expectedPageRect()))
+            return fail("ruled line layer does not match line settings");
+
+        // Custom background: texture layer, key tracks pixel content.
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        page->backgroundType = Page::BackgroundType::Custom;
+        page->customBackground = QPixmap(64, 32);
+        page->customBackground.fill(QColor(200, 10, 10));
+        layers = viewport.buildGpuBackgroundLayers(1.0);
+        if (layers.size() != 3)
+            return fail("Custom background should add one texture layer");
+        const QString firstKey = layers[2].textureKey;
+        if (layers[2].kind != GpuBackgroundLayer::Kind::Texture
+            || layers[2].pixmap.isNull()
+            || !rectNear(layers[2].rect, expectedPageRect())
+            || !firstKey.startsWith(QStringLiteral("custom:")))
+            return fail("custom background layer mismatch");
+        QPixmap changed(64, 32);
+        changed.fill(QColor(10, 200, 10));
+        page->customBackground = changed;
+        layers = viewport.buildGpuBackgroundLayers(1.0);
+        if (layers.size() != 3 || layers[2].textureKey == firstKey)
+            return fail("custom texture key did not change with new pixels");
+
+        // PDF page with no usable provider degrades to paper only.
+        page->backgroundType = Page::BackgroundType::PDF;
+        page->pdfPageNumber = 0;
+        layers = viewport.buildGpuBackgroundLayers(1.0);
+        if (layers.size() != 2
+            || layers[1].kind != GpuBackgroundLayer::Kind::Solid)
+            return fail("missing PDF source should leave paper only");
+
+        // Edgeless documents stay on the CPU path: only the backdrop layer.
+        auto edgeless = Document::createNew("GPU edgeless",
+                                            Document::Mode::Edgeless);
+        DocumentViewport edgelessViewport;
+        edgelessViewport.resize(800, 600);
+        edgelessViewport.setDocument(edgeless.get());
+        const QVector<GpuBackgroundLayer> edgelessLayers =
+            edgelessViewport.buildGpuBackgroundLayers(1.0);
+        if (edgelessLayers.size() != 1
+            || edgelessLayers[0].kind != GpuBackgroundLayer::Kind::Solid)
+            return fail("edgeless mode must only describe the backdrop");
+
+        printf("PASSED\n");
+        return true;
+    }
+
     // ===== Run All Unit Tests =====
     
 /**
@@ -9907,6 +10059,7 @@ public:
                 "testZoomWindowPageRegionRender");
         runTest(testPdfBannerCloudButton, "testPdfBannerCloudButton");
         runTest(testPdfWarningState, "testPdfWarningState");
+        runTest(testGpuBackgroundLayers, "testGpuBackgroundLayers");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");
         runTest(testEraserPartialRepaintMatchesFull, "testEraserPartialRepaintMatchesFull");

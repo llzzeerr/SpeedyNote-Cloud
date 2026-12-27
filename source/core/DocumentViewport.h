@@ -35,6 +35,7 @@ enum class TouchGestureMode {
 #include "../objects/TextBoxObject.h"
 #include "../strokes/VectorStroke.h"
 #include "../pdf/PdfProvider.h"
+#include "../gpu/GpuBackgroundScene.h"
 #include "../pdf/PdfSearchEngine.h"
 #include <functional>
 #include <QImage>
@@ -54,6 +55,10 @@ class OcrTextObject;
 class TextBoxFormatBar;
 class ZoomWindowPanel;
 class QTouchEvent;
+class QQuickWidget;
+class GpuBackgroundItem;
+class GpuOverlayWidget;
+class QPainter;
 
 // ============================================================================
 // UndoAction - Unified undo action for both paged and edgeless modes
@@ -388,6 +393,8 @@ class DocumentViewport : public QWidget {
     
     // Allow test class to access private members
     friend class DocumentViewportTests;
+    friend class GpuBackgroundItem;
+    friend class GpuOverlayWidget;
     
 public:
     // ===== Handle Hit Types (for lasso selection) =====
@@ -3303,6 +3310,11 @@ signals:
      */
     void convertOcrTextRequested(InsertedObject* obj);
     
+    /// Paint the not-yet-migrated document content and interactive overlays
+    /// on top of the GPU background canvas (used by GpuOverlayWidget).
+    void paintGpuOverlay(QPainter& painter, const QRect& dirtyRect,
+                         const QRegion& dirtyRegion);
+
 protected:
     // ===== Qt Event Overrides =====
     
@@ -5718,6 +5730,21 @@ private:
      */
     QVector<TileSegment> splitStrokeIntoTileSegments(const QVector<StrokePoint>& points) const;
     
+    // ===== GPU background layer (Layer 1) =====
+    void initGpuBackgroundIfRequested();
+    bool gpuBaseInUse() const;
+    void syncGpuChildrenGeometry();
+    QVector<GpuBackgroundLayer> buildGpuBackgroundLayers(qreal dpr);
+    QPixmap resolveGpuPdfPixmap(Page* page, qreal dpi);
+    void paintScene(QPainter& painter, const QRect& dirtyRect,
+                    const QRegion& dirtyRegion, bool overlayOnly,
+                    bool allowFastPaths);
+
+    QQuickWidget* m_gpuCanvas = nullptr;
+    GpuBackgroundItem* m_gpuItem = nullptr;
+    GpuOverlayWidget* m_gpuOverlay = nullptr;
+    bool m_gpuOverlayPass = false;
+
     // ===== Rendering Helpers (Task 1.3.3) =====
     
     /**
