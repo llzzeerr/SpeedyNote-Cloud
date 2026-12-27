@@ -31,12 +31,26 @@ if [ -z "${VERSION}" ]; then
     VERSION="0.0.0"
 fi
 
+# Full version recorded in the package (same rule as CMakeLists.txt): stable
+# tag v1.6.3-v54 -> 1.6.3-v54, nightly tag -> 1.6.3-nightly-20261227-4. The
+# filename keeps the base version here; the workflow appends the same suffix.
+BUILD_SUFFIX=""
+BUILD_TAG="${SPEEDYNOTE_BUILD_NAME:-${GITHUB_REF_NAME:-}}"
+if [[ -n "${BUILD_TAG}" ]]; then
+    if [[ "${BUILD_TAG}" == v${VERSION}* ]]; then
+        BUILD_SUFFIX="${BUILD_TAG#v${VERSION}}"
+    elif [[ "${BUILD_TAG}" == nightly-* ]]; then
+        BUILD_SUFFIX="-${BUILD_TAG}"
+    fi
+fi
+DEB_VERSION="${VERSION}${BUILD_SUFFIX}"
+
 DEB_NAME="SpeedyNote_${VERSION}_iphoneos-arm64.deb"
 
 # ---------- Preflight checks ----------
 echo "=== SpeedyNote .deb Packaging ==="
 echo ""
-echo "Version: ${VERSION}"
+echo "Version: ${DEB_VERSION}"
 echo "Output:  ${DIST_DIR}/${DEB_NAME}"
 echo ""
 
@@ -99,7 +113,7 @@ mkdir -p "${STAGING}/DEBIAN"
 cat > "${STAGING}/DEBIAN/control" << EOF
 Package: org.speedynote.speedynote
 Name: SpeedyNote
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Architecture: iphoneos-arm64
 Description: Stylus-focused note-taking app for iPad with Apple Pencil support.
 Maintainer: SpeedyNote <info@speedynote.org>

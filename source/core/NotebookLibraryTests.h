@@ -311,6 +311,82 @@ inline bool testNestedFolders()
     return ok;
 }
 
+inline bool testRelocatesStaleContainerPaths()
+{
+    qDebug() << "=== Test: stale app container paths relocate on load ===";
+    bool ok = true;
+
+    const QString appData =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(appData + "/notebooks");
+    const QString bundle =
+        createBundle(appData + "/notebooks", "Relocated.snb", "Relocated",
+                     "relocated-id");
+    ok &= check(!bundle.isEmpty(), "relocated bundle created");
+    if (!ok) {
+        return false;
+    }
+    const QString currentPath = QDir::cleanPath(bundle);
+
+    // What a sideloaded update leaves behind: the bundle moved with the new
+    // container, the library still records the old container's prefix.
+    const QString stale =
+        QStringLiteral("/var/mobile/Containers/Data/Application/OLD-CONTAINER-UUID"
+                       "/Library/Application Support/SpeedyNote/App/notebooks/Relocated.snb");
+    ok &= check(
+        NotebookLibrary::relocateBundlePath(stale, "relocated-id") == currentPath,
+        "stale container path was re-rooted onto the current bundle");
+    ok &= check(NotebookLibrary::relocateBundlePath(stale, "different-id") == stale,
+                "a different document ID must not adopt another notebook's bundle");
+
+    NotebookLibrary* library = NotebookLibrary::instance();
+    library->addToRecent(bundle);
+    library->createStarredFolder("Relocated Folder");
+    library->setStarredFolder(bundle, "Relocated Folder");
+    library->save();
+
+    // Rewrite the manifest on disk so the recorded path points at the old
+    // container, then reload as the next launch after the update would.
+    const QString libraryFilePath = appData + "/notebook_library.json";
+    {
+        QFile file(libraryFilePath);
+        ok &= check(file.open(QIODevice::ReadOnly | QIODevice::Text),
+                    "library file readable");
+        QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        file.close();
+        QJsonArray notebooks = root["notebooks"].toArray();
+        for (int i = 0; i < notebooks.size(); ++i) {
+            QJsonObject entry = notebooks.at(i).toObject();
+            if (QDir::cleanPath(entry["path"].toString()) == currentPath) {
+                entry["path"] = stale;
+                notebooks[i] = entry;
+            }
+        }
+        root["notebooks"] = notebooks;
+        QFile out(libraryFilePath);
+        ok &= check(out.open(QIODevice::WriteOnly | QIODevice::Text),
+                    "library file writable");
+        out.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    }
+
+    library->load();
+    const NotebookInfo loaded = notebookAtPath(library, currentPath);
+    ok &= check(loaded.isValid(), "relocated notebook is still listed after load");
+    ok &= check(loaded.isStarred && loaded.starredFolder == "Relocated Folder",
+                "star and folder assignment survived container relocation");
+    ok &= check(notebookAtPath(library, stale).isValid() == false,
+                "the stale path is no longer tracked");
+    ok &= check(persistedEntryMatches(libraryFilePath, currentPath, true,
+                                      "Relocated Folder"),
+                "rewritten path and metadata were saved back to disk");
+
+    library->removeFromRecent(bundle);
+    library->deleteStarredFolder("Relocated Folder");
+    library->save();
+    QDir(bundle).removeRecursively();
+    return ok;
+}
+
 inline bool runAllTests()
 {
     qDebug() << "\n========================================";
@@ -329,6 +405,7 @@ inline bool runAllTests()
 
     bool success = testBundlePathMigration();
     success &= testNestedFolders();
+    success &= testRelocatesStaleContainerPaths();
 
     QDir(dataPath).removeRecursively();
     QDir(cachePath).removeRecursively();

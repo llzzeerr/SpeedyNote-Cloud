@@ -3,8 +3,12 @@
 #include "core/Page.h"
 #include "core/ShortcutManager.h"
 #include "core/DocumentViewport.h"
+#include "ui/panels/ZoomWindowPanel.h"
 #include "core/NotebookLibrary.h"
 #include "objects/TextBoxObject.h"
+#ifdef Q_OS_IOS
+#include "ios/IOSPencilInteraction.h"
+#endif
 
 #include <QFontComboBox>
 #include <QVBoxLayout>
@@ -228,9 +232,9 @@ void ControlPanelDialog::done(int result)
     // Solution: Hide keyboard, clear focus, then defer the actual close by 150ms
     // to give the Android/iOS UI thread time to complete keyboard operations.
     
-    // Prevent re-entry if already deferring
-    static bool isDeferring = false;
-    if (isDeferring) {
+    // Prevent re-entry if already deferring (v50: per-dialog, not a process
+    // static, so a destroyed dialog cannot leave the flag stuck for later ones)
+    if (m_deferringClose) {
         QDialog::done(result);
         return;
     }
@@ -247,10 +251,10 @@ void ControlPanelDialog::done(int result)
     }
     
     // Defer the actual close
-    isDeferring = true;
+    m_deferringClose = true;
     int savedResult = result;
     QTimer::singleShot(150, this, [this, savedResult]() {
-        isDeferring = false;
+        m_deferringClose = false;
         QDialog::done(savedResult);
     });
     return;  // Don't call base done() immediately
@@ -432,6 +436,34 @@ void ControlPanelDialog::applyChanges()
         DocumentViewport::setEraserUndoGrouping(
             grouping == 1 ? DocumentViewport::EraserUndoGrouping::PerStroke
                           : DocumentViewport::EraserUndoGrouping::PerGesture);
+    }
+
+    if (eraserAutoRevertCheck) {
+        settings.setValue("eraser/autoRevertAfterDoubleTap",
+                          eraserAutoRevertCheck->isChecked());
+    }
+
+    if (zoomWindowWidthSpin && zoomWindowHeightSpin) {
+        ZoomWindowPanel::saveDefaultBoxFractions(
+            zoomWindowWidthSpin->value() / 100.0,
+            zoomWindowHeightSpin->value() / 100.0);
+    }
+
+    // Laser pointer preferences (persisted + applied to every viewport).
+    if (laserModeCombo && laserColorCombo && laserWidthSpin
+        && laserFadeCombo && laserClearOnNextCheck) {
+        DocumentViewport::LaserConfig laser;
+        laser.mode = laserModeCombo->currentIndex() == 1 ? 1 : 0;
+        laser.colorIndex = qBound(0, laserColorCombo->currentIndex(), 3);
+        laser.width = qBound(2, laserWidthSpin->value(), 18);
+        laser.fadeSeconds = laserFadeCombo->currentData().toInt();
+        laser.clearOnNextStroke = laserClearOnNextCheck->isChecked();
+        DocumentViewport::setLaserConfig(laser);
+        settings.setValue("laser/mode", laser.mode == 1 ? "dot" : "trail");
+        settings.setValue("laser/colorIndex", laser.colorIndex);
+        settings.setValue("laser/width", laser.width);
+        settings.setValue("laser/fadeSeconds", laser.fadeSeconds);
+        settings.setValue("laser/clearOnNextStroke", laser.clearOnNextStroke);
     }
 
     if (ocrCjkGridModeCheck)
@@ -1237,6 +1269,108 @@ void ControlPanelDialog::createToolsTab()
 
     layout->addWidget(panGroup);
 
+    // --- Laser pointer settings group ---
+    {
+        QGroupBox *laserGroup = new QGroupBox(tr("Laser pointer"), toolsTab);
+        QFormLayout *laserLayout = new QFormLayout(laserGroup);
+
+        laserModeCombo = new QComboBox(laserGroup);
+        laserModeCombo->addItem(tr("Trail (fades out)"), 0);
+        laserModeCombo->addItem(tr("Dot (disappears on lift)"), 1);
+        const int laserModeIdx = settings.value("laser/mode", QString("trail")).toString() == "dot" ? 1 : 0;
+        laserModeCombo->setCurrentIndex(laserModeIdx);
+        laserLayout->addRow(tr("Mode:"), laserModeCombo);
+
+        laserColorCombo = new QComboBox(laserGroup);
+        laserColorCombo->addItem(tr("Red"), 0);
+        laserColorCombo->addItem(tr("Green"), 1);
+        laserColorCombo->addItem(tr("Blue"), 2);
+        laserColorCombo->addItem(tr("Yellow"), 3);
+        laserColorCombo->setCurrentIndex(qBound(0, settings.value("laser/colorIndex", 0).toInt(), 3));
+        laserLayout->addRow(tr("Color:"), laserColorCombo);
+
+        laserWidthSpin = new QSpinBox(laserGroup);
+        laserWidthSpin->setRange(2, 18);
+        laserWidthSpin->setSuffix(tr(" px"));
+        laserWidthSpin->setValue(qBound(2, settings.value("laser/width", 6).toInt(), 18));
+        laserLayout->addRow(tr("Width:"), laserWidthSpin);
+
+        laserFadeCombo = new QComboBox(laserGroup);
+        laserFadeCombo->addItem(tr("1 second"), 1);
+        laserFadeCombo->addItem(tr("3 seconds"), 3);
+        laserFadeCombo->addItem(tr("15 seconds"), 15);
+        laserFadeCombo->addItem(tr("Never"), 0);
+        const int fadeSec = settings.value("laser/fadeSeconds", 3).toInt();
+        int fadeIdx = 1;
+        if (fadeSec == 1) fadeIdx = 0;
+        else if (fadeSec == 3) fadeIdx = 1;
+        else if (fadeSec == 15) fadeIdx = 2;
+        else if (fadeSec == 0) fadeIdx = 3;
+        laserFadeCombo->setCurrentIndex(fadeIdx);
+        laserLayout->addRow(tr("Fade after:"), laserFadeCombo);
+
+        laserClearOnNextCheck = new QCheckBox(
+            tr("Clear previous trail when a new stroke starts"), laserGroup);
+        laserClearOnNextCheck->setChecked(
+            settings.value("laser/clearOnNextStroke", true).toBool());
+        laserLayout->addRow(laserClearOnNextCheck);
+
+        QLabel *laserHint = new QLabel(
+#ifdef Q_OS_IOS
+            tr("The laser is temporary presentation ink: it is never saved to the "
+               "note, never appears in undo, and is not exported. Select the laser "
+               "tool from the toolbar (second page). Draw with Apple Pencil; one "
+               "finger pans and two fingers zoom."),
+#else
+            tr("The laser is temporary presentation ink: it is never saved to the "
+               "note, never appears in undo, and is not exported. Select the laser "
+               "tool from the toolbar (second page). One finger draws; two fingers "
+               "still pan and zoom."),
+#endif
+            laserGroup);
+        laserHint->setWordWrap(true);
+        laserHint->setStyleSheet("color: gray; font-size: 11px;");
+        laserLayout->addRow(laserHint);
+
+        layout->addWidget(laserGroup);
+    }
+
+    // --- Zoom Window settings group (v55) ---
+    {
+        QGroupBox *zoomGroup = new QGroupBox(tr("Zoom Window"), toolsTab);
+        QFormLayout *zoomLayout = new QFormLayout(zoomGroup);
+
+        zoomWindowWidthSpin = new QSpinBox(zoomGroup);
+        zoomWindowWidthSpin->setRange(
+            qRound(ZoomWindowLogic::kMinDefaultWidthFraction * 100.0),
+            qRound(ZoomWindowLogic::kMaxDefaultWidthFraction * 100.0));
+        zoomWindowWidthSpin->setSuffix(tr(" %"));
+        zoomWindowWidthSpin->setValue(qRound(
+            ZoomWindowPanel::loadDefaultWidthFraction() * 100.0));
+        zoomLayout->addRow(tr("Default box width:"), zoomWindowWidthSpin);
+
+        zoomWindowHeightSpin = new QSpinBox(zoomGroup);
+        zoomWindowHeightSpin->setRange(
+            qRound(ZoomWindowLogic::kMinDefaultHeightFraction * 100.0),
+            qRound(ZoomWindowLogic::kMaxDefaultHeightFraction * 100.0));
+        zoomWindowHeightSpin->setSuffix(tr(" %"));
+        zoomWindowHeightSpin->setValue(qRound(
+            ZoomWindowPanel::loadDefaultHeightFraction() * 100.0));
+        zoomLayout->addRow(tr("Default box height:"), zoomWindowHeightSpin);
+
+        QLabel *zoomHint = new QLabel(
+            tr("Size of the Zoom Box (and magnified bottom window) as a percentage "
+               "of the current page width and height. The default is 23% wide and "
+               "12% high so it stays compact on A4, A5 and A6 PDFs alike. The reset "
+               "button in the Zoom Window header restores this default box."),
+            zoomGroup);
+        zoomHint->setWordWrap(true);
+        zoomHint->setStyleSheet("color: gray; font-size: 11px;");
+        zoomLayout->addRow(zoomHint);
+
+        layout->addWidget(zoomGroup);
+    }
+
     // --- Eraser settings group ---
     QGroupBox *eraserGroup = new QGroupBox(tr("Eraser"), toolsTab);
     QFormLayout *eraserLayout = new QFormLayout(eraserGroup);
@@ -1260,6 +1394,13 @@ void ControlPanelDialog::createToolsTab()
     eraserUndoHint->setWordWrap(true);
     eraserUndoHint->setStyleSheet("color: gray; font-size: 11px;");
     eraserLayout->addRow(eraserUndoHint);
+
+    eraserAutoRevertCheck = new QCheckBox(
+        tr("After an Apple Pencil double-tap switches to the eraser, return to "
+           "the previous tool once this erase pass finishes"), eraserGroup);
+    eraserAutoRevertCheck->setChecked(
+        settings.value("eraser/autoRevertAfterDoubleTap", false).toBool());
+    eraserLayout->addRow(eraserAutoRevertCheck);
 
     layout->addWidget(eraserGroup);
 
@@ -2328,6 +2469,58 @@ void ControlPanelDialog::createStylusTab() {
     sideButtonNote->setWordWrap(true);
     sideButtonNote->setStyleSheet("color: gray; font-size: 10px;");
     layout->addWidget(sideButtonNote);
+
+#ifdef Q_OS_IOS
+    // --- Apple Pencil double-tap (iPadOS 12.1+) ---
+    layout->addSpacing(8);
+    QFrame *pencilSeparator = new QFrame(stylusTab);
+    pencilSeparator->setFrameShape(QFrame::HLine);
+    pencilSeparator->setFrameShadow(QFrame::Sunken);
+    layout->addWidget(pencilSeparator);
+    layout->addSpacing(8);
+
+    QLabel *pencilTapLabel = new QLabel(tr("Apple Pencil Double-Tap"), stylusTab);
+    pencilTapLabel->setStyleSheet("font-weight: bold; font-size: 14px;");
+    layout->addWidget(pencilTapLabel);
+
+    QComboBox *pencilTapCombo = new QComboBox(stylusTab);
+    pencilTapCombo->addItems({
+        tr("Follow iPadOS setting"),
+        tr("Always switch eraser"),
+        tr("Off")
+    });
+    pencilTapCombo->setCurrentIndex(mainWindowRef->getPencilTapMode());
+    layout->addWidget(pencilTapCombo);
+
+    QLabel *pencilTapNote = new QLabel(
+        tr("Double-tap requires Apple Pencil (2nd generation) or later on iPadOS 12.1+. "
+           "\"Follow iPadOS setting\" honours Settings > Apple Pencil > Double Tap "
+           "(choose Switch Eraser or Switch Previous Tool; other actions are ignored). "
+           "\"Always switch eraser\" toggles between the current tool and the eraser "
+           "regardless of the system preference."), stylusTab);
+    pencilTapNote->setWordWrap(true);
+    pencilTapNote->setStyleSheet("color: gray; font-size: 10px;");
+    layout->addWidget(pencilTapNote);
+
+    connect(pencilTapCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int index) { mainWindowRef->setPencilTapMode(index); });
+
+    // v50: in-app diagnostics so double-tap failures can be self-checked
+    // without connecting the iPad to a Mac (interaction attachment, resolved
+    // system action, and confirmed taps).
+    QGroupBox *tapDiagBox = new QGroupBox(tr("Double-Tap Diagnostics"), stylusTab);
+    QVBoxLayout *tapDiagLayout = new QVBoxLayout(tapDiagBox);
+    QLabel *tapDiagLabel = new QLabel(IOSPencilInteraction::diagnosticSummary(), tapDiagBox);
+    tapDiagLabel->setWordWrap(true);
+    tapDiagLabel->setStyleSheet("color: gray; font-size: 10px;");
+    tapDiagLayout->addWidget(tapDiagLabel);
+    QPushButton *tapDiagRefresh = new QPushButton(tr("Refresh"), tapDiagBox);
+    connect(tapDiagRefresh, &QPushButton::clicked, this, [tapDiagLabel]() {
+        tapDiagLabel->setText(IOSPencilInteraction::diagnosticSummary());
+    });
+    tapDiagLayout->addWidget(tapDiagRefresh);
+    layout->addWidget(tapDiagBox);
+#endif
 
     // --- Apply immediately ---
     connect(stylusButtonMappingCheckbox, &QCheckBox::toggled, this, [this](bool checked) {

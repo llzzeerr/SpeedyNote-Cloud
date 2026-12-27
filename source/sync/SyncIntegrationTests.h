@@ -15,6 +15,7 @@
 #include "WebDavSyncEngine.h"
 #include "WebDavSyncManager.h"
 #include "WebDavTestServer.h"
+#include "CloudPdfFetcher.h"
 #include "../core/NotebookLibrary.h"
 #include "WebDavSyncManager.h"
 
@@ -710,6 +711,131 @@ inline bool testPdfStaysAvailableAfterRoundtrip()
 }
 
 
+inline bool testCloudPdfFetchRestoresMissingPdf()
+{
+    qDebug() << "=== Integration: on-demand cloud PDF fetch restores a missing PDF ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    QTemporaryDir sourceDir;
+    const QString pdfPath = sourceDir.filePath(QStringLiteral("cloud.pdf"));
+    const QByteArray pdfBytes("%PDF-1.4\non-demand cloud fetch payload\n%%EOF\n");
+    writeFile(pdfPath, pdfBytes);
+
+    const QString documentId = QStringLiteral("99999999-9999-9999-9999-999999999999");
+    const QString bundlePath = makeBundle(QStringLiteral("CloudFetch"), documentId, pdfPath);
+
+    bool ok = check(runSync(configFor(server)).summary.success,
+                    QStringLiteral("seed sync succeeded"));
+    const QString managedPath =
+        readJson(bundlePath + QStringLiteral("/document.json"))
+            .value(QStringLiteral("pdf_path")).toString();
+    ok &= check(QFileInfo::exists(managedPath),
+                QStringLiteral("managed PDF exists after seed sync"));
+
+    const NotebookSyncManifest manifest = NotebookSyncManifest::load(bundlePath);
+    ok &= check(manifest.pdfs.size() == 1,
+                QStringLiteral("sync.json carries exactly one PDF mapping"));
+    if (manifest.pdfs.size() != 1) return false;
+    const QString key = manifest.pdfs.constBegin().key();
+    const QString remoteName = manifest.pdfs.constBegin().value().remoteName;
+
+    // Manifest key helper: current formats key by source UUID, legacy
+    // single-PDF sync.json by "primary".
+    ok &= check(cloudPdfManifestKey(manifest, key, key == QStringLiteral("primary")) == key,
+                QStringLiteral("modern mapping resolves by source key"));
+    {
+        NotebookSyncManifest legacy;
+        PdfMappingEntry legacyEntry;
+        legacyEntry.sourceKey = QStringLiteral("primary");
+        legacyEntry.remoteName = remoteName;
+        legacy.pdfs.insert(QStringLiteral("primary"), legacyEntry);
+        ok &= check(cloudPdfManifestKey(legacy, QStringLiteral("some-uuid"), true)
+                        == QStringLiteral("primary"),
+                    QStringLiteral("legacy mapping resolves via primary fallback"));
+        ok &= check(cloudPdfManifestKey(legacy, QStringLiteral("some-uuid"), false).isEmpty(),
+                    QStringLiteral("non-primary source must not borrow the primary mapping"));
+        ok &= check(cloudPdfManifestKey(legacy, QStringLiteral("other"), false).isEmpty(),
+                    QStringLiteral("unknown source has no manifest key"));
+    }
+
+    auto runFetch = [&bundlePath](const WebDavClient::Config& config, bool* finishedOut,
+                                  bool* okOut, QMap<QString, QString>* pathsOut,
+                                  QString* messageOut) {
+        CloudPdfFetcher fetcher;
+        QEventLoop loop;
+        bool finished = false;
+        bool okResult = false;
+        bool started = false;
+        QMap<QString, QString> paths;
+        QString message;
+        QObject::connect(&fetcher, &CloudPdfFetcher::finished, &loop,
+                         [&](bool ok, const QMap<QString, QString>& p, const QString& m) {
+                             finished = true;
+                             okResult = ok;
+                             paths = p;
+                             message = m;
+                             loop.quit();
+                         });
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        started = fetcher.startWithConfig(bundlePath, config);
+        if (!finished && started) loop.exec();
+        *finishedOut = finished;
+        *okOut = okResult;
+        *pathsOut = paths;
+        *messageOut = message;
+        return started;
+    };
+
+    // Losing the managed copy must be recoverable by the on-demand button.
+    ok &= check(QFile::remove(managedPath),
+                QStringLiteral("managed PDF removed before fetch"));
+    {
+        bool finished = false, fetchOk = false;
+        QMap<QString, QString> paths;
+        QString message;
+        ok &= check(runFetch(configFor(server), &finished, &fetchOk, &paths, &message),
+                    QStringLiteral("fetch started"));
+        ok &= check(finished, QStringLiteral("fetch finished"));
+        ok &= check(fetchOk, QStringLiteral("fetch reported success: ") + message);
+        const QString restored = paths.value(key);
+        ok &= check(!restored.isEmpty() && QFileInfo::exists(restored),
+                    QStringLiteral("missing PDF was restored: ") + restored);
+        ok &= check(readFile(restored) == pdfBytes,
+                    QStringLiteral("restored PDF bytes match the original"));
+        ok &= check(QDir(pdfsDir()).absoluteFilePath(remoteName)
+                        == QFileInfo(restored).absoluteFilePath(),
+                    QStringLiteral("restored PDF lives at its managed name"));
+        ok &= check(readJson(bundlePath + QStringLiteral("/document.json"))
+                            .value(QStringLiteral("pdf_path")).toString()
+                        == managedPath,
+                    QStringLiteral("fetcher alone leaves document.json to the caller"));
+    }
+
+    // When the server no longer has it, report that clearly instead of
+    // pretending to have restored something.
+    ok &= check(QFile::remove(QDir(pdfsDir()).absoluteFilePath(remoteName)),
+                QStringLiteral("managed copy removed for not-on-server case"));
+    server.removeFixture(QStringLiteral("pdfs/") + remoteName);
+    {
+        bool finished = false, fetchOk = false;
+        QMap<QString, QString> paths;
+        QString message;
+        runFetch(configFor(server), &finished, &fetchOk, &paths, &message);
+        ok &= check(finished && fetchOk, QStringLiteral("not-on-server fetch finished"));
+        ok &= check(paths.value(key).isEmpty(),
+                    QStringLiteral("no local path is reported when the cloud copy is gone"));
+        ok &= check(message.contains(QStringLiteral("Not on the server")),
+                    QStringLiteral("message names the missing server copy: ") + message);
+        ok &= check(!QFileInfo::exists(QDir(pdfsDir()).absoluteFilePath(remoteName)),
+                    QStringLiteral("no partial PDF was left behind"));
+    }
+    return ok;
+}
+
 inline bool testStalePdfPathIsReboundWithoutDownload()
 {
     qDebug() << "=== Integration: stale PDF path is rebound without a download ===";
@@ -1369,6 +1495,62 @@ inline bool testRemoteEditPullsDown()
     return ok;
 }
 
+inline bool testRenamedTitlePropagatesToLibrary()
+{
+    qDebug() << "=== Integration: renamed title propagates to library ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("44444444-4444-4444-4444-444444444444");
+    const QString bundlePath = makeBundle(QStringLiteral("OldTitle"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("local bundle created"));
+
+    // The library records the original name, like an iPad that already has the
+    // notebook in its launcher before the rename happens on another device.
+    NotebookLibrary::instance()->addToRecent(bundlePath);
+    auto nameInLibrary = [&bundlePath]() -> QString {
+        for (const NotebookInfo& info : NotebookLibrary::instance()->recentNotebooks()) {
+            if (info.bundlePath == bundlePath) {
+                return info.name;
+            }
+        }
+        return QString();
+    };
+    ok &= check(nameInLibrary() == QStringLiteral("OldTitle"),
+                QStringLiteral("library starts with the original name"));
+
+    ok &= check(runSync(configFor(server)).summary.success,
+                QStringLiteral("initial upload succeeded"));
+
+    // Another device renames the notebook: document.json's "name" changes and
+    // is uploaded. The page content stays byte-identical, so the only thing
+    // that must change on this device is the displayed name.
+    const QByteArray remoteManifest =
+        server.data(QStringLiteral("notes/") + documentId + QStringLiteral("/document.json"));
+    QJsonDocument remoteDoc = QJsonDocument::fromJson(remoteManifest);
+    QJsonObject remoteObj = remoteDoc.object();
+    remoteObj[QStringLiteral("name")] = QStringLiteral("NewTitle");
+    remoteDoc.setObject(remoteObj);
+    server.putFixture(QStringLiteral("notes/") + documentId + QStringLiteral("/document.json"),
+                      remoteDoc.toJson(QJsonDocument::Indented));
+
+    const RunResult result = runSync(configFor(server));
+    ok &= check(result.summary.success,
+                QStringLiteral("rename sync succeeded: ") + result.summary.error);
+    ok &= check(result.summary.downloaded >= 1,
+                QStringLiteral("renamed document.json downloaded"));
+    ok &= check(readJson(bundlePath + QStringLiteral("/document.json"))
+                    .value(QStringLiteral("name"))
+                    .toString() == QStringLiteral("NewTitle"),
+                QStringLiteral("local manifest carries the new name"));
+    ok &= check(nameInLibrary() == QStringLiteral("NewTitle"),
+                QStringLiteral("library display name refreshed to the new name"));
+    return ok;
+}
+
 inline bool testConflictKeepBoth()
 {
     qDebug() << "=== Integration: conflict resolved by keeping both ===";
@@ -1755,6 +1937,7 @@ inline bool runAllTests()
     success &= testRelocatedNotebook();
     success &= testSharedPdf();
     success &= testPdfStaysAvailableAfterRoundtrip();
+    success &= testCloudPdfFetchRestoresMissingPdf();
     success &= testStalePdfPathIsReboundWithoutDownload();
     success &= testDeletedNotebookGoesToServerTrash();
     success &= testWipedLibraryRestores();
@@ -1769,6 +1952,7 @@ inline bool runAllTests()
     success &= testPdfLibraryFindsOrphans();
     success &= testEmptyRemotePdfIsRepaired();
     success &= testRemoteEditPullsDown();
+    success &= testRenamedTitlePropagatesToLibrary();
     success &= testConflictKeepBoth();
     success &= testConflictKeepRemote();
     success &= testAuthFailure();

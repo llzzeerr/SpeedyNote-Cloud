@@ -669,6 +669,12 @@ void SplitViewManager::createScrollBars(Pane pane)
         setActivePane(pane);
         emit reviewPdfSourcesRequested(bars.bound);
     });
+    connect(b.banner, &MissingPdfBanner::downloadFromCloudClicked, this, [this, pane]() {
+        PaneBars& bars = m_paneBars[static_cast<int>(pane)];
+        if (!bars.bound) return;
+        setActivePane(pane);
+        emit downloadMissingPdfFromCloudRequested(bars.bound);
+    });
     connect(b.banner, &MissingPdfBanner::dismissed, this, [this, pane]() {
         PaneBars& bars = m_paneBars[static_cast<int>(pane)];
         // The dismissal belongs to the document, not the pane: reopening the
@@ -858,6 +864,7 @@ void SplitViewManager::syncPdfBanner(Pane pane, bool animate)
 
     if (w.visible)
         b.banner->setSummary(w.sourceCount, w.affectedPages, w.singleSourceName);
+    b.banner->setCloudDownloadAvailable(w.visible && w.cloudDownloadAvailable);
 
     if (animate) {
         // showAnimated() also cancels an in-flight hide, so source health that

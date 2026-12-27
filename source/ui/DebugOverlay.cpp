@@ -316,6 +316,14 @@ QString DebugOverlay::generatePerfInfo() const
     };
     
     QStringList lines;
+    lines << QStringLiteral("Drag: %1")
+                 .arg(DocumentViewport::panUsesFullRender()
+                          ? QStringLiteral("FULL-RENDER (v40)")
+                          : QStringLiteral("fast-path (legacy)"));
+    lines << QStringLiteral("Zoom: %1")
+                 .arg(DocumentViewport::zoomUsesFullRender()
+                          ? QStringLiteral("FULL-RENDER (v43)")
+                          : QStringLiteral("fast-path (legacy)"));
     lines << formatBucket("Pan:", m_heldPan);
     lines << formatBucket("Compose:", m_heldComposite);
     lines << formatBucket("Partial:", m_heldPartial);
@@ -451,6 +459,7 @@ QString DebugOverlay::toolName() const
             return QString("Object[%1/%2]").arg(insertMode, actionMode);
         }
         case ToolType::Pan:         return "Pan";
+        case ToolType::Laser:       return "Laser";
         default:                    return "Unknown";
     }
 }

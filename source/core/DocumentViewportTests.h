@@ -8,10 +8,14 @@
 #pragma once
 
 #include "DocumentViewport.h"
+#include "TouchZoneTracker.h"
+#include "PencilTapLogic.h"
+#include "ZoomWindowLogic.h"
 #include "DarkModeUtils.h"
 #include "Document.h"
 #include "ObjectConstraints.h"
 #include "Page.h"
+#include "../pdf/MuPdfProvider.h"
 #include "../objects/ImageObject.h"
 #include "../objects/LinkObject.h"
 #include "../objects/OcrTextObject.h"
@@ -19,6 +23,8 @@
 #include "../ui/panels/InlineTextBoxEditor.h"
 #include "../ui/panels/LinkObjectBar.h"
 #include "../ui/panels/TextBoxFormatBar.h"
+#include "../ui/panels/LaserOverlay.h"
+#include "../ui/panels/ZoomWindowPanel.h"
 #include "../ui/widgets/ActionBarButton.h"
 #include "../ui/widgets/ColorPresetButton.h"
 #include "../ui/widgets/LinkSlotButton.h"
@@ -34,12 +40,16 @@
 #include <QColorDialog>
 #include <QContextMenuEvent>
 #include <QMenu>
+#include <QPainter>
+#include <QPixmap>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
+#include <QPair>
 #include <QFontComboBox>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -653,6 +663,505 @@ public:
         viewport.setDocument(nullptr);
         DocumentViewport::setPanOutsidePagesEnabled(savedSetting);
 
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v40: full-render pan applies each delta to the real pan offset
+     * immediately (no cached-frame gesture), while the legacy fast path keeps
+     * the real offset unchanged until the gesture ends.
+     */
+    static bool testPanRenderPath() {
+        printf("  testPanRenderPath... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        const bool savedPath = DocumentViewport::panUsesFullRender();
+        auto doc = Document::createNew("Pan render path");
+        for (int i = 0; i < 3; ++i) {
+            doc->addPage();
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(1000, 700);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+
+        // ----- Full-render path: delta lands in the real offset right away -----
+        DocumentViewport::setPanUsesFullRender(true);
+        viewport.setPanOffset(QPointF(0, 0));
+        viewport.beginPanGesture();
+        if (viewport.m_gesture.isActive())
+            return fail("full-render pan should not enter the cached-frame gesture");
+        viewport.updatePanGesture(QPointF(0, -120));
+        if (qAbs(viewport.panOffset().y() - (-120.0)) > 0.5)
+            return fail("full-render pan did not apply delta to real offset");
+        viewport.endPanGesture();  // no-op in this mode
+        if (qAbs(viewport.panOffset().y() - (-120.0)) > 0.5)
+            return fail("full-render endPanGesture changed the settled offset");
+
+        // ----- Legacy fast path: real offset held until release -----
+        DocumentViewport::setPanUsesFullRender(false);
+        viewport.setPanOffset(QPointF(0, 0));
+        viewport.beginPanGesture();
+        if (!viewport.m_gesture.isActive())
+            return fail("legacy pan should enter the cached-frame gesture");
+        viewport.updatePanGesture(QPointF(0, -200));
+        if (!qFuzzyCompare(viewport.panOffset().y(), 0.0))
+            return fail("legacy pan should not move the real offset mid-gesture");
+        viewport.endPanGesture();
+        if (viewport.panOffset().y() > -150.0)
+            return fail("legacy pan did not apply the accumulated delta on release");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        DocumentViewport::setPanUsesFullRender(savedPath);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v43: full-render pinch zoom applies each scale step to the real
+     * zoom level (no scaled snapshot), while the legacy fast path holds the
+     * real zoom until the gesture ends.
+     */
+    static bool testZoomRenderPath() {
+        printf("  testZoomRenderPath... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        const bool savedPath = DocumentViewport::zoomUsesFullRender();
+        auto doc = Document::createNew("Zoom render path");
+        doc->addPage();
+
+        DocumentViewport viewport;
+        viewport.resize(1000, 700);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        const QPointF center(500.0, 350.0);
+
+        // Full-render path: zoom changes immediately, no gesture snapshot.
+        DocumentViewport::setZoomUsesFullRender(true);
+        viewport.beginZoomGesture(center);
+        if (viewport.m_gesture.isActive())
+            return fail("full-render zoom should not enter cached-frame gesture");
+        viewport.updateZoomGesture(1.25, center);
+        if (qAbs(viewport.zoomLevel() - 1.25) > 0.01)
+            return fail("full-render zoom did not apply scale immediately");
+        // The pan offset correction must not leave the scroll gate closed:
+        // isScrolling() would make renderPage() cache-only while the DPI
+        // change invalidates the PDF cache, causing lazy blank PDFs on Windows.
+        if (viewport.m_scrollActive)
+            return fail("full-render zoom left PDF rendering in cache-only scroll gate");
+        viewport.endZoomGesture();
+        if (qAbs(viewport.zoomLevel() - 1.25) > 0.01)
+            return fail("full-render endZoomGesture changed settled zoom");
+
+        // Legacy fast path: real zoom held until release.
+        DocumentViewport::setZoomUsesFullRender(false);
+        viewport.setZoomLevel(1.0);
+        viewport.beginZoomGesture(center);
+        if (!viewport.m_gesture.isActive())
+            return fail("legacy zoom should enter cached-frame gesture");
+        viewport.updateZoomGesture(1.25, center);
+        if (!qFuzzyCompare(viewport.zoomLevel(), 1.0))
+            return fail("legacy zoom changed real zoom mid-gesture");
+        viewport.endZoomGesture();
+        if (viewport.zoomLevel() < 1.2)
+            return fail("legacy zoom did not apply accumulated scale on release");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        DocumentViewport::setZoomUsesFullRender(savedPath);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v46: full-render zoom must keep PDF crisp on release without
+     * paying 300 DPI synchronous MuPDF renders on every pinch frame.
+     */
+    static bool testZoomGestureDpiBudget() {
+        printf("  testZoomGestureDpiBudget... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(96.0), 96.0))
+            return fail("96 DPI should stay at 96");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(119.0), 96.0))
+            return fail("119 DPI should snap down to 96");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(120.0), 120.0))
+            return fail("120 DPI should snap to 120");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(167.0), 144.0))
+            return fail("167 DPI should snap to 144");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(299.0), 168.0))
+            return fail("gesture DPI should cap at 168");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(-5.0), 96.0))
+            return fail("negative DPI should clamp to 96");
+        if (!qFuzzyCompare(DocumentViewport::quantizeGesturePdfDpi(qQNaN()), 96.0))
+            return fail("NaN DPI should clamp to 96");
+
+        const bool savedPath = DocumentViewport::zoomUsesFullRender();
+        auto doc = Document::createNew("Zoom DPI budget");
+        doc->addPage();
+
+        DocumentViewport viewport;
+        viewport.resize(1000, 700);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        const QPointF center(500.0, 350.0);
+        const qreal dpr = viewport.devicePixelRatioF();
+
+        DocumentViewport::setZoomUsesFullRender(true);
+        viewport.beginZoomGesture(center);
+        if (!viewport.m_zoomGestureActive)
+            return fail("full-render gesture did not activate DPI budget");
+        if (viewport.effectivePdfDpi() > DocumentViewport::ZOOM_GESTURE_DPI_CAP + 0.001)
+            return fail("gesture DPI exceeded the cap");
+
+        // Simulate a long pinch in 40 small steps; count distinct PDF DPI
+        // levels (each level causes at most one PDF render, not 40).
+        QSet<qreal> levels;
+        for (int i = 0; i < 40; ++i) {
+            viewport.updateZoomGesture(1.03, center);
+            if (viewport.m_scrollActive)
+                return fail("zoom step re-enabled cache-only scroll gate");
+            const qreal dpi = viewport.effectivePdfDpi();
+            if (dpi > DocumentViewport::ZOOM_GESTURE_DPI_CAP + 0.001)
+                return fail("mid-gesture DPI exceeded the cap");
+            levels.insert(dpi);
+        }
+        if (levels.size() > 4)
+            return fail("gesture DPI ladder changed more than 4 times");
+
+        viewport.endZoomGesture();
+        if (viewport.m_zoomGestureActive)
+            return fail("endZoomGesture left DPI budget active");
+        const qreal settledRaw = qMin(96.0 * viewport.zoomLevel() * dpr, 300.0);
+        if (!qFuzzyCompare(viewport.effectivePdfDpi(), settledRaw))
+            return fail("settled DPI did not return to full resolution");
+        if (viewport.m_scrollActive)
+            return fail("endZoomGesture left cache-only scroll gate");
+
+        // Safety net: settle handler must also clear a stuck budget.
+        viewport.beginZoomGesture(center);
+        viewport.onScrollSettled();
+        if (viewport.m_zoomGestureActive)
+            return fail("onScrollSettled did not clear stuck DPI budget");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        DocumentViewport::setZoomUsesFullRender(savedPath);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v47: zooming far in must never blank the PDF background, and
+     * oversized pages must downsample instead of failing to render.
+     */
+    static bool testPdfCacheFallbackAcrossDpi() {
+        printf("  testPdfCacheFallbackAcrossDpi... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        // A4 at 300 DPI (~8.7 MP) keeps full quality; a poster sheet that
+        // would exceed the 32 MP budget is scaled down smoothly.
+        const float a4Scale = 300.0f / 72.0f;
+        if (!qFuzzyCompare(MuPdfProvider::safeRenderScale(a4Scale, 595.0f, 842.0f),
+                           a4Scale))
+            return fail("A4 at 300 DPI should keep full scale");
+        const float posterScale =
+            MuPdfProvider::safeRenderScale(a4Scale, 5000.0f, 7000.0f);
+        if (!(posterScale > 0.0f && posterScale < a4Scale))
+            return fail("oversized poster page should downsample smoothly");
+        const qint64 posterPixels =
+            qint64(qCeil(5000.0f * posterScale)) * qCeil(7000.0f * posterScale);
+        if (posterPixels > 32LL * 1024 * 1024)
+            return fail("downsampled poster still exceeds pixel budget");
+        if (!qFuzzyCompare(MuPdfProvider::safeRenderScale(-1.0f, 595.0f, 842.0f),
+                           -1.0f))
+            return fail("invalid scale should pass through unchanged");
+
+        auto doc = Document::createNew("PDF fallback");
+        doc->addPage();
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+
+        QPixmap low(8, 8);
+        low.fill(Qt::red);
+        QPixmap high(16, 16);
+        high.fill(Qt::blue);
+
+        {
+            QMutexLocker locker(&viewport.m_pdfCacheMutex);
+            viewport.m_pdfCache.clear();
+            viewport.m_pdfCacheCapacity = 4;
+            for (const qreal dpi : {96.0, 120.0, 144.0}) {
+                PdfCacheEntry e;
+                e.sourceId = "src";
+                e.pageIndex = 0;
+                e.dpi = dpi;
+                e.pixmap = (dpi == 144.0) ? high : low;
+                viewport.m_pdfCache.append(e);
+            }
+        }
+
+        if (viewport.lookupCachedPdfPage("src", 0, 120.0).isNull())
+            return fail("exact lookup should match requested DPI");
+        const QPixmap bestFrame = viewport.lookupAnyCachedPdfPage("src", 0);
+        if (bestFrame.isNull() || bestFrame.width() != 16)
+            return fail("fallback lookup should pick highest-DPI frame");
+        if (!viewport.lookupAnyCachedPdfPage("other", 0).isNull())
+            return fail("fallback lookup should not cross PDF sources");
+
+        // Settled pruning keeps the current DPI plus one nearby fallback.
+        viewport.pruneStalePdfCacheDpi(144.0);
+        {
+            QMutexLocker locker(&viewport.m_pdfCacheMutex);
+            if (viewport.m_pdfCache.size() != 2)
+                return fail("prune should keep exact DPI plus one fallback");
+        }
+        if (viewport.lookupCachedPdfPage("src", 0, 144.0).isNull())
+            return fail("prune should keep exact DPI frame");
+        if (viewport.lookupAnyCachedPdfPage("src", 0).isNull())
+            return fail("prune should keep a fallback frame");
+
+        // Full-render zoom must not clear cached frames or re-close scroll gate.
+        const bool savedPath = DocumentViewport::zoomUsesFullRender();
+        DocumentViewport::setZoomUsesFullRender(true);
+        viewport.beginZoomGesture(QPointF(400, 300));
+        viewport.updateZoomGesture(1.25, QPointF(400, 300));
+        if (viewport.m_pdfCache.isEmpty())
+            return fail("zoom step cleared cached PDF frames");
+        viewport.endZoomGesture();
+        if (viewport.m_scrollActive)
+            return fail("endZoomGesture left cache-only scroll gate");
+        if (viewport.lookupAnyCachedPdfPage("src", 0).isNull())
+            return fail("endZoomGesture dropped the no-blank fallback");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        DocumentViewport::setZoomUsesFullRender(savedPath);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v48: worker-rendered PDF frames enter the cache through
+     * insertPdfCacheEntry(); the paint path must therefore be able to rely on
+     * its dedupe / retention rules, and requests without a PDF source must
+     * not leave a pending entry behind.
+     */
+    static bool testAsyncPdfCacheEntryRetention() {
+        printf("  testAsyncPdfCacheEntryRetention... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Async PDF cache");
+        doc->addPage();
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+
+        auto solid = [](int side, const QColor& color) {
+            QPixmap pixmap(side, side);
+            pixmap.fill(color);
+            return pixmap;
+        };
+        const QPixmap low = solid(8, Qt::red);
+        const QPixmap mid = solid(12, Qt::green);
+        const QPixmap high = solid(16, Qt::blue);
+
+        viewport.m_pdfCache.clear();
+        viewport.m_pdfCacheCapacity = 4;
+        viewport.insertPdfCacheEntry("src", 0, 96.0, low);
+        viewport.insertPdfCacheEntry("src", 0, 192.0, high);
+        if (viewport.m_pdfCache.size() != 2)
+            return fail("two distinct DPIs should both be cached");
+
+        // Exact duplicate is ignored and keeps the original pixmap.
+        viewport.insertPdfCacheEntry("src", 0, 96.0, high);
+        if (viewport.m_pdfCache.size() != 2)
+            return fail("duplicate insert should be ignored");
+        if (viewport.lookupCachedPdfPage("src", 0, 96.0).width() != 8)
+            return fail("duplicate insert replaced the existing frame");
+
+        // A third DPI keeps the new frame plus exactly one fallback, and the
+        // tie between 96 and 192 is broken towards the sharper frame.
+        viewport.insertPdfCacheEntry("src", 0, 144.0, mid);
+        if (viewport.m_pdfCache.size() != 2)
+            return fail("per-page cache should keep new DPI plus one fallback");
+        if (viewport.lookupCachedPdfPage("src", 0, 144.0).isNull())
+            return fail("newly inserted DPI missing");
+        if (viewport.lookupCachedPdfPage("src", 0, 192.0).isNull())
+            return fail("tie-breaking should keep the sharper 192 DPI fallback");
+        if (viewport.lookupAnyCachedPdfPage("src", 0).width() != 16)
+            return fail("fallback lookup should prefer the highest DPI frame");
+
+        // Null pixmaps never enter the cache.
+        viewport.insertPdfCacheEntry("src", 1, 144.0, QPixmap());
+        if (!viewport.lookupAnyCachedPdfPage("src", 1).isNull())
+            return fail("null pixmap should not be cached");
+
+        // Keys distinguish source, page and DPI.
+        if (DocumentViewport::asyncPdfKey("a", 1, 144.0)
+            == DocumentViewport::asyncPdfKey("a", 2, 144.0))
+            return fail("async keys should differ by page");
+        if (DocumentViewport::asyncPdfKey("a", 1, 144.0)
+            == DocumentViewport::asyncPdfKey("a", 1, 168.0))
+            return fail("async keys should differ by DPI");
+        if (DocumentViewport::asyncPdfKey("a", 1, 144.0)
+            == DocumentViewport::asyncPdfKey("b", 1, 144.0))
+            return fail("async keys should differ by source");
+
+        // A page with no PDF provider cannot be rendered asynchronously and
+        // must not leave a pending entry behind.
+        viewport.requestAsyncPdfRender("missing-source", 0, 192.0);
+        if (!viewport.m_pendingAsyncPdf.isEmpty())
+            return fail("request without a PDF path left a pending entry");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v48: gesture content snapshots are built once per page, skipped
+     *        for pages with nothing to cache, bounded to a 4096 px side, and
+     *        dropped by endZoomGesture() so release repaints crisp.
+     */
+    static bool testGestureContentSnapshot() {
+        printf("  testGestureContentSnapshot... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Gesture snapshot");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (!page || !page->activeLayer())
+            return fail("new document has no first page/layer");
+
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.m_zoomLevel = 1.0;
+
+        // An empty page needs no pixmap: the snapshot reports hasInk=false
+        // so renderPage() knows there is nothing to blit.
+        const auto* empty = viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (!empty || empty->hasInk || !empty->pixmap.isNull())
+            return fail("empty page should yield a hasInk=false snapshot");
+
+        // Adding a stroke makes the page take the snapshot path; drop the
+        // cached empty entry so the page is rebuilt with its new content.
+        VectorStroke stroke;
+        stroke.color = Qt::black;
+        stroke.baseThickness = 4.0;
+        for (int i = 0; i <= 10; ++i) {
+            StrokePoint pt;
+            pt.pos = QPointF(60.0 + i * 20.0, 120.0);
+            pt.pressure = 1.0;
+            stroke.points.append(pt);
+        }
+        stroke.updateBoundingBox();
+        page->activeLayer()->addStroke(stroke);
+        viewport.clearGestureContentSnapshots();
+
+        const auto* snap = viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (!snap || !snap->hasInk || snap->pixmap.isNull())
+            return fail("page with a stroke should produce an ink snapshot");
+        if (snap->pixmap.width() > 4096 || snap->pixmap.height() > 4096)
+            return fail("snapshot exceeded the 4096 px cap");
+        if (snap->scale <= 0.0)
+            return fail("snapshot scale not recorded");
+
+        // The stroke must actually be baked in (non-transparent pixels), and
+        // a second call for the same page must reuse the cached pixmap.
+        const QImage img =
+            snap->pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+        bool hasOpaque = false;
+        for (int y = 0; y < img.height() && !hasOpaque; ++y) {
+            const QRgb* row = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                if (qAlpha(row[x]) > 0) {
+                    hasOpaque = true;
+                    break;
+                }
+            }
+        }
+        if (!hasOpaque)
+            return fail("snapshot pixmap has no ink pixels");
+        const qint64 cacheKey = snap->pixmap.cacheKey();
+        const auto* again = viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (!again || again->pixmap.cacheKey() != cacheKey)
+            return fail("snapshot should be reused for the same page");
+
+        // High zoom keeps the pixmap capped instead of allocating a huge one
+        // (the upscaled frames are a deliberate mid-gesture trade-off).
+        viewport.m_zoomLevel = 6.0;
+        viewport.clearGestureContentSnapshots();
+        const auto* big = viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (!big || !big->hasInk || big->pixmap.isNull())
+            return fail("high-zoom snapshot missing");
+        if (big->pixmap.width() > 4096 || big->pixmap.height() > 4096)
+            return fail("high-zoom snapshot exceeded the 4096 px cap");
+
+        // Ending a full-render zoom gesture drops the snapshot so release
+        // repaints crisp from the live layers.
+        viewport.m_zoomLevel = 1.0;
+        viewport.clearGestureContentSnapshots();
+        viewport.updateZoomGesture(1.5, QPointF(400, 300));
+        if (!viewport.m_zoomGestureActive)
+            return fail("updateZoomGesture did not arm the gesture");
+        viewport.ensureGestureContentSnapshot(page, 0, 1.0);
+        if (viewport.m_gestureSnapshots.isEmpty())
+            return fail("snapshot was not cached during the gesture");
+        viewport.endZoomGesture();
+        if (!viewport.m_gestureSnapshots.isEmpty())
+            return fail("endZoomGesture left gesture snapshots behind");
+
+        viewport.hide();
+        viewport.setDocument(nullptr);
         printf("PASSED\n");
         return true;
     }
@@ -1308,10 +1817,23 @@ public:
     private:
         QSettings m_settings;
         QList<QByteArray> m_keys {
+            // Legacy flat keys (pre-presets) still need clearing for users
+            // upgrading from an older build.
             "text/defaultFontSize", "text/defaultFontFamily",
             "text/defaultFontColor", "text/defaultBackgroundColor",
             "text/defaultBackgroundOpacity", "text/defaultShowBorder",
-            "text/preferredFontFamily", "text/preferredFontSize" };
+            // Grouped keys used by the current Auto style.
+            "text/default/fontSize", "text/default/fontFamily",
+            "text/default/fontColor", "text/default/backgroundColor",
+            "text/default/backgroundOpacity", "text/default/showBorder",
+            "text/preferredFontFamily", "text/preferredFontSize",
+            // Fixed-mode preset state must not leak into style tests either.
+            "text/styleMode", "text/activeStylePreset",
+            "text/stylePreset0/fontSize", "text/stylePreset0/fontFamily",
+            "text/stylePreset0/fontColor", "text/stylePreset0/backgroundColor",
+            "text/stylePreset0/backgroundOpacity", "text/stylePreset0/showBorder",
+            // Font dropdown popup width override must not leak between tests.
+            "text/fontPopupWidth" };
         QList<bool> m_had;
         QList<QVariant> m_values;
     };
@@ -1881,19 +2403,40 @@ public:
         box = dynamic_cast<TextBoxObject*>(page->objectById(boxId));
         if (!box || !box->text.endsWith(QStringLiteral(" draft")))
             return fail("delete undo lost accepted draft state");
+        // The overflow-rejection subtest above deliberately parked this box at
+        // the page bottom. Move it back into safe space before testing tool
+        // changes; otherwise a reflow that grows the box is rejected by the
+        // page-overflow guard and this test stops measuring tool switching.
+        box->position = QPointF(40.0, 40.0);
 
         viewport.setCurrentTool(ToolType::ObjectSelect);
         viewport.startInlineTextEdit(box, false);
-        viewport.m_inlineTextBoxEditor->editor()->moveCursor(
-            QTextCursor::End);
-        viewport.m_inlineTextBoxEditor->editor()->insertPlainText(
-            QStringLiteral(" tool"));
+        const bool editStarted = viewport.hasActiveInlineTextEdit();
+        auto* toolEditor = viewport.m_inlineTextBoxEditor->editor();
+        toolEditor->moveCursor(QTextCursor::End);
+        const QString editorBefore = toolEditor->toPlainText();
+        toolEditor->insertPlainText(QStringLiteral(" tool"));
+        const QString editorAfter = toolEditor->toPlainText();
         viewport.setCurrentTool(ToolType::Pen);
-        if (viewport.hasActiveInlineTextEdit()
-            || !box->text.endsWith(QStringLiteral(" tool"))
-            || viewport.m_undoStack.top().type
-                != UndoAction::ObjectTextEdit)
-            return fail("tool change did not commit active edit");
+        const bool stillEditing = viewport.hasActiveInlineTextEdit();
+        const bool textCommitted = box
+            && box->text.endsWith(QStringLiteral(" tool"));
+        const int undoTopType = viewport.m_undoStack.isEmpty()
+            ? -1 : static_cast<int>(viewport.m_undoStack.top().type);
+        if (stillEditing || !textCommitted
+            || undoTopType != static_cast<int>(UndoAction::ObjectTextEdit)) {
+            printf("FAILED: tool change did not commit active edit "
+                   "(editStarted=%d stillEditing=%d textCommitted=%d "
+                   "undoTopType=%d editorBefore=%s editorAfter=%s "
+                   "editorKeptTool=%d text=%s)\n",
+                   editStarted ? 1 : 0, stillEditing ? 1 : 0,
+                   textCommitted ? 1 : 0, undoTopType,
+                   editorBefore.toUtf8().constData(),
+                   editorAfter.toUtf8().constData(),
+                   editorAfter.endsWith(QStringLiteral(" tool")) ? 1 : 0,
+                   box ? box->text.toUtf8().constData() : "<null>");
+            return false;
+        }
         viewport.setCurrentTool(ToolType::ObjectSelect);
 
         auto ocr = std::make_unique<OcrTextObject>();
@@ -1941,6 +2484,7 @@ public:
             printf("FAILED: %s\n", message);
             return false;
         };
+        ScopedCleanDefaultTextStyle cleanDefaults;
         auto doc = Document::createNew("Text formatting");
         DocumentViewport viewport;
         viewport.resize(1100, 820);
@@ -1973,6 +2517,36 @@ public:
             || fontControl->currentFont().family().isEmpty()
             || !box->fontFamily.isEmpty())
             return fail("platform font list/default fallback was invalid");
+        // Font dropdown popup must be wide enough to show full family names,
+        // independent of the closed combo's capped width in compact layout.
+        if (!fontControl->view()
+            || fontControl->view()->minimumWidth() < 260)
+            return fail("font dropdown popup too narrow for family names");
+        viewport.resize(600, 820);
+        viewport.m_textBoxFormatBar->reflowControls();
+        if (fontControl->view()->minimumWidth() < 260)
+            return fail("compact reflow reset font dropdown popup width");
+        viewport.resize(1100, 820);
+        viewport.m_textBoxFormatBar->reflowControls();
+
+        // Popup width drag logic: clamp bounds, drag delta, and the saved
+        // override round-trip. 0 means "auto" and must survive untouched.
+        using FTB = TextBoxFormatBar;
+        if (FTB::clampFontPopupWidth(-100) != 220
+            || FTB::clampFontPopupWidth(99999) != 1400
+            || FTB::clampFontPopupWidth(640) != 640)
+            return fail("font popup width clamp bounds invalid");
+        if (FTB::fontPopupWidthFromDrag(400, 120) != 520
+            || FTB::fontPopupWidthFromDrag(400, -1200) != 220
+            || FTB::fontPopupWidthFromDrag(1390, 100) != 1400)
+            return fail("font popup width drag delta invalid");
+        FTB::saveFontPopupWidth(0);
+        if (FTB::loadFontPopupWidth() != 0)
+            return fail("font popup auto width (0) did not persist");
+        FTB::saveFontPopupWidth(560);
+        if (FTB::loadFontPopupWidth() != 560)
+            return fail("font popup width override did not persist");
+        FTB::saveFontPopupWidth(0);
         int alternateFontIndex = -1;
         for (int i = 0; i < fontControl->count(); ++i) {
             if (fontControl->itemText(i).compare(
@@ -2482,6 +3056,51 @@ public:
         if (!DocumentViewport::textBoxStatesEqual(
                 edgeBox->captureState(), edgeStart))
             return fail("edgeless formatting undo lost state");
+
+        // v43: Auto/Fixed are explicit buttons and a preset click must never
+        // silently force Fixed (the old behaviour made Auto impossible to
+        // keep). Verify every button selects its own mode reliably.
+        QToolButton* autoModeButton = nullptr;
+        QToolButton* fixedModeButton = nullptr;
+        QToolButton* presetThreeButton = nullptr;
+        for (QToolButton* button : viewport.m_textBoxFormatBar
+                                        ->findChildren<QToolButton*>()) {
+            const QString name = button->accessibleName();
+            if (name.startsWith(QLatin1String("Auto:")))
+                autoModeButton = button;
+            else if (name.startsWith(QLatin1String("Fixed:")))
+                fixedModeButton = button;
+            else if (name == QLatin1String("Style preset 3"))
+                presetThreeButton = button;
+        }
+        if (!autoModeButton || !fixedModeButton || !presetThreeButton)
+            return fail("Auto/Fixed buttons or preset 3 were missing");
+        TextBoxObject::setTextStyleMode(
+            TextBoxObject::TextStyleMode::Auto);
+        autoModeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Auto
+            || !autoModeButton->isChecked())
+            return fail("Auto button did not select Auto mode");
+        presetThreeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Auto)
+            return fail("preset click forced Fixed mode");
+        fixedModeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Fixed
+            || !fixedModeButton->isChecked())
+            return fail("Fixed button did not select Fixed mode");
+        presetThreeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Fixed)
+            return fail("preset click changed an explicit Fixed mode");
+        autoModeButton->click();
+        if (TextBoxObject::textStyleMode()
+                != TextBoxObject::TextStyleMode::Auto)
+            return fail("Auto could not be reselected after presets");
+        TextBoxObject::setTextStyleMode(
+            TextBoxObject::TextStyleMode::Auto);
 
         viewport.setDocument(nullptr);
         secondViewport.setDocument(nullptr);
@@ -5477,6 +6096,126 @@ public:
     }
 
     /**
+     * @brief The Zoom Window panel must paint without re-entering itself.
+     *
+     * The panel is a child of DocumentViewport. Its paintEvent used to call
+     * m_viewport->grab(zoomBoxRect); grab() paints children, so whenever the
+     * Zoom Box on screen overlapped the panel the panel's paintEvent ran again
+     * from inside itself -> unbounded recursion -> stack overflow (the crash
+     * seen on iPad the moment the Zoom Window was switched on). The snapshot
+     * must come from a children-free render of the viewport canvas.
+     */
+    static bool testZoomWindowPaintNoReentry() {
+        printf("  testZoomWindowPaintNoReentry... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Zoom window paint");
+        doc->addPage();
+
+        DocumentViewport viewport;
+        viewport.resize(900, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        viewport.setZoomWindowVisible(true);
+        QApplication::processEvents();
+        ZoomWindowPanel* panel = viewport.m_zoomWindowPanel;
+        if (!panel || !panel->isVisible())
+            return fail("the Zoom Window panel did not open");
+        if (!viewport.isZoomWindowVisible())
+            return fail("the viewport does not report the Zoom Window visible");
+
+        // Precondition: the Zoom Box overlaps the panel on screen, so a
+        // child-inclusive grab of the box region would paint the panel again.
+        const QRectF box = viewport.zoomWindowBoxRectViewport();
+        if (box.isEmpty() || !box.intersects(QRectF(panel->geometry())))
+            return fail("the Zoom Box does not overlap the panel (precondition)");
+
+        // Triggers the panel's paintEvent, then the viewport's full grab, which
+        // paints the panel as a child. Both used to recurse before the fix.
+        const QPixmap panelShot = panel->grab();
+        if (panelShot.isNull())
+            return fail("grabbing the panel produced a null pixmap");
+        const QPixmap viewportShot = viewport.grab();
+        if (viewportShot.isNull())
+            return fail("grabbing the viewport produced a null pixmap");
+
+        viewport.setZoomWindowVisible(false);
+        viewport.hide();
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v55: the bottom panel renders the exact page rectangle covered by
+     * the Zoom Box (DocumentViewport::renderPageRegionImage), so the page
+     * region and the magnified window always share one rectangle regardless of
+     * viewport scroll/clipping/DPR. Verify page-aligned content and size.
+     */
+    static bool testZoomWindowPageRegionRender() {
+        printf("  testZoomWindowPageRegionRender... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Zoom region render");
+        Page* page = doc->page(0);
+        if (!page || !page->layer(0))
+            return fail("document page/layer missing");
+        page->backgroundType = Page::BackgroundType::None;
+        page->layer(0)->addStroke(eraserTestLine(
+            "redbar", QPointF(120, 260), QPointF(280, 260), 32, 12.0, Qt::red));
+
+        DocumentViewport viewport;
+        viewport.resize(900, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        const QRectF region(100.0, 200.0, 200.0, 120.0);
+        const QSize px(400, 240);
+        const QImage img = viewport.renderPageRegionImage(0, region, px);
+        if (img.isNull() || img.size() != px)
+            return fail("region image has the wrong size");
+
+        auto isRed = [](const QColor& c) {
+            return c.red() > 130 && c.red() > c.green() + 40
+                   && c.red() > c.blue() + 40;
+        };
+        // Page (200, 260) -> region-local (100, 60) -> image (200, 120).
+        if (!isRed(img.pixelColor(200, 120)))
+            return fail("stroke inside the page region is missing from the image");
+        if (isRed(img.pixelColor(380, 120)))
+            return fail("stroke leaked to the right of its page coordinates");
+        if (isRed(img.pixelColor(10, 10)))
+            return fail("empty corner of the region unexpectedly inked");
+
+        // Page-aligned: shifting the region right by 100 page px (200 image
+        // px) pushes the stroke's left end onto the image's left edge.
+        const QImage shifted = viewport.renderPageRegionImage(
+            0, QRectF(200.0, 200.0, 200.0, 120.0), px);
+        if (shifted.isNull() || !isRed(shifted.pixelColor(4, 120)))
+            return fail("shifted region is not aligned to page coordinates");
+
+        viewport.hide();
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Post-paste behavior: the pasted strokes stay selected, and an
      *        empty-space click returns to the tool that was active before.
      */
@@ -6004,6 +6743,650 @@ public:
     }
 
     /**
+     * @brief Smart text tool policy: a plain left click on an existing text
+     * box edits it; right click / Ctrl+click force a new box; non-text modes
+     * and clicks on empty canvas never edit.
+     */
+    static bool testTextPressEditsExistingBox() {
+        printf("  testTextPressEditsExistingBox... ");
+        using Mode = DocumentViewport::ObjectInsertMode;
+        using Src = PointerEvent::Source;
+        auto policy = DocumentViewport::textPressEditsExistingBox;
+
+        // Plain left click on an existing box in Text mode -> edit.
+        if (!policy(Mode::Text, true, Qt::LeftButton, Src::Mouse, Qt::NoModifier)) {
+            printf("FAILED: plain click on a text box must edit it\n");
+            return false;
+        }
+        // Stylus tap on an existing box -> edit (stylus has no right button).
+        if (!policy(Mode::Text, true, Qt::NoButton, Src::Stylus, Qt::NoModifier)) {
+            printf("FAILED: stylus tap on a text box must edit it\n");
+            return false;
+        }
+        // Right click forces a new box (stacking escape hatch).
+        if (policy(Mode::Text, true, Qt::RightButton, Src::Mouse, Qt::NoModifier)) {
+            printf("FAILED: right click must force a new box\n");
+            return false;
+        }
+        // Ctrl+click forces a new box.
+        if (policy(Mode::Text, true, Qt::LeftButton, Src::Mouse, Qt::ControlModifier)) {
+            printf("FAILED: Ctrl+click must force a new box\n");
+            return false;
+        }
+        // Clicking empty canvas never edits, even without modifiers.
+        if (policy(Mode::Text, false, Qt::LeftButton, Src::Mouse, Qt::NoModifier)) {
+            printf("FAILED: empty canvas must not be treated as editing\n");
+            return false;
+        }
+        // Image / Link modes are unaffected.
+        if (policy(Mode::Image, true, Qt::LeftButton, Src::Mouse, Qt::NoModifier)
+            || policy(Mode::Link, true, Qt::LeftButton, Src::Mouse, Qt::NoModifier)) {
+            printf("FAILED: non-text insert modes must not edit text boxes\n");
+            return false;
+        }
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v43: pasted text boxes size to their content instead of using
+     * the fixed click-creation width, and stay within the page cap.
+     */
+    static bool testPastedTextWidth() {
+        printf("  testPastedTextWidth... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        TextBoxObject::DefaultTextStyle style;
+        style.fontSize = TextBoxObject::DEFAULT_BASE_FONT_SIZE;
+        const qreal shortWidth = DocumentViewport::pastedTextWidth(
+            QStringLiteral("Hi"), style, 600.0);
+        const qreal longWidth = DocumentViewport::pastedTextWidth(
+            QString(200, QLatin1Char('W')), style, 600.0);
+        const qreal multiWidth = DocumentViewport::pastedTextWidth(
+            QStringLiteral("Hi\n") + QString(30, QLatin1Char('W')),
+            style, 600.0);
+        const qreal emptyWidth = DocumentViewport::pastedTextWidth(
+            QString(), style, 600.0);
+
+        if (shortWidth < TextBoxObject::MINIMUM_WIDTH
+            || shortWidth >= TextBoxObject::DEFAULT_CREATION_WIDTH)
+            return fail("short pasted text did not get a content-sized box");
+        if (qAbs(longWidth - 600.0) > 0.01)
+            return fail("long pasted text was not capped to the page width");
+        if (multiWidth <= shortWidth || multiWidth >= 600.0)
+            return fail("multi-line paste did not follow the longest line");
+        if (qAbs(emptyWidth - TextBoxObject::MINIMUM_WIDTH) > 0.01)
+            return fail("empty paste did not clamp to minimum width");
+        if (DocumentViewport::pastedTextWidth(
+                QStringLiteral("Hi"), style, 20.0) != 40.0)
+            return fail("paste width cap below minimum was not respected");
+        // Windows clipboard text is CRLF; it must measure identically to LF.
+        const qreal lfWidth = DocumentViewport::pastedTextWidth(
+            QStringLiteral("Hello\nWorld"), style, 600.0);
+        const qreal crlfWidth = DocumentViewport::pastedTextWidth(
+            QStringLiteral("Hello\r\nWorld"), style, 600.0);
+        if (qAbs(crlfWidth - lfWidth) > 0.01)
+            return fail("CRLF paste measured differently from LF");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief Apple Pencil double-tap: eraser toggle, previous-tool toggle,
+     * system preference mapping, and the app-level override modes.
+     */
+    static bool testPencilTapLogic() {
+        printf("  testPencilTapLogic... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        using namespace PencilTapLogic;
+        State st;
+        ToolType target = ToolType::Pen;
+
+        // System preference mapping: only SwitchEraser / SwitchPrevious drive
+        // tool changes; Ignore, palette and shortcut actions map to Ignore.
+        if (actionFromRaw(0) != Action::Ignore)
+            return fail("system Ignore did not map to Ignore");
+        if (actionFromRaw(1) != Action::SwitchEraser)
+            return fail("system SwitchEraser did not map to SwitchEraser");
+        if (actionFromRaw(2) != Action::SwitchPrevious)
+            return fail("system SwitchPrevious did not map to SwitchPrevious");
+        if (actionFromRaw(3) != Action::Ignore
+            || actionFromRaw(4) != Action::Ignore
+            || actionFromRaw(5) != Action::Ignore
+            || actionFromRaw(6) != Action::Ignore
+            || actionFromRaw(-1) != Action::Ignore
+            || actionFromRaw(99) != Action::Ignore)
+            return fail("palette / shortcut / unknown action did not map to Ignore");
+
+        // FollowSystem + SwitchEraser: Pen -> Eraser -> Pen, and Marker -> Eraser -> Marker.
+        st.previousTool = ToolType::Pen;
+        if (!applyTap(st, ToolType::Pen, Action::SwitchEraser,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Eraser)
+            return fail("double-tap SwitchEraser did not switch to eraser");
+        if (!applyTap(st, ToolType::Eraser, Action::SwitchEraser,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Pen)
+            return fail("double-tap SwitchEraser did not restore previous tool");
+        if (!applyTap(st, ToolType::Marker, Action::SwitchEraser,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Eraser)
+            return fail("double-tap SwitchEraser from Marker failed");
+        if (!applyTap(st, ToolType::Eraser, Action::SwitchEraser,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Marker)
+            return fail("double-tap SwitchEraser did not restore Marker");
+
+        // FollowSystem honours Ignore / palette actions (no tool change).
+        if (applyTap(st, ToolType::Pen, Action::Ignore,
+                     Mode::FollowSystem, target))
+            return fail("double-tap changed the tool despite system Ignore");
+
+        // ForceEraser overrides system Ignore.
+        if (!applyTap(st, ToolType::Highlighter, Action::Ignore,
+                      Mode::ForceEraser, target)
+            || target != ToolType::Eraser)
+            return fail("ForceEraser did not override system Ignore");
+        if (!applyTap(st, ToolType::Eraser, Action::Ignore,
+                      Mode::ForceEraser, target)
+            || target != ToolType::Highlighter)
+            return fail("ForceEraser did not restore Highlighter");
+
+        // SwitchPrevious exchanges current and remembered tool.
+        st.previousTool = ToolType::Lasso;
+        if (!applyTap(st, ToolType::Pen, Action::SwitchPrevious,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Lasso)
+            return fail("SwitchPrevious did not switch to remembered tool");
+        if (!applyTap(st, ToolType::Lasso, Action::SwitchPrevious,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Pen)
+            return fail("SwitchPrevious did not toggle back");
+
+        // Disabled never changes the tool.
+        if (applyTap(st, ToolType::Pen, Action::SwitchEraser,
+                     Mode::Disabled, target))
+            return fail("Disabled mode still switched the tool");
+
+        // v52: first SwitchPrevious double-tap with no remembered tool must
+        // not be a no-op (Pen -> Eraser, Eraser -> Pen).
+        State fresh;
+        if (!applyTap(fresh, ToolType::Pen, Action::SwitchPrevious,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Eraser)
+            return fail("first SwitchPrevious from Pen did not switch to Eraser");
+        State fresh2;
+        if (!applyTap(fresh2, ToolType::Eraser, Action::SwitchPrevious,
+                      Mode::FollowSystem, target)
+            || target != ToolType::Pen)
+            return fail("first SwitchPrevious from Eraser did not switch to Pen");
+
+        // v52: one-shot eraser revert (only for double-tap armed erasers).
+        EraserRevertState rv;
+        armEraserRevert(rv, ToolType::Marker);
+        if (applyEraserRevert(rv, false, ToolType::Eraser, target))
+            return fail("eraser revert ran while disabled");
+        // The disabled call still consumes the armed state, so re-arm below.
+        armEraserRevert(rv, ToolType::Marker);
+        if (!applyEraserRevert(rv, true, ToolType::Eraser, target)
+            || target != ToolType::Marker)
+            return fail("eraser revert did not restore Marker");
+        if (applyEraserRevert(rv, true, ToolType::Eraser, target))
+            return fail("eraser revert fired a second time");
+        armEraserRevert(rv, ToolType::Pen);
+        if (applyEraserRevert(rv, true, ToolType::Pen, target))
+            return fail("eraser revert fired when current tool was not Eraser");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v50: Apple Pencil laser tablet events must map to one Press, many
+     * Moves and one Release, not a synthetic Press on every move (which used
+     * to reduce a laser drag to a single dot on iPadOS).
+     */
+    static bool testLaserTabletPointerEvent() {
+        printf("  testLaserTabletPointerEvent... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        bool down = false;
+        PointerEvent::Type type = PointerEvent::Move;
+
+        // Pen-down -> drag -> lift sequence (iPadOS TabletMove carries
+        // LeftButton on every move while the tip is down).
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletPress, Qt::LeftButton, down, type)
+            || type != PointerEvent::Press || !down)
+            return fail("TabletPress did not emit Press");
+        for (int i = 0; i < 3; ++i) {
+            if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::LeftButton, down, type)
+                || type != PointerEvent::Move || !down)
+                return fail("TabletMove with tip down did not emit Move");
+        }
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletRelease, Qt::NoButton, down, type)
+            || type != PointerEvent::Release || down)
+            return fail("TabletRelease did not emit Release");
+
+        // Hover without contact emits nothing.
+        if (DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::NoButton, down, type)
+            || down)
+            return fail("hover emitted a laser event");
+
+        // Missing Press (driver emits only moves): first move synthesises
+        // Press, subsequent ones become Moves.
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::LeftButton, down, type)
+            || type != PointerEvent::Press || !down)
+            return fail("first move without Press did not synthesise Press");
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::LeftButton, down, type)
+            || type != PointerEvent::Move)
+            return fail("second move after synthesis was not Move");
+        // Missing Release (tip lifted with button mask dropped): final Move
+        // without LeftButton finalises the stroke; a later Release is ignored.
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletMove, Qt::NoButton, down, type)
+            || type != PointerEvent::Release || down)
+            return fail("move without tip did not emit Release");
+        if (DocumentViewport::laserTabletPointerEvent(QEvent::TabletRelease, Qt::NoButton, down, type))
+            return fail("duplicate Release emitted");
+
+        // v52: a duplicate TabletPress while already down must not emit a
+        // second Press (which would restart the laser beam).
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletPress, Qt::LeftButton, down, type)
+            || type != PointerEvent::Press || !down)
+            return fail("new press did not emit Press");
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletPress, Qt::LeftButton, down, type)
+            || type != PointerEvent::Move || !down)
+            return fail("duplicate TabletPress did not degrade to Move");
+        if (!DocumentViewport::laserTabletPointerEvent(QEvent::TabletRelease, Qt::NoButton, down, type)
+            || type != PointerEvent::Release || down)
+            return fail("release after duplicate press failed");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v52: Zoom Window geometry, coordinate mapping, blue advance zone
+     * and return-height line wrapping.
+     */
+    static bool testZoomWindowLogic() {
+        printf("  testZoomWindowLogic... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        using namespace ZoomWindowLogic;
+
+        const qreal W = 816.0, H = 1056.0, STEP = 32.0;
+
+        // ---- v55 defaults: 23% of page width x 12% of page height,
+        // centred horizontally, independent of ruling / line spacing.
+        State s = initialState(0, W, H, STEP);
+        if (!isValid(s) || s.pageIndex != 0)
+            return fail("initialState produced an invalid box");
+        if (qAbs(s.box.width() - W * kDefaultWidthFraction) > 0.01)
+            return fail("default box width is not 23% of the page width");
+        if (qAbs(s.box.height() - H * kDefaultHeightFraction) > 0.01)
+            return fail("default box height is not 12% of the page height");
+        if (qAbs(s.box.center().x() - W * 0.5) > 0.01)
+            return fail("default box is not horizontally centred");
+        if (s.triggerFraction < 0.59 || s.triggerFraction > 0.61)
+            return fail("default blue trigger is not 60%");
+
+        // Ruling / line spacing must not change the default geometry (pages
+        // differ in size and many templates have no ruled lines at all).
+        if (initialState(0, W, H, 8.0).box != s.box
+            || initialState(0, W, H, 120.0).box != s.box)
+            return fail("default box depends on line spacing");
+
+        // Every page size scales proportionally: A4 ~793x1123, A5 ~560x793,
+        // A6 ~397x560 get progressively smaller boxes.
+        auto scaled = [&](qreal pw, qreal ph) {
+            const State st = initialState(0, pw, ph, STEP);
+            return qAbs(st.box.width() - pw * kDefaultWidthFraction) <= 0.01
+                   && qAbs(st.box.height() - ph * kDefaultHeightFraction) <= 0.01
+                   && qAbs(st.box.center().x() - pw * 0.5) <= 0.01;
+        };
+        if (!scaled(793.0, 1123.0) || !scaled(560.0, 793.0) || !scaled(397.0, 560.0))
+            return fail("default box is not proportional across A4/A5/A6 pages");
+        if (!(initialState(0, 397.0, 560.0, STEP).box.width()
+              < initialState(0, 793.0, 1123.0, STEP).box.width()))
+            return fail("smaller PDF pages did not get a smaller box");
+
+        // User-configurable defaults (Control Panel): custom fractions are
+        // stored on the state and used by resetBoxToDefault().
+        State custom = initialState(0, W, H, STEP, 0.40, 0.20);
+        if (qAbs(custom.box.width() - W * 0.40) > 0.01
+            || qAbs(custom.box.height() - H * 0.20) > 0.01)
+            return fail("custom default fractions were not applied");
+        custom.box = QRectF(0.0, 0.0, 100.0, 40.0);
+        normalize(custom);
+        resetBoxToDefault(custom);
+        if (qAbs(custom.box.width() - W * 0.40) > 0.01
+            || qAbs(custom.box.height() - H * 0.20) > 0.01)
+            return fail("resetBoxToDefault did not use the state's custom defaults");
+        if (clampDefaultWidthFraction(0.01) != kMinDefaultWidthFraction
+            || clampDefaultWidthFraction(5.0) != kMaxDefaultWidthFraction
+            || clampDefaultHeightFraction(0.0) != kMinDefaultHeightFraction
+            || clampDefaultHeightFraction(5.0) != kMaxDefaultHeightFraction)
+            return fail("default fraction clamps are out of range");
+
+        // ---- Edges can be reached (0 margin): no unreachable page border.
+        QRectF moved;
+        if (!movedBox(s, s.box, -5000.0, -5000.0, &moved)
+            || moved.left() != 0.0 || moved.top() != 0.0)
+            return fail("box cannot sit flush against the top-left page edge");
+        if (!movedBox(s, s.box, 5000.0, 5000.0, &moved)
+            || qAbs(moved.right() - W) > 0.01 || qAbs(moved.bottom() - H) > 0.01)
+            return fail("box cannot sit flush against the bottom-right page edge");
+
+        // ---- Mapping round-trip and blue-zone trigger at 60%.
+        const QSizeF win(900, 420);
+        const qreal mag = magnification(win, s);
+        if (mag <= 1.0) return fail("zoom window did not magnify");
+        const QRectF content = contentRect(win);
+        if (qAbs(content.top() - kWindowContentTop) > 0.01
+            || qAbs(content.height() - (win.height() - kWindowContentTop)) > 0.01)
+            return fail("panel content rect does not start below the header");
+        const QRectF r = renderedBox(win, s);
+        if (r.width() > win.width() + 0.01 || r.height() > win.height() + 0.01)
+            return fail("rendered box exceeds window");
+        if (r.top() < content.top() - 0.01 || r.bottom() > content.bottom() + 0.01)
+            return fail("rendered box overlaps the panel header");
+        if (qAbs(mapToWindow(s.box.topLeft(), win, s).x() - r.left()) > 0.01
+            || qAbs(mapToWindow(s.box.topLeft(), win, s).y() - r.top()) > 0.01
+            || qAbs(mapToWindow(s.box.bottomRight(), win, s).x() - r.right()) > 0.01
+            || qAbs(mapToWindow(s.box.bottomRight(), win, s).y() - r.bottom()) > 0.01)
+            return fail("box corners do not map onto the rendered rect corners");
+        const QPointF winPt(210.0, 95.0);
+        const QPointF pagePt = mapToPage(winPt, win, s);
+        const QPointF back = mapToWindow(pagePt, win, s);
+        if (qAbs(back.x() - winPt.x()) > 0.01 || qAbs(back.y() - winPt.y()) > 0.01)
+            return fail("mapToPage / mapToWindow round-trip mismatch");
+        if (qAbs(blueZoneStartX(win, s) - (r.left() + r.width() * 0.60)) > 0.01)
+            return fail("blue zone did not start at 60% of the window");
+        const qreal triggerX = s.box.left() + s.box.width() * s.triggerFraction;
+        if (isInBlueZone(QPointF(triggerX - 0.5, s.box.top() + 5.0), s)
+            || !isInBlueZone(QPointF(triggerX + 0.5, s.box.top() + 5.0), s))
+            return fail("isInBlueZone boundary is not the 60% trigger");
+
+        // ---- Auto-advance: below trigger no-op; blue zone shifts right when
+        // the box is narrow enough and keeps the final ink point in the box.
+        // A narrower box leaves room on the right for horizontal advance.
+        State adv = initialState(0, W, H, STEP);
+        adv.box = QRectF(80.0, 400.0, 480.0, STEP * 4.0);
+        normalize(adv);
+        const qreal startX = adv.box.left();
+        if (advanceForPagePoint(QPointF(startX + adv.box.width() * 0.4, adv.box.top() + 5), adv)
+            || qAbs(adv.box.left() - startX) > 0.01)
+            return fail("auto-advance fired before the blue zone");
+        const qreal advTriggerX = adv.box.left() + adv.box.width() * adv.triggerFraction;
+        const QPointF bluePoint(advTriggerX + 1.0, adv.box.top() + 5.0);
+        if (!advanceForPagePoint(bluePoint, adv))
+            return fail("auto-advance did not fire in the blue zone");
+        if (adv.box.left() <= startX)
+            return fail("auto-advance did not shift the box right");
+        if (bluePoint.x() < adv.box.left() || bluePoint.x() > adv.box.right())
+            return fail("auto-advance left the writing point outside the box");
+        if (qAbs((bluePoint.x() - adv.box.left()) - adv.box.width() * 0.58) > 0.05)
+            return fail("auto-advance did not put the ink point at ~58% width");
+
+        // ---- Wrap steps by the FULL box height: zero overlap, x returns to 0.
+        bool wrapped = false;
+        for (int i = 0; i < 40; ++i) {
+            const QRectF prev = adv.box;
+            const qreal x = prev.left() + prev.width() * adv.triggerFraction + 1.0;
+            const QPointF p(x, prev.top() + 5.0);
+            const bool movedNow = advanceForPagePoint(p, adv);
+            if (!movedNow) continue;
+            if (qAbs(adv.box.top() - (prev.top() + prev.height())) < 0.01) {
+                if (qAbs(adv.box.left()) > 0.01)
+                    return fail("wrapped box did not return to x = 0");
+                const QRectF overlap = adv.box.intersected(prev);
+                if (overlap.width() > 0.01 && overlap.height() > 0.01)
+                    return fail("wrapped window overlaps the previous window");
+                wrapped = true;
+                break;
+            }
+        }
+        if (!wrapped) return fail("auto-advance never wrapped by the full box height");
+
+        // A page-wide 86% box has less than 12% room on the right, so
+        // crossing the blue zone wraps directly to the next screen.
+        State wide = initialState(0, W, H, STEP);
+        wide.box = QRectF(W * 0.07, 400.0, W * 0.86, STEP * 4.0);
+        normalize(wide);
+        const QRectF wideBefore = wide.box;
+        const qreal wx = wideBefore.left() + wideBefore.width() * wide.triggerFraction + 1.0;
+        if (!advanceForPagePoint(QPointF(wx, wideBefore.top() + 5.0), wide)
+            || qAbs(wide.box.top() - (wideBefore.top() + wideBefore.height())) > 0.01
+            || qAbs(wide.box.left()) > 0.01)
+            return fail("wide default box did not wrap by a full box height");
+
+        // ---- At the page bottom a full next window does not fit: stay put.
+        State bottom = initialState(0, W, H, STEP);
+        bottom.box.moveTop(H - bottom.box.height());
+        bottom.box.moveLeft(W - bottom.box.width());
+        const QRectF bottomBefore = bottom.box;
+        bool atBottom = false;
+        const qreal bx = bottom.box.left() + bottom.box.width() * bottom.triggerFraction + 1.0;
+        if (advanceForPagePoint(QPointF(bx, bottom.box.top() + 5.0), bottom, &atBottom)
+            || bottom.box != bottomBefore || !atBottom)
+            return fail("page-bottom advance moved the box or missed the notice");
+        if (newLine(bottom) || bottom.box != bottomBefore)
+            return fail("newLine moved past the page bottom");
+
+        // ---- Manual newline advances by full height, never overlaps.
+        State lineState = initialState(0, W, H, STEP);
+        const QRectF beforeLine = lineState.box;
+        if (!newLine(lineState)
+            || qAbs(lineState.box.top() - (beforeLine.top() + beforeLine.height())) > 0.01
+            || qAbs(lineState.box.left()) > 0.01)
+            return fail("manual newLine did not advance one full box height");
+        if (lineState.box.intersected(beforeLine).height() > 0.01)
+            return fail("manual newLine overlapped the previous window");
+
+        // ---- Disabled auto-advance never moves the box.
+        State off = initialState(0, W, H, STEP);
+        off.autoAdvance = false;
+        const QRectF offBox = off.box;
+        if (advanceForPagePoint(QPointF(off.box.right() + 1.0, off.box.top() + 5), off)
+            || off.box != offBox)
+            return fail("auto-advance fired while disabled");
+
+        // ---- Eight-handle resize: free resize (v55: no ruled-line snap),
+        // minimum 20% page width / 6% page height, flush edges allowed.
+        State t = initialState(0, W, H, STEP);
+        t.box = QRectF(100.0, 200.0, 480.0, 128.0);  // 480 x 128
+        normalize(t);
+        const qreal minW = W * kMinWidthFraction;
+        const qreal minH = H * kMinHeightFraction;
+        QRectF box = resizedBox(t, HandleE, t.box, 50.0, 0.0);
+        if (qAbs(box.left() - 100.0) > 0.01 || qAbs(box.width() - 530.0) > 0.01
+            || qAbs(box.height() - 128.0) > 0.01)
+            return fail("east handle did not resize width only");
+        box = resizedBox(t, HandleW, t.box, -50.0, 0.0);
+        if (qAbs(box.left() - 50.0) > 0.01 || qAbs(box.width() - 530.0) > 0.01)
+            return fail("west handle did not move left edge and resize width");
+        box = resizedBox(t, HandleE, t.box, -5000.0, 0.0);
+        if (qAbs(box.width() - minW) > 0.01)
+            return fail("east handle did not enforce minimum width (20%)");
+        box = resizedBox(t, HandleE, t.box, 5000.0, 0.0);
+        if (qAbs(box.right() - W) > 0.01)
+            return fail("east handle did not allow reaching the page right edge");
+        box = resizedBox(t, HandleW, t.box, -5000.0, 0.0);
+        if (qAbs(box.left()) > 0.01)
+            return fail("west handle did not allow reaching the page left edge");
+        box = resizedBox(t, HandleS, t.box, 0.0, 30.0);
+        if (qAbs(box.height() - 158.0) > 0.01 || qAbs(box.bottom() - 358.0) > 0.01)
+            return fail("south handle did not resize height freely (no line snap)");
+        box = resizedBox(t, HandleN, t.box, 0.0, -30.0);
+        if (qAbs(box.height() - 158.0) > 0.01 || qAbs(box.top() - 170.0) > 0.01
+            || qAbs(box.bottom() - 328.0) > 0.01)
+            return fail("north handle did not resize height freely from the top edge");
+        box = resizedBox(t, HandleS, t.box, 0.0, 17.0);
+        if (qAbs(box.height() - 145.0) > 0.01)
+            return fail("south handle snapped height to a ruled line");
+        box = resizedBox(t, HandleS, t.box, 0.0, -9000.0);
+        if (qAbs(box.height() - minH) > 0.01)
+            return fail("south handle did not enforce minimum height (6%)");
+        box = resizedBox(t, HandleN, t.box, 0.0, 9000.0);
+        if (qAbs(box.height() - minH) > 0.01)
+            return fail("north handle did not enforce minimum height (6%)");
+        box = resizedBox(t, HandleS, t.box, 0.0, 5000.0);
+        if (qAbs(box.bottom() - H) > 0.01)
+            return fail("south handle did not allow reaching the page bottom edge");
+        box = resizedBox(t, HandleN, t.box, 0.0, -5000.0);
+        if (qAbs(box.top()) > 0.01)
+            return fail("north handle did not allow reaching the page top edge");
+        box = resizedBox(t, HandleE | HandleS, t.box, 100.0, 30.0);
+        if (qAbs(box.width() - 580.0) > 0.01 || qAbs(box.height() - 158.0) > 0.01)
+            return fail("south-east corner did not resize both axes");
+        box = resizedBox(t, HandleW | HandleN, t.box, -40.0, -25.0);
+        if (qAbs(box.left() - 60.0) > 0.01 || qAbs(box.right() - 580.0) > 0.01
+            || box.height() < 100.0 || box.top() < 0.0)
+            return fail("north-west corner produced an invalid box");
+
+        // ---- v56: bottom-panel pinch scales the box around the page point
+        // held under the pinch centroid, keeping the page size on other axes
+        // uniform, and clamps to the minimum size (never below 20%/6%).
+        {
+            State p = initialState(0, W, H, STEP);
+            p.box = QRectF(120.0, 300.0, W * 0.5, H * 0.3);
+            normalize(p);
+            const QSizeF win2(900, 420);
+            const QRectF rr = renderedBox(win2, p);
+            const QPointF centroid = rr.center();
+            const QPointF anchor = mapToPage(centroid, win2, p);
+            QRectF scaled;
+            scaledBoxAround(p, win2, 2.0, anchor, centroid, &scaled);
+            if (qAbs(scaled.width() - p.box.width() * 0.5) > 0.05
+                || qAbs(scaled.height() - p.box.height() * 0.5) > 0.05)
+                return fail("pinch did not scale the box uniformly by 1/scale");
+            State ps = p;
+            ps.box = scaled;
+            const QPointF mapped = mapToWindow(anchor, win2, ps);
+            if (qAbs(mapped.x() - centroid.x()) > 0.1
+                || qAbs(mapped.y() - centroid.y()) > 0.1)
+                return fail("pinch did not keep the anchored page point at the centroid");
+            // Moving the centroid translates the mapping (two-finger pan).
+            const QPointF shift = centroid + QPointF(40.0, 20.0);
+            QRectF panned;
+            scaledBoxAround(p, win2, 1.0, anchor, shift, &panned);
+            if (qAbs(panned.width() - p.box.width()) > 0.05
+                || qAbs(panned.height() - p.box.height()) > 0.05)
+                return fail("1x pinch changed the box size");
+            State panState = p;
+            panState.box = panned;
+            const QPointF movedMap = mapToWindow(anchor, win2, panState);
+            if (qAbs(movedMap.x() - shift.x()) > 0.1
+                || qAbs(movedMap.y() - shift.y()) > 0.1)
+                return fail("pinch centroid movement did not pan the mapping");
+            // Extreme zoom-in clamps to the minimum box fractions.
+            QRectF tiny;
+            scaledBoxAround(p, win2, 100.0, anchor, centroid, &tiny);
+            const qreal minBoxW = W * kMinWidthFraction;
+            const qreal minBoxH = H * kMinHeightFraction;
+            if (qAbs(tiny.width() - minBoxW) > 0.05
+                || qAbs(tiny.height() - minBoxH) > 0.05)
+                return fail("pinch did not clamp to the minimum box size");
+            if (tiny.left() < -0.05 || tiny.top() < -0.05
+                || tiny.right() > W + 0.05 || tiny.bottom() > H + 0.05)
+                return fail("pinch produced a box outside the page");
+        }
+
+        // ---- v57: a Pencil tap outside the box centres the mapping on the
+        // tapped page point (same size, clamped inside the page).
+        {
+            State t = initialState(0, W, H, STEP);
+            t.box = QRectF(200.0, 300.0, W * 0.23, H * 0.12);
+            normalize(t);
+            const QSizeF sz = t.box.size();
+            const QRectF c = centeredBoxAt(t, QPointF(W * 0.5, H * 0.5));
+            if (qAbs(c.width() - sz.width()) > 0.01
+                || qAbs(c.height() - sz.height()) > 0.01)
+                return fail("centeredBoxAt changed the box size");
+            if (qAbs(c.center().x() - W * 0.5) > 0.01
+                || qAbs(c.center().y() - H * 0.5) > 0.01)
+                return fail("centeredBoxAt did not centre on the tapped point");
+            // Near a page edge the box keeps its size and stops at the border.
+            const QRectF nearEdge = centeredBoxAt(t, QPointF(2.0, 3.0));
+            if (qAbs(nearEdge.left()) > 0.01 || qAbs(nearEdge.top()) > 0.01
+                || qAbs(nearEdge.width() - sz.width()) > 0.01
+                || qAbs(nearEdge.height() - sz.height()) > 0.01)
+                return fail("centeredBoxAt did not clamp at the near page edge");
+            const QRectF farEdge = centeredBoxAt(t, QPointF(W - 1.0, H - 1.0));
+            if (qAbs(farEdge.right() - W) > 0.01
+                || qAbs(farEdge.bottom() - H) > 0.01
+                || qAbs(farEdge.width() - sz.width()) > 0.01)
+                return fail("centeredBoxAt did not clamp at the far page edge");
+            // A tiny requested size is lifted to the minimum box fractions.
+            const QRectF tinyBox = centeredBoxWithSize(
+                t, QSizeF(4.0, 2.0), QPointF(W * 0.5, H * 0.5));
+            if (qAbs(tinyBox.width() - W * kMinWidthFraction) > 0.05
+                || qAbs(tinyBox.height() - H * kMinHeightFraction) > 0.05)
+                return fail("centeredBoxWithSize did not enforce minimum size");
+            // Cross-page tap: same page fractions on a different page size.
+            State other = initialState(1, 397.0, 560.0, STEP);
+            const QSizeF scaledSize(t.box.width() / W * 397.0,
+                                    t.box.height() / H * 560.0);
+            other.box = centeredBoxWithSize(other, scaledSize,
+                                            QPointF(200.0, 280.0));
+            if (qAbs(other.box.width() - scaledSize.width()) > 0.01
+                || qAbs(other.box.height() - scaledSize.height()) > 0.01
+                || qAbs(other.box.center().x() - 200.0) > 0.01
+                || qAbs(other.box.center().y() - 280.0) > 0.01)
+                return fail("cross-page tap did not keep size/fractions");
+            if (other.box.left() < -0.01 || other.box.top() < -0.01
+                || other.box.right() > 397.0 + 0.01
+                || other.box.bottom() > 560.0 + 0.01)
+                return fail("cross-page tap produced a box outside the page");
+        }
+
+        // ---- Saved geometry round-trip and validation.
+        QRectF frac = boxFractions(s);
+        if (!frac.isValid() || frac.width() <= 0.0 || frac.height() <= 0.0)
+            return fail("boxFractions returned an invalid rectangle");
+        State restored = initialState(0, W, H, STEP);
+        restored.box = QRectF(0, 0, 10, 10);
+        if (!applyBoxFractions(restored, frac)
+            || qAbs(restored.box.left() - s.box.left()) > 0.01
+            || qAbs(restored.box.top() - s.box.top()) > 0.01
+            || qAbs(restored.box.width() - s.box.width()) > 0.01
+            || qAbs(restored.box.height() - s.box.height()) > 0.01)
+            return fail("boxFractions / applyBoxFractions round-trip mismatch");
+        State bad = initialState(0, W, H, STEP);
+        const QRectF badBefore = bad.box;
+        if (applyBoxFractions(bad, QRectF(0.1, 0.1, 0.0, 0.2)) || bad.box != badBefore)
+            return fail("applyBoxFractions accepted a degenerate rectangle");
+
+        // ---- Reset returns to the default geometry.
+        State reset = initialState(0, W, H, STEP);
+        reset.box = QRectF(0, 0, 100, 32);
+        resetBoxToDefault(reset);
+        if (reset.box != initialState(0, W, H, STEP).box)
+            return fail("resetBoxToDefault did not restore the default box");
+
+        // ---- Panel height fraction clamp (30%-60%).
+        if (qAbs(clampPanelFraction(-1.0) - kPanelMinFraction) > 0.001
+            || qAbs(clampPanelFraction(5.0) - kPanelMaxFraction) > 0.001
+            || qAbs(clampPanelFraction(0.45) - 0.45) > 0.001)
+            return fail("panel fraction clamp is not 30%-60%");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief MIME priority for system paste: Excel-style text+image must paste
      * as text, a bare screenshot as an image, and non-image file URLs ignored.
      */
@@ -6149,8 +7532,69 @@ public:
             DocumentViewport::noteSystemClipboardChanged();
             if (DocumentViewport::s_systemClipboardStamp != stamped)
                 return fail("unchanged clipboard re-stamped (fingerprint broken)");
+
+            // An in-app copy's own system-clipboard echo is ignored inside the
+            // guard window, but a different external copy made right after it
+            // must still stamp the system clipboard so Ctrl+V pastes external
+            // text rather than the stale internal object clipboard.
+            const QString echo = QStringLiteral("speedynote-echo-probe");
+            DocumentViewport::s_internalCopyEchoText = echo;
+            DocumentViewport::s_internalCopyEchoGuardUntil =
+                QDateTime::currentMSecsSinceEpoch() + 5000;
+            DocumentViewport::s_systemClipboardFingerprint.clear();
+            clipboard->setText(echo);
+            DocumentViewport::noteSystemClipboardChanged();
+            if (DocumentViewport::s_internalCopyEchoGuardUntil == 0)
+                return fail("own clipboard echo was not ignored inside guard window");
+
+            clipboard->setText(QStringLiteral("external-text-probe"));
+            DocumentViewport::noteSystemClipboardChanged();
+            if (DocumentViewport::s_internalCopyEchoGuardUntil != 0)
+                return fail("external copy did not cancel the echo guard");
+            if (DocumentViewport::s_systemClipboardStamp < t0)
+                return fail("external copy during echo guard was not stamped");
+            DocumentViewport::s_internalCopyEchoText.clear();
+            DocumentViewport::s_internalCopyEchoGuardUntil = 0;
         }
 
+        return true;
+    }
+
+    /**
+     * @brief "Download from Cloud" button on the missing-PDF banner.
+     *
+     * Hidden unless the document's missing source is indexed by cloud sync;
+     * clicking it asks for the download without disturbing the warning state.
+     */
+    static bool testPdfBannerCloudButton() {
+        printf("  testPdfBannerCloudButton... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        MissingPdfBanner banner;
+        QPushButton* cloud =
+            banner.findChild<QPushButton*>(QStringLiteral("cloudDownloadButton"));
+        if (!cloud) return fail("cloud download button missing");
+        if (!cloud->isHidden()) return fail("cloud button should start hidden");
+
+        QSignalSpy spy(&banner, &MissingPdfBanner::downloadFromCloudClicked);
+        banner.setCloudDownloadAvailable(true);
+        if (cloud->isHidden()) return fail("cloud button stayed hidden after being offered");
+        if (!cloud->isEnabled()) return fail("cloud button offered but disabled");
+        cloud->click();
+        if (spy.count() != 1)
+            return fail("clicking cloud button did not emit downloadFromCloudClicked");
+
+        banner.setCloudDownloadAvailable(false);
+        if (!cloud->isHidden()) return fail("cloud button did not hide when withdrawn");
+
+        // Summary updates (which happen on every warning refresh) must not
+        // bring the cloud action back on their own.
+        banner.setSummary(1, 2, QStringLiteral("missing.pdf"));
+        if (!cloud->isHidden()) return fail("setSummary revealed the cloud button");
+
+        printf("PASSED\n");
         return true;
     }
 
@@ -6181,11 +7625,13 @@ public:
 
         // ----- Raising a warning -----
         viewport.showPdfSourceWarning(1, 3, QStringLiteral("missing.pdf"),
-                                      QStringLiteral("sig-a"));
+                                      QStringLiteral("sig-a"), true);
         DocumentViewport::PdfWarning w = viewport.pdfWarning();
         if (!w.visible || w.sourceCount != 1 || w.affectedPages != 3
             || w.singleSourceName != QStringLiteral("missing.pdf"))
             return fail("the warning did not carry its summary");
+        if (!w.cloudDownloadAvailable)
+            return fail("the warning dropped cloud download availability");
         if (viewport.topBannerReserve() != MissingPdfBanner::BANNER_HEIGHT)
             return fail("a raised warning reserved no strip");
         if (contentSpy.count() != 1 || reserveSpy.count() != 1)
@@ -6195,9 +7641,11 @@ public:
         // updatePdfSourceUi runs on several unrelated triggers, so this happens
         // often. The strip does not change, so nothing anchored to it may move.
         viewport.showPdfSourceWarning(1, 3, QStringLiteral("missing.pdf"),
-                                      QStringLiteral("sig-a"));
+                                      QStringLiteral("sig-a"), true);
         if (reserveSpy.count() != 1)
             return fail("an unchanged warning moved the top-anchored overlays");
+        if (!viewport.pdfWarning().cloudDownloadAvailable)
+            return fail("re-showing dropped cloud download availability");
 
         // ----- Dismissal -----
         viewport.dismissPdfSourceWarning();
@@ -6222,6 +7670,8 @@ public:
         if (!w.visible || w.sourceCount != 2 || w.affectedPages != 5
             || !w.singleSourceName.isEmpty())
             return fail("changed source health did not raise a new warning");
+        if (w.cloudDownloadAvailable)
+            return fail("cloud availability was not reset by the new warning");
 
         // ----- Clearing -----
         // Also forgets the dismissal, so a warning that returns later is shown
@@ -7731,6 +9181,650 @@ public:
         return true;
     }
 
+    /**
+     * @brief Laser pointer pure logic: clamping, mode/color mapping, fade
+     *        alpha, and QSettings round-trip. No widget needed.
+     */
+    static bool testLaserPointerLogic()
+    {
+        // Width clamp (2..18)
+        if (LaserOverlay::clampWidth(-5) != 2) return false;
+        if (LaserOverlay::clampWidth(1) != 2) return false;
+        if (LaserOverlay::clampWidth(6) != 6) return false;
+        if (LaserOverlay::clampWidth(18) != 18) return false;
+        if (LaserOverlay::clampWidth(99) != 18) return false;
+
+        // Fade presets snap to 1000 / 3000 / 15000 / 0 ms
+        if (LaserOverlay::normalizeFadeMs(0) != 0) return false;
+        if (LaserOverlay::normalizeFadeMs(-1) != 0) return false;
+        if (LaserOverlay::normalizeFadeMs(1) != 1000) return false;
+        if (LaserOverlay::normalizeFadeMs(2) != 3000) return false;
+        if (LaserOverlay::normalizeFadeMs(3) != 3000) return false;
+        if (LaserOverlay::normalizeFadeMs(15) != 15000) return false;
+        if (LaserOverlay::normalizeFadeMs(60) != 15000) return false;
+
+        // Mode key round-trip
+        if (LaserOverlay::modeKey(LaserOverlay::Mode::Dot) != "dot") return false;
+        if (LaserOverlay::modeKey(LaserOverlay::Mode::Trail) != "trail") return false;
+        if (LaserOverlay::modeFromKey("dot") != LaserOverlay::Mode::Dot) return false;
+        if (LaserOverlay::modeFromKey("trail") != LaserOverlay::Mode::Trail) return false;
+        if (LaserOverlay::modeFromKey("garbage") != LaserOverlay::Mode::Trail) return false;
+
+        // Color index round-trip (0 red, 1 green, 2 blue, 3 yellow)
+        for (int i = 0; i <= 3; ++i) {
+            if (LaserOverlay::colorIndex(LaserOverlay::colorForIndex(i)) != i) return false;
+        }
+
+        // Fade alpha: full at start, linear decay, zero after the window.
+        if (qAbs(LaserOverlay::beamAlpha(0, 0, 3000, true) - 1.0) > 1e-6) return false;
+        if (qAbs(LaserOverlay::beamAlpha(0, 1500, 3000, true) - 0.5) > 1e-6) return false;
+        if (LaserOverlay::beamAlpha(0, 3000, 3000, true) > 0.0) return false;
+        if (LaserOverlay::beamAlpha(0, 99999, 3000, true) != 0.0) return false;
+        // Not fading or never-fade always opaque.
+        if (LaserOverlay::beamAlpha(0, 99999, 3000, false) != 1.0) return false;
+        if (LaserOverlay::beamAlpha(0, 99999, 0, true) != 1.0) return false;
+        // Negative elapsed clamps to opaque.
+        if (LaserOverlay::beamAlpha(5000, 1000, 3000, true) != 1.0) return false;
+
+        // QSettings round-trip (isolated group keys, restored afterwards).
+        {
+            QSettings settings("SpeedyNote", "App");
+            const QStringList keys { "laser/mode", "laser/colorIndex", "laser/width",
+                                     "laser/fadeSeconds", "laser/clearOnNextStroke" };
+            QVariant saved[5];
+            for (int i = 0; i < keys.size(); ++i) saved[i] = settings.value(keys[i]);
+
+            LaserOverlay::Config cfg;
+            cfg.mode = LaserOverlay::Mode::Dot;
+            cfg.color = LaserOverlay::colorForIndex(2);
+            cfg.width = 12;
+            cfg.fadeMs = 15000;
+            cfg.clearOnNextStroke = false;
+            LaserOverlay::saveConfigToSettings(cfg);
+            const LaserOverlay::Config loaded = LaserOverlay::loadConfigFromSettings();
+            if (loaded.mode != cfg.mode) return false;
+            if (loaded.color != cfg.color) return false;
+            if (loaded.width != cfg.width) return false;
+            if (loaded.fadeMs != cfg.fadeMs) return false;
+            if (loaded.clearOnNextStroke != cfg.clearOnNextStroke) return false;
+
+            for (int i = 0; i < keys.size(); ++i) {
+                if (saved[i].isValid()) settings.setValue(keys[i], saved[i]);
+                else settings.remove(keys[i]);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @brief Regression: laser ink must be painted by the viewport's own
+     *        painter, never by a translucent child widget using
+     *        CompositionMode_Clear (which punched through and erased the PDF
+     *        page and strokes below while the laser was visible).
+     */
+    static bool testLaserDoesNotEraseBackingStore()
+    {
+        QWidget host;
+        host.resize(320, 240);
+
+        LaserOverlay overlay(&host);
+
+        // The overlay must never claim a translucent/no-system backing store:
+        // that is what made CompositionMode_Clear tear through to the parent.
+        if (overlay.testAttribute(Qt::WA_TranslucentBackground)) return false;
+        if (overlay.testAttribute(Qt::WA_NoSystemBackground)) return false;
+        if (overlay.testAttribute(Qt::WA_OpaquePaintEvent)) return false;
+        // It must stay invisible and mouse-transparent (paint-only state holder).
+        if (overlay.isVisible()) return false;
+        if (!overlay.testAttribute(Qt::WA_TransparentForMouseEvents)) return false;
+
+        // Stroke lifecycle drives repaint requests but never makes the widget
+        // visible or turns on a translucent backing store.
+        int repaints = 0;
+        QObject::connect(&overlay, &LaserOverlay::repaintNeeded,
+                         [&repaints]() { ++repaints; });
+
+        overlay.beginStroke(QPointF(10, 10));
+        if (!overlay.hasBeams() || !overlay.isDrawing()) return false;
+        if (repaints < 1) return false;
+        overlay.moveStroke(QPointF(20, 20));
+        overlay.endStroke();
+        if (!overlay.hasBeams()) return false;  // trail awaits fade
+
+        overlay.clearAll();
+        if (overlay.hasBeams() || overlay.isDrawing()) return false;
+        if (overlay.isVisible()) return false;
+        if (overlay.testAttribute(Qt::WA_TranslucentBackground)) return false;
+
+        // Painting the beams through an external painter must not change the
+        // host's auto-fill / backing attributes (i.e. no Clear side effects).
+        QPixmap surface(320, 240);
+        surface.fill(Qt::white);
+        {
+            QPainter p(&surface);
+            overlay.paintBeams(p);  // empty set after clearAll: no-op, no crash
+        }
+        if (host.testAttribute(Qt::WA_TranslucentBackground)) return false;
+        if (host.testAttribute(Qt::WA_NoSystemBackground)) return false;
+
+        return true;
+    }
+
+    /**
+     * @brief "Clear previous trail when a new stroke starts" must actually
+     *        drop the old beams when enabled, and keep them when disabled.
+     */
+    static bool testLaserClearOnNextStroke()
+    {
+        QWidget host;
+        LaserOverlay overlay(&host);
+
+        LaserOverlay::Config cfg;
+        cfg.mode = LaserOverlay::Mode::Trail;
+        cfg.clearOnNextStroke = true;
+        overlay.setConfig(cfg);
+
+        // First stroke, lifted -> a fading trail exists.
+        overlay.beginStroke(QPointF(10, 10));
+        overlay.moveStroke(QPointF(40, 40));
+        overlay.endStroke();
+        if (overlay.beamCount() != 1) return false;
+
+        // Second stroke with clear-on-next ON -> old trail removed, so only
+        // the new in-flight beam exists (count stays 1, not 2).
+        overlay.beginStroke(QPointF(80, 80));
+        if (!overlay.isDrawing()) return false;
+        if (overlay.beamCount() != 1) return false;
+        overlay.endStroke();
+
+        // Disable the option: a new stroke must KEEP the existing trail.
+        cfg.clearOnNextStroke = false;
+        overlay.setConfig(cfg);
+        if (overlay.beamCount() != 1) return false;
+        overlay.beginStroke(QPointF(120, 120));
+        overlay.endStroke();
+        if (overlay.beamCount() != 2) return false;  // old kept + new
+
+        overlay.clearAll();
+        if (overlay.beamCount() != 0) return false;
+        return true;
+    }
+
+    /**
+     * @brief v59: long laser trails must stay bounded. Samples closer than the
+     *        current spacing are dropped, and overflow is downsampled by two
+     *        while preserving the first and newest point.
+     */
+    static bool testLaserTrailThinning()
+    {
+        QVector<QPointF> pts;
+        qreal minDist = LaserOverlay::kMinTrailDist;
+        if (!LaserOverlay::appendTrailPoint(pts, QPointF(0, 0), minDist)) return false;
+        // Below minDist -> dropped, no repaint requested.
+        if (LaserOverlay::appendTrailPoint(pts, QPointF(0.2, 0), minDist)) return false;
+        if (pts.size() != 1) return false;
+        // Far enough -> kept.
+        if (!LaserOverlay::appendTrailPoint(pts, QPointF(2, 0), minDist)) return false;
+        if (pts.size() != 2) return false;
+        // Exact duplicate -> dropped.
+        if (LaserOverlay::appendTrailPoint(pts, QPointF(2, 0), minDist)) return false;
+        if (pts.size() != 2) return false;
+
+        // Exceeding maxPoints halves the trail and widens the spacing.
+        pts.clear();
+        qreal dist = 0.5;
+        for (int i = 0; i <= 20; ++i) {
+            if (!LaserOverlay::appendTrailPoint(pts, QPointF(i * 10.0, 0.0),
+                                                dist, 8, 4.0))
+                return false;
+            if (pts.size() > 8) return false;
+        }
+        if (pts.first() != QPointF(0, 0)) return false;
+        if (pts.last() != QPointF(200, 0)) return false;
+        if (!(dist > 0.5) || dist > 4.0) return false;
+
+        // Default cap: 3000 appended points never exceed kMaxTrailPoints.
+        QVector<QPointF> big;
+        qreal bigDist = 0.0;
+        for (int i = 0; i < 3000; ++i) {
+            if (!LaserOverlay::appendTrailPoint(big, QPointF(i * 10.0, 0.0),
+                                                bigDist))
+                return false;
+            if (big.size() > LaserOverlay::kMaxTrailPoints) return false;
+        }
+        if (big.size() > LaserOverlay::kMaxTrailPoints) return false;
+        if (big.first() != QPointF(0, 0)) return false;
+        if (big.last() != QPointF(29990, 0)) return false;
+        if (!(bigDist > 0.0) || bigDist > LaserOverlay::kMaxMinTrailDist)
+            return false;
+        return true;
+    }
+
+    /**
+     * @brief v59: TouchZoneTracker latches each finger's side on first
+     *        appearance, reports all-proxied events for re-routing, and
+     *        reports/clears tracked proxied fingers on TouchCancel.
+     */
+    static bool testTouchZoneTracker()
+    {
+        auto isProxiedAt = [](const QPointF& p) { return p.x() >= 100.0; };
+        TouchZoneTracker t;
+
+        QVector<TouchZoneSample> s;
+        s.append(TouchZoneSample{1, QPointF(10, 10), false});
+        TouchZoneTracker::Decision d = t.update(s, false, false, isProxiedAt);
+        if (!d.hasPoints || !d.anyActive || d.allProxied) return false;
+        if (!t.hasTrackedPoints()) return false;
+
+        // Latched: id 1 crossed to the proxied side but still belongs to page.
+        s.clear();
+        s.append(TouchZoneSample{1, QPointF(150, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (d.allProxied) return false;
+
+        // Mixed fingers -> not all proxied.
+        s.append(TouchZoneSample{2, QPointF(120, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (d.allProxied) return false;
+
+        // Only the proxied finger remains.
+        s.clear();
+        s.append(TouchZoneSample{2, QPointF(120, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (!d.allProxied) return false;
+
+        // Released keeps the latched side even at the final position.
+        s.clear();
+        s.append(TouchZoneSample{2, QPointF(5, 10), true});
+        d = t.update(s, false, false, isProxiedAt);
+        if (!d.hasPoints || !d.anyReleased || d.anyActive || !d.allProxied)
+            return false;
+
+        // Released id is forgotten: pressing it again is classified fresh.
+        s.clear();
+        s.append(TouchZoneSample{2, QPointF(5, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (d.allProxied || !d.anyActive) return false;
+
+        // forceProxied (hidden panel): even a page-side position is proxied.
+        t.clear();
+        s.clear();
+        s.append(TouchZoneSample{3, QPointF(5, 10), false});
+        d = t.update(s, false, true, isProxiedAt);
+        if (!d.allProxied) return false;
+
+        // Cancel: any tracked proxied point -> true, then state is cleared.
+        d = t.update(QVector<TouchZoneSample>(), true, false, isProxiedAt);
+        if (!d.anyTrackedProxied || t.hasTrackedPoints()) return false;
+
+        // Cancel with only a non-proxied point tracked -> false.
+        t.clear();
+        s.clear();
+        s.append(TouchZoneSample{4, QPointF(5, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (d.allProxied) return false;
+        d = t.update(QVector<TouchZoneSample>(), true, false, isProxiedAt);
+        if (d.anyTrackedProxied || t.hasTrackedPoints()) return false;
+
+        // Cancel while hidden (forceProxied) -> true even with no samples.
+        t.clear();
+        d = t.update(QVector<TouchZoneSample>(), true, true, isProxiedAt);
+        if (!d.anyTrackedProxied) return false;
+
+        // A released point with no prior latch classifies by its position.
+        s.clear();
+        s.append(TouchZoneSample{9, QPointF(200, 10), true});
+        d = t.update(s, false, false, isProxiedAt);
+        if (!d.allProxied || d.anyActive) return false;
+        return true;
+    }
+
+    /**
+     * @brief v60 data-driven benchmark: cost of a long laser stroke on a dense
+     *        page. Prints frame timings and how many times the full page was
+     *        re-rendered per laser sample (baseline vs cached overlay path),
+     *        plus raw 3-layer beam paint cost at 300/750/1500 points.
+     */
+    static bool testLaserStrokePaintBenchmark()
+    {
+        printf("  testLaserStrokePaintBenchmark... ");
+        auto doc = Document::createNew("Laser stroke bench");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (page && page->layer(0)) {
+            page->backgroundType = Page::BackgroundType::None;
+            for (int i = 0; i < 140; ++i) {
+                const qreal y = 40.0 + (i % 35) * 26.0;
+                const qreal x0 = 30.0 + (i / 35) * 14.0;
+                page->layer(0)->addStroke(eraserTestLine(
+                    QString("bench-s%1").arg(i), QPointF(x0, y),
+                    QPointF(x0 + 720.0, y), 36, 4.0,
+                    (i % 3 == 0) ? Qt::red : Qt::black));
+            }
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(960, 640);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        DocumentViewport::LaserConfig cfg;
+        cfg.mode = 0;
+        cfg.width = 6;
+        cfg.fadeSeconds = 0;          // never fade: worst case retained trail
+        cfg.clearOnNextStroke = true;
+        DocumentViewport::setLaserConfig(cfg);
+        viewport.syncLaserOverlayConfig();
+        viewport.ensureLaserOverlay();
+        if (!viewport.m_laserOverlay) return false;
+
+        QVector<double> frameMs;
+        frameMs.reserve(121);
+        const quint64 paint0 = viewport.m_paintEventCallCount;
+        const quint64 render0 = viewport.m_renderPageCallCount;
+        QElapsedTimer total;
+        total.start();
+        viewport.m_laserOverlay->beginStroke(QPointF(40, 320));
+        for (int i = 1; i <= 120; ++i) {
+            const QPointF p(40.0 + i * 6.0, 320.0 + qSin(i * 0.18) * 70.0);
+            viewport.m_laserOverlay->moveStroke(p);
+            QElapsedTimer ft;
+            ft.start();
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            frameMs.append(ft.nsecsElapsed() / 1e6);
+        }
+        viewport.m_laserOverlay->endStroke();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        const double totalMs = total.nsecsElapsed() / 1e6;
+        const quint64 paints = viewport.m_paintEventCallCount - paint0;
+        const quint64 renders = viewport.m_renderPageCallCount - render0;
+
+        auto avgRange = [&frameMs](int a, int b) {
+            double sum = 0.0; int n = 0;
+            for (int i = a; i < b && i < frameMs.size(); ++i) { sum += frameMs[i]; ++n; }
+            return n > 0 ? sum / n : 0.0;
+        };
+        const double first10 = avgRange(0, 10);
+        const double last10 = avgRange(frameMs.size() - 10, frameMs.size());
+        printf("[BENCH laserStroke] denseStrokes=140 moves=120 paints=%llu renderPageCalls=%llu "
+               "totalMs=%.2f first10AvgMs=%.3f last10AvgMs=%.3f\n",
+               (unsigned long long)paints, (unsigned long long)renders,
+               totalMs, first10, last10);
+
+        QWidget host;
+        auto benchBeam = [&host](int targetPoints) -> QPair<double, int> {
+            LaserOverlay ov(&host);
+            LaserOverlay::Config c;
+            c.mode = LaserOverlay::Mode::Trail;
+            c.fadeMs = 0;
+            c.clearOnNextStroke = true;
+            ov.setConfig(c);
+            ov.beginStroke(QPointF(20.0, 60.0));
+            // Serpentine path: 400 columns x 2 px + small wave, so samples
+            // are kept until the trail cap kicks in while staying on-screen.
+            for (int i = 1; i < targetPoints; ++i) {
+                const int col = i % 400;
+                const int row = i / 400;
+                ov.moveStroke(QPointF(20.0 + col * 2.2,
+                                      60.0 + row * 60.0 + qSin(col * 0.2) * 18.0));
+            }
+            const int actualPoints = ov.totalPointCount();
+            QElapsedTimer t;
+            const int reps = 12;
+            t.start();
+            for (int k = 0; k < reps; ++k) {
+                QImage img(960, 640, QImage::Format_ARGB32_Premultiplied);
+                img.fill(Qt::transparent);
+                QPainter p(&img);
+                ov.paintBeams(p);
+            }
+            return QPair<double, int>(t.nsecsElapsed() / 1e6 / reps, actualPoints);
+        };
+        const QPair<double, int> beam300 = benchBeam(300);
+        const QPair<double, int> beam750 = benchBeam(750);
+        const QPair<double, int> beam1500 = benchBeam(1500);
+        printf("[BENCH laserBeams] moves=300 actualPts=%d meanMs=%.3f "
+               "moves=750 actualPts=%d meanMs=%.3f "
+               "moves=1500 actualPts=%d meanMs=%.3f\n",
+               beam300.second, beam300.first, beam750.second, beam750.first,
+               beam1500.second, beam1500.first);
+
+        viewport.hide();
+        if (paints == 0) {
+            printf("(no paint events observed: benchmark unreliable)\n");
+            return false;
+        }
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v60 data-driven benchmark: hide/show gesture of the Zoom Window
+     *        on a dense page. Reports elapsed time and how many full-page /
+     *        region renders each toggle triggered.
+     */
+    static bool testZoomToggleCostBenchmark()
+    {
+        printf("  testZoomToggleCostBenchmark... ");
+        auto doc = Document::createNew("Zoom toggle bench");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (page && page->layer(0)) {
+            page->backgroundType = Page::BackgroundType::None;
+            for (int i = 0; i < 140; ++i) {
+                const qreal y = 40.0 + (i % 35) * 26.0;
+                const qreal x0 = 30.0 + (i / 35) * 14.0;
+                page->layer(0)->addStroke(eraserTestLine(
+                    QString("ztoggle-s%1").arg(i), QPointF(x0, y),
+                    QPointF(x0 + 720.0, y), 36, 4.0,
+                    (i % 3 == 0) ? Qt::blue : Qt::black));
+            }
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(960, 640);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        viewport.setZoomWindowVisible(true);
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (!viewport.isZoomWindowVisible() || !viewport.m_zoomWindowPanel)
+            return false;
+
+        const int cycles = 6;
+        double showSum = 0.0, hideSum = 0.0;
+        quint64 showPages = 0, hidePages = 0, showRegions = 0, hideRegions = 0;
+        quint64 showPaints = 0, hidePaints = 0;
+        for (int i = 0; i < cycles; ++i) {
+            QElapsedTimer t;
+            quint64 rp0 = viewport.m_renderPageCallCount;
+            quint64 rg0 = viewport.m_regionRenderCallCount;
+            quint64 pe0 = viewport.m_paintEventCallCount;
+            t.start();
+            viewport.setZoomWindowVisible(false);
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            hideSum += t.nsecsElapsed() / 1e6;
+            hidePages += viewport.m_renderPageCallCount - rp0;
+            hideRegions += viewport.m_regionRenderCallCount - rg0;
+            hidePaints += viewport.m_paintEventCallCount - pe0;
+
+            rp0 = viewport.m_renderPageCallCount;
+            rg0 = viewport.m_regionRenderCallCount;
+            pe0 = viewport.m_paintEventCallCount;
+            t.restart();
+            viewport.setZoomWindowVisible(true);
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            showSum += t.nsecsElapsed() / 1e6;
+            showPages += viewport.m_renderPageCallCount - rp0;
+            showRegions += viewport.m_regionRenderCallCount - rg0;
+            showPaints += viewport.m_paintEventCallCount - pe0;
+        }
+        printf("[BENCH zoomToggle] cycles=%d showAvgMs=%.2f hideAvgMs=%.2f "
+               "showRenderPages=%.1f hideRenderPages=%.1f showRegionRenders=%.1f "
+               "hideRegionRenders=%.1f showPaints=%.1f hidePaints=%.1f\n",
+               cycles, showSum / cycles, hideSum / cycles,
+               double(showPages) / cycles, double(hidePages) / cycles,
+               double(showRegions) / cycles, double(hideRegions) / cycles,
+               double(showPaints) / cycles, double(hidePaints) / cycles);
+        viewport.setZoomWindowVisible(false);
+        viewport.hide();
+        return (showPaints + hidePaints) > 0;
+    }
+
+    /**
+     * @brief v60: with the laser base-frame cache, repeated laser samples on a
+     *        dense page must not re-render the page per sample, and clearing
+     *        the beam must also stay on the cached path.
+     */
+    static bool testLaserCacheAvoidsPageRepaint()
+    {
+        printf("  testLaserCacheAvoidsPageRepaint... ");
+        auto fail = [](const char* m) { printf("FAILED: %s\n", m); return false; };
+        auto doc = Document::createNew("Laser cache");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (!page || !page->layer(0)) return fail("missing page/layer");
+        page->backgroundType = Page::BackgroundType::None;
+        for (int i = 0; i < 100; ++i) {
+            page->layer(0)->addStroke(eraserTestLine(
+                QString("lc%1").arg(i), QPointF(30, 40 + i * 9),
+                QPointF(740, 40 + i * 9), 28, 3.0, Qt::black));
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(900, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        DocumentViewport::LaserConfig cfg;
+        cfg.mode = 0;
+        cfg.fadeSeconds = 0;
+        cfg.clearOnNextStroke = true;
+        DocumentViewport::setLaserConfig(cfg);
+        viewport.syncLaserOverlayConfig();
+        viewport.ensureLaserOverlay();
+        if (!viewport.m_laserOverlay) return fail("no laser overlay");
+
+        DocumentViewport::setLaserFrameCacheEnabled(true);
+        const quint64 rp0 = viewport.m_renderPageCallCount;
+        const quint64 pe0 = viewport.m_paintEventCallCount;
+        viewport.m_laserOverlay->beginStroke(QPointF(40, 300));
+        for (int i = 1; i <= 24; ++i) {
+            viewport.m_laserOverlay->moveStroke(
+                QPointF(40.0 + i * 8.0, 300.0 + qSin(i * 0.2) * 40.0));
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+        }
+        const quint64 renders = viewport.m_renderPageCallCount - rp0;
+        const quint64 paints = viewport.m_paintEventCallCount - pe0;
+        if (paints < 12) return fail("laser samples did not produce paints");
+        if (renders > 2) return fail("laser samples still re-rendered the page");
+
+        // Clearing the trail must erase it from the cached base frame too.
+        const quint64 rp1 = viewport.m_renderPageCallCount;
+        viewport.m_laserOverlay->endStroke();
+        viewport.m_laserOverlay->clearAll();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (viewport.m_renderPageCallCount - rp1 > 1)
+            return fail("clearAll re-rendered the page");
+
+        DocumentViewport::setLaserFrameCacheEnabled(false);
+        viewport.hide();
+        printf("PASSED (paints=%llu renderPages=%llu)\n",
+               (unsigned long long)paints, (unsigned long long)renders);
+        return true;
+    }
+
+    /**
+     * @brief v60: Zoom Window region image is cached across laser moves
+     *        (laser is composited live on top), and invalidated when the
+     *        document content changes.
+     */
+    static bool testZoomWindowRegionCacheReuse()
+    {
+        printf("  testZoomWindowRegionCacheReuse... ");
+        auto fail = [](const char* m) { printf("FAILED: %s\n", m); return false; };
+        auto doc = Document::createNew("Zoom region cache");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (!page || !page->layer(0)) return fail("missing page/layer");
+        page->backgroundType = Page::BackgroundType::None;
+        for (int i = 0; i < 80; ++i) {
+            page->layer(0)->addStroke(eraserTestLine(
+                QString("zc%1").arg(i), QPointF(40, 50 + i * 11),
+                QPointF(700, 50 + i * 11), 24, 3.0, Qt::black));
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(900, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        viewport.setZoomWindowVisible(true);
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (!viewport.m_zoomWindowPanel) return fail("no panel");
+        viewport.m_zoomWindowPanel->repaint();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+
+        DocumentViewport::LaserConfig cfg;
+        cfg.mode = 0;
+        cfg.fadeSeconds = 0;
+        cfg.clearOnNextStroke = true;
+        DocumentViewport::setLaserConfig(cfg);
+        viewport.syncLaserOverlayConfig();
+        viewport.ensureLaserOverlay();
+        if (!viewport.m_laserOverlay) return fail("no laser overlay");
+
+        const quint64 rg0 = viewport.m_regionRenderCallCount;
+        viewport.m_laserOverlay->beginStroke(QPointF(60, 300));
+        for (int i = 1; i <= 16; ++i) {
+            viewport.m_laserOverlay->moveStroke(
+                QPointF(60.0 + i * 10.0, 300.0 + qSin(i * 0.25) * 35.0));
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+        }
+        viewport.m_laserOverlay->endStroke();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        const quint64 laserRegionRenders = viewport.m_regionRenderCallCount - rg0;
+        if (laserRegionRenders != 0)
+            return fail("laser moves re-rendered the Zoom Window region");
+
+        // A document content edit must change the cache key and re-render.
+        page->layer(0)->addStroke(eraserTestLine(
+            "zc-new", QPointF(100, 400), QPointF(400, 400), 10, 4.0, Qt::red));
+        doc->markPageDirty(0);
+        const quint64 rg1 = viewport.m_regionRenderCallCount;
+        viewport.m_zoomWindowPanel->repaint();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (viewport.m_regionRenderCallCount == rg1)
+            return fail("document edit did not invalidate the region cache");
+
+        viewport.m_laserOverlay->clearAll();
+        viewport.setZoomWindowVisible(false);
+        viewport.hide();
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -7757,6 +9851,18 @@ public:
         runTest(testPdfCache, "testPdfCache");
         runTest(testPointerEvents, "testPointerEvents");
         runTest(testOffPagePanFromEmptySpace, "testOffPagePanFromEmptySpace");
+        runTest(testPanRenderPath, "testPanRenderPath");
+        runTest(testZoomRenderPath, "testZoomRenderPath");
+        runTest(testZoomGestureDpiBudget, "testZoomGestureDpiBudget");
+        runTest(testLaserPointerLogic, "testLaserPointerLogic");
+        runTest(testLaserDoesNotEraseBackingStore, "testLaserDoesNotEraseBackingStore");
+        runTest(testLaserClearOnNextStroke, "testLaserClearOnNextStroke");
+        runTest(testLaserTrailThinning, "testLaserTrailThinning");
+        runTest(testTouchZoneTracker, "testTouchZoneTracker");
+        runTest(testLaserStrokePaintBenchmark, "testLaserStrokePaintBenchmark");
+        runTest(testZoomToggleCostBenchmark, "testZoomToggleCostBenchmark");
+        runTest(testLaserCacheAvoidsPageRepaint, "testLaserCacheAvoidsPageRepaint");
+        runTest(testZoomWindowRegionCacheReuse, "testZoomWindowRegionCacheReuse");
         runTest(testObjectAlternateMouseMode, "testObjectAlternateMouseMode");
         runTest(testObjectGestureCancellation, "testObjectGestureCancellation");
         runTest(testObjectPageContainment, "testObjectPageContainment");
@@ -7795,6 +9901,11 @@ public:
                 "testOverlayChildInputRouting");
         runTest(testGestureSnapshotExcludesChildren,
                 "testGestureSnapshotExcludesChildren");
+        runTest(testZoomWindowPaintNoReentry,
+                "testZoomWindowPaintNoReentry");
+        runTest(testZoomWindowPageRegionRender,
+                "testZoomWindowPageRegionRender");
+        runTest(testPdfBannerCloudButton, "testPdfBannerCloudButton");
         runTest(testPdfWarningState, "testPdfWarningState");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");
@@ -7815,6 +9926,14 @@ public:
         runTest(testRectangleLasso, "testRectangleLasso");
         runTest(testUniversalPasteArbitration, "testUniversalPasteArbitration");
         runTest(testPasteMimePriority, "testPasteMimePriority");
+        runTest(testPastedTextWidth, "testPastedTextWidth");
+        runTest(testPencilTapLogic, "testPencilTapLogic");
+        runTest(testLaserTabletPointerEvent, "testLaserTabletPointerEvent");
+        runTest(testZoomWindowLogic, "testZoomWindowLogic");
+        runTest(testPdfCacheFallbackAcrossDpi, "testPdfCacheFallbackAcrossDpi");
+        runTest(testAsyncPdfCacheEntryRetention, "testAsyncPdfCacheEntryRetention");
+        runTest(testGestureContentSnapshot, "testGestureContentSnapshot");
+        runTest(testTextPressEditsExistingBox, "testTextPressEditsExistingBox");
         runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
         runTest(testPasteSelectionState, "testPasteSelectionState");
         runTest(testObjectCopyClipboardSemantics, "testObjectCopyClipboardSemantics");

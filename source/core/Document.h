@@ -254,6 +254,10 @@ public:
 
     // ===== State =====
     bool modified = false;              ///< True if document has unsaved changes
+    /// v60: bump on every markModified() (including markPageDirty/markTileDirty)
+    /// so caches keyed on rendered page content (Zoom Window region cache) can
+    /// detect edits without walking every stroke.
+    quint64 revision = 0;
     int lastAccessedPage = 0;           ///< Last viewed page index (for restoring position)
     
     // ===== Constructors & Rule of Five =====
@@ -306,7 +310,7 @@ public:
     /**
      * @brief Mark the document as modified.
      */
-    void markModified() { modified = true; lastModified = QDateTime::currentDateTime(); }
+    void markModified() { modified = true; ++revision; lastModified = QDateTime::currentDateTime(); }
     
     /**
      * @brief Clear the modified flag.

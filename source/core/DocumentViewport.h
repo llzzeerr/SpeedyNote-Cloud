@@ -28,6 +28,8 @@ enum class TouchGestureMode {
 #include "Document.h"
 #include "Page.h"
 #include "ToolType.h"
+#include "ZoomWindowLogic.h"
+#include "TouchZoneTracker.h"
 #include "ViewportPerfMonitor.h"
 #include "../objects/HighlightRegion.h"
 #include "../objects/TextBoxObject.h"
@@ -35,9 +37,11 @@ enum class TouchGestureMode {
 #include "../pdf/PdfProvider.h"
 #include "../pdf/PdfSearchEngine.h"
 #include <functional>
+#include <QImage>
 #include <QStack>
 #include <QMap>
 #include <QSet>
+#include <QHash>
 
 class QContextMenuEvent;
 class QMenu;
@@ -48,6 +52,8 @@ class InlineTextBoxEditor;
 class LinkObjectBar;
 class OcrTextObject;
 class TextBoxFormatBar;
+class ZoomWindowPanel;
+class QTouchEvent;
 
 // ============================================================================
 // UndoAction - Unified undo action for both paged and edgeless modes
@@ -264,6 +270,7 @@ class QDragMoveEvent;
 class QDragLeaveEvent;
 class QDropEvent;
 class TouchGestureHandler;
+class LaserOverlay;
 class LinkObject;
 struct LinkSlot;
 
@@ -535,11 +542,15 @@ public:
         int sourceCount = 0;
         int affectedPages = 0;
         QString singleSourceName;
+        /// True when at least one missing source is mapped in sync.json and
+        /// cloud sync is configured, so "Download from Cloud" can restore it.
+        bool cloudDownloadAvailable = false;
     };
 
     void showPdfSourceWarning(int sourceCount, int affectedPages,
                               const QString& singleSourceName,
-                              const QString& warningSignature);
+                              const QString& warningSignature,
+                              bool cloudDownloadAvailable = false);
     
     /**
      * @brief Clear the warning, and the memory of it having been dismissed.
@@ -610,6 +621,70 @@ public:
      */
     static void setPanOutsidePagesEnabled(bool enabled) { s_panOutsidePagesEnabled = enabled; }
     static bool panOutsidePagesEnabled() { return s_panOutsidePagesEnabled; }
+
+    // ===== Pan Render Path (v40 experiment) =====
+    /**
+     * @brief When true (default), mouse-drag panning uses the same normal
+     * re-composite path as wheel scrolling, so newly revealed PDF pages are
+     * painted live instead of being deferred until mouse release. The old
+     * cached-frame fast path (snapshot shifted during the gesture, real render
+     * only on release) is available by turning this off. Kept as a runtime
+     * switch so the two paths can be A/B benchmarked with the perf HUD.
+     */
+    static void setPanUsesFullRender(bool enabled) { s_panUsesFullRender = enabled; }
+    static bool panUsesFullRender() { return s_panUsesFullRender; }
+
+    // ===== Zoom Render Path (v43) =====
+    /**
+     * @brief When true (default), pinch/Ctrl+wheel zoom applies each scale
+     * step to the real zoom level and re-composites the visible pages, so PDF
+     * and ink stay live throughout the gesture. When false, the legacy
+     * cached-frame fast path scales a snapshot and only renders on release.
+     * Static so the two paths can be A/B compared with the perf HUD.
+     */
+    static void setZoomUsesFullRender(bool enabled) { s_zoomUsesFullRender = enabled; }
+    static bool zoomUsesFullRender() { return s_zoomUsesFullRender; }
+
+    // ===== Zoom Gesture PDF DPI Budget (v46) =====
+    /// Full-render zoom keeps PDF/ink live on every frame, but 300 DPI
+    /// synchronous MuPDF renders per pinch event overwhelm iPad Air. During a
+    /// zoom gesture we cap and quantize PDF DPI, then restore the full DPI on
+    /// release so the final page is sharp.
+    static constexpr qreal ZOOM_GESTURE_DPI_CAP = 168.0;
+    static constexpr qreal ZOOM_GESTURE_DPI_STEP = 24.0;
+    /// Snap raw DPI onto the 96/120/144/168 ladder (default cap 168).
+    /// Finite and non-positive inputs are clamped safely.
+    static qreal quantizeGesturePdfDpi(qreal rawDpi,
+                                       qreal cap = ZOOM_GESTURE_DPI_CAP);
+
+    // ===== Laser Pointer (presentation ink, not saved) =====
+    /**
+     * @brief App-wide laser config. Lives as a static so every viewport shares
+     * one preference; the settings dialog writes it via these accessors.
+     */
+    struct LaserConfig {
+        int mode = 0;            // 0 = trail, 1 = dot
+        int colorIndex = 0;      // 0 red, 1 green, 2 blue, 3 yellow
+        int width = 6;           // 2..18
+        int fadeSeconds = 3;     // 0 = never, else 1/3/15
+        bool clearOnNextStroke = true;
+    };
+    static void setLaserConfig(const LaserConfig& config) { s_laserConfig = config; }
+    static LaserConfig laserConfig() { return s_laserConfig; }
+
+    /**
+     * @brief v50: translate a stylus tablet event into a laser overlay event.
+     *
+     * Laser bypasses handlePointerPress(), so m_pointerActive stays false and
+     * iPadOS TabletMove events carrying LeftButton would otherwise be
+     * synthesised into a fresh Press on every step (leaving a single dot).
+     * stylusDown tracks tip contact across events so we emit one Press, many
+     * Moves, and one Release. Returns false when nothing should be forwarded.
+     */
+    static bool laserTabletPointerEvent(QEvent::Type tabletType,
+                                        Qt::MouseButtons buttons,
+                                        bool& stylusDown,
+                                        PointerEvent::Type& outType);
 
     // ===== View State Getters =====
     
@@ -1657,9 +1732,48 @@ public:
      * the MIME-priority policy can be regression-tested without a viewport.
      */
     static bool pastePrefersText(const QMimeData* mimeData);
+
+    /**
+     * @brief Width to give a newly pasted text box: the widest pasted line
+     * plus padding, clamped to [MINIMUM_WIDTH, maxWidth]. Unlike a click
+     * creation (fixed DEFAULT_CREATION_WIDTH), a paste must fit its content
+     * so a short line is not stranded in a wide box and a long line wraps at
+     * the page edge. Public + static for unit tests without a viewport.
+     */
+    static qreal pastedTextWidth(const QString& text,
+                                 const TextBoxObject::DefaultTextStyle& style,
+                                 qreal maxWidth);
+
     /// First local file URL in the clipboard that Qt can decode as an image,
     /// or an empty string. Non-image files (e.g. copied .docx) are ignored.
     static QString firstReadableImagePath(const QMimeData* mimeData);
+
+    /**
+     * @brief Smart text tool: decide whether a press in Text create mode
+     * should edit the text box under the cursor instead of starting a new one.
+     *
+     * The text button leaves the ObjectSelect tool in Text insert mode. Users
+     * frequently forget to switch back to the select tool before clicking a
+     * box they want to edit, and end up stacking an empty box on top. This
+     * policy makes a plain left click on an existing text box edit it.
+     *
+     * A right click or Ctrl+click is the deliberate "force new box" escape
+     * hatch for the rare stacking case. Stylus presses never carry a right
+     * button, so they follow the plain left-click rule.
+     *
+     * @param insertMode Active object insertion mode.
+     * @param hitExistingTextBox Whether a text box exists under the pointer.
+     * @param button Mouse button for the press (NoButton for stylus).
+     * @param source Pointer source (mouse vs stylus).
+     * @param modifiers Keyboard modifiers held during the press.
+     * @return True if the press should edit the hit box instead of creating.
+     */
+    static bool textPressEditsExistingBox(
+        ObjectInsertMode insertMode,
+        bool hitExistingTextBox,
+        Qt::MouseButton button,
+        PointerEvent::Source source,
+        Qt::KeyboardModifiers modifiers);
 
     // ===== Object Resize (Phase O3.1) =====
     
@@ -2264,6 +2378,17 @@ public:
     bool locateTextBoxObject(TextBoxObject* textBox, int& pageIndex,
                              Document::TileCoord& tileCoord) const;
     void ensureTextBoxFormatBar();
+    void ensureInlineTextBoxEditor();
+
+    // ===== Laser Pointer overlay =====
+    void ensureLaserOverlay();
+    void clearLaserOverlay();
+    void syncLaserOverlayConfig();  ///< Re-apply latest app-wide laser prefs to the live overlay
+
+    /// Create the text-format bar and inline editor on the first idle event-loop
+    /// turn so the first text input does not pay the one-off QFontComboBox
+    /// platform-font enumeration cost.
+    void prewarmTextBoxControls();
     void syncTextBoxFormatBar();
     /**
      * @brief Whether a viewport point belongs to one of the child widgets the
@@ -2446,6 +2571,62 @@ public:
      * @return Point in viewport/widget coordinates.
      */
     QPointF pageToViewport(int pageIndex, QPointF pagePt) const;
+
+    // ===== v52: Zoom Window (magnified bottom handwriting panel) =====
+    void setZoomWindowVisible(bool visible);
+    bool isZoomWindowVisible() const;
+    void toggleZoomWindow();
+    ZoomWindowLogic::State zoomWindowState() const { return m_zoomWindowState; }
+    void setZoomWindowState(const ZoomWindowLogic::State& state);
+    void zoomWindowNewLine();
+    void zoomWindowResetBox();
+    void setZoomWindowAutoAdvance(bool enabled);
+    /// Panel height as a fraction of viewport height (clamped to 30%-60%).
+    void setZoomWindowPanelFraction(qreal fraction);
+    qreal zoomWindowPanelFraction() const;
+    /// Called by ZoomWindowPanel with an already-mapped page-local pointer event.
+    void forwardZoomWindowPointerEvent(const PointerEvent& pe);
+    /// v59: ZoomWindowPanel re-dispatches touch events Qt routed to the panel
+    /// while they actually belong to the page (hidden panel, or a page finger
+    /// hijacked by a stale touch target). Positions in `event` are panel-local;
+    /// `posOffset` maps them into viewport coordinates.
+    void handleProxiedPanelTouch(QTouchEvent* event, const QPointF& posOffset);
+    /// v55: Render exactly `pageRect` (page-local) of the given page into an
+    /// image of `pxSize`. Used by the Zoom Window panel so the bottom window
+    /// and the Zoom Box share one rectangle; independent of pan/zoom, viewport
+    /// clipping and DPR. Includes the in-progress stroke when it is on this
+    /// page.
+    QImage renderPageRegionImage(int pageIndex, const QRectF& pageRect,
+                                 const QSize& pxSize);
+    /// v60: Zoom Window region image WITHOUT laser ink (cached by the panel);
+    /// laser ink is composited on top by paintZoomWindowLaser() so moving the
+    /// laser never invalidates the cached region and never re-rasterises ink.
+    void paintZoomWindowLaser(QPainter& painter, int pageIndex,
+                              const QRectF& pageRect,
+                              const QRectF& targetRect) const;
+    /// v60: cheap cache key covering everything renderPageRegionImage() depends
+    /// on in the viewport (document identity/revision, undo state, in-progress
+    /// stroke, zoom level, page size/paper). Panel-side geometry (page index,
+    /// box, pixel size, DPR) is compared separately by the panel.
+    quint64 zoomRegionContentKey(int pageIndex, const QRectF& box,
+                                 const QSize& pxSize, qreal dpr) const;
+    /// v60: A/B switch for the laser base-frame cache (benchmarks/tests).
+    static void setLaserFrameCacheEnabled(bool enabled) { s_laserFrameCacheEnabled = enabled; }
+    static bool laserFrameCacheEnabled() { return s_laserFrameCacheEnabled; }
+    /// v56: Persist the current Zoom Box / panel geometry (called when a
+    /// gesture that moved or resized the box from the bottom panel ends).
+    void commitZoomWindowGeometry();
+    /// v57: Scroll the viewport so the mapped Zoom Box is visible in the area
+    /// above the bottom panel (the panel's "定位 Pn" button).
+    void zoomWindowLocate();
+    /// v56/v57: True while an Apple Pencil contact is down anywhere (used for
+    /// palm rejection so fingers cannot pan / drag the box while writing).
+    /// Self-heals on iOS: a Release lost by Qt is detected through the native
+    /// stylus contact count instead of leaving fingers blocked forever.
+    bool isStylusContactActive();
+    /// v57: A Pencil Release reached another widget (e.g. the bottom panel
+    /// without a matching press there); clear the palm-rejection / drag state.
+    void notifyStylusContactEnded();
     
     /**
      * @brief Convert page-local coordinates to document coordinates.
@@ -2906,6 +3087,19 @@ signals:
      * @param tool New tool type.
      */
     void toolChanged(ToolType tool);
+
+    /**
+     * @brief Emitted after an eraser pass finishes (stroke or lasso eraser).
+     * v52: lets MainWindow optionally revert to the tool used before a
+     * Pencil double-tap switched to the eraser.
+     */
+    void eraserStrokeFinished();
+
+    /// Emitted when the Zoom Window opens or closes on this viewport.
+    void zoomWindowVisibilityChanged(bool visible);
+
+    /// Emitted when the Zoom Box geometry changes (handle drag or auto-advance).
+    void zoomWindowStateChanged(const ZoomWindowLogic::State& state);
     
     /**
      * @brief Emitted when straight line mode is toggled.
@@ -3158,6 +3352,7 @@ private:
     // State only; the widget belongs to the pane. See the public section.
     int m_pdfWarningSourceCount = 0;
     int m_pdfWarningAffectedPages = 0;
+    bool m_pdfWarningCloudAvailable = false;
     QString m_pdfWarningSingleName;
     QString m_pdfWarningSignature;
     QString m_dismissedPdfWarningSignature;
@@ -3168,6 +3363,85 @@ private:
     bool m_skipImageMasking = false;   ///< Bypass image-region detection (invert everything)
     QColor m_backgroundColor = QColor(64, 64, 64);  ///< Cached background color
     
+    // ===== v52/v53/v56: Zoom Window =====
+    ZoomWindowPanel* m_zoomWindowPanel = nullptr;
+    ZoomWindowLogic::State m_zoomWindowState;
+    qreal m_zoomWindowPanelFraction = ZoomWindowLogic::kPanelDefaultFraction;
+    bool m_zoomBoxHandleDragging = false;
+    bool m_forwardingZoomWindowEvent = false; ///< Event comes from the bottom panel
+    int m_zoomBoxHandle = 0;             ///< ZoomWindowLogic::ResizeHandle bitmask
+    QPointF m_zoomBoxDragStartPage;
+    QRectF m_zoomBoxDragStartRect;
+    /// v60: Zoom Box rect (with handles) painted by the last sync/paint, so a
+    /// box move can repaint the old area even though the state was mutated.
+    QRect m_zoomBoxSyncedRect;
+    void layoutZoomWindowPanel();
+    QRectF zoomWindowBoxRectViewport() const;
+    /// v60: viewport dirty rect covering the Zoom Box + its handles.
+    QRect zoomBoxDirtyRect() const;
+    void paintZoomWindowBox(QPainter& painter);
+    bool hitZoomWindowHandle(const QPointF& viewportPos, int& outHandle) const;
+    void updateZoomWindowHandleDrag(const QPointF& viewportPos);
+    void syncZoomWindowState();
+    void saveZoomWindowGeometry();
+    void retargetZoomWindowToCurrentPage();
+
+    // v56: explicit touch state machine for the Zoom Window (main page).
+    // It owns single-finger pan (with inertia), two-finger page pinch and
+    // finger dragging/resizing of the Zoom Box. Each touch sequence has one
+    // owner and every exit path resets the state, so a gesture can never
+    // leave the next single finger stuck.
+    enum class ZoomTouchMode { None, PagePan, BoxMove, BoxResize, Pinch, Swallow };
+    ZoomTouchMode m_zoomTouchMode = ZoomTouchMode::None;
+    QPointF m_zoomTouchLastPos;
+    QPointF m_zoomTouchStartPos;
+    QPointF m_zoomTouchBoxStartPage;
+    QRectF m_zoomTouchBoxStartRect;
+    bool m_zoomTouchBoxCommitted = false;
+    int m_zoomTouchBoxHandle = 0;
+    qreal m_zoomTouchPinchInitDist = 1.0;
+    qreal m_zoomTouchPinchLastDist = 1.0;
+    qreal m_zoomTouchPinchSmoothed = 1.0;
+    bool m_zoomTouchPinchActivated = false;
+    QPointF m_zoomTouchInertiaVelocity;   ///< page units per ms
+    QVector<QPointF> m_zoomTouchVelocitySamples;
+    QElapsedTimer m_zoomTouchPanClock;
+    QTimer* m_zoomTouchInertiaTimer = nullptr;
+    // Apple Pencil dragging the page outside the box (or writing in the panel)
+    bool m_zoomStylusPanActive = false;
+    QPointF m_zoomStylusPanLastPos;
+    // v57: a press outside the box may become a tap (centre the box under the
+    // pointer) or a page drag once it moves past the slop within 500 ms.
+    bool m_zoomStylusPanDragging = false;
+    bool m_zoomPencilTapPending = false;
+    QPointF m_zoomPencilTapViewport;
+    PageHit m_zoomPencilTapHit;
+    QElapsedTimer m_zoomPencilTapClock;
+    // Palm rejection: true from Stylus Press to Release anywhere.
+    bool m_stylusContactActive = false;
+    void placeZoomBoxAtTap(const PageHit& hit);
+    bool handleZoomWindowTouch(QTouchEvent* event,
+                               const QPointF& posOffset = QPointF());
+    bool shouldRouteZoomTouchToPanel(QTouchEvent* event);
+    void beginZoomTouchPan(const QPointF& viewportPos);
+    void updateZoomTouchPan(const QPointF& viewportPos);
+    void endZoomTouchPan(bool allowInertia);
+    void stepZoomTouchInertia();
+    void stopZoomTouchInertia();
+    void beginZoomTouchPinch(const QPointF& p1, const QPointF& p2);
+    void updateZoomTouchPinch(const QPointF& p1, const QPointF& p2);
+    void endZoomTouchPinch();
+    void beginZoomBoxTouchDrag(const QPointF& viewportPos, int handle);
+    void updateZoomBoxTouchDrag(const QPointF& viewportPos);
+    void endZoomBoxTouchDrag(bool save);
+    void cancelZoomWindowTouchGesture();
+    QPointF zoomWindowPagePoint(const QPointF& viewportPos) const;
+
+    // v55: renderPage() switches to direct stroke rendering clipped to the
+    // region while the bottom panel renders a page slice offscreen.
+    bool m_regionRenderActive = false;
+    QRectF m_regionRenderRect;
+
     // ===== View State =====
     qreal m_zoomLevel = 1.0;
     QPointF m_panOffset;
@@ -3179,10 +3453,54 @@ private:
     /// instead of Focus so we don't rebuild the focus pixmap every frame.
     /// Cleared by m_focusRebuildTimer after the user stops moving for a beat.
     bool m_focusCacheSuspended = false;
+    /// True while a full-render pinch/wheel zoom is in flight: effectivePdfDpi()
+    /// uses the quantized gesture DPI ladder instead of the full 300 DPI cap.
+    /// Cleared by endZoomGesture() (or onScrollSettled() as a safety net).
+    bool m_zoomGestureActive = false;
     /// 150ms single-shot. Restarted on every setPanOffset / setZoomLevel.
     /// On timeout, clears m_focusCacheSuspended and triggers an update().
     QTimer* m_focusRebuildTimer = nullptr;
-    
+
+    // ===== Pinch-zoom profiling harness (env SPEEDYNOTE_ZOOM_BENCH=1) =====
+    // Drives updateZoomGesture() over a scripted pinch (in then out) on the
+    // first loaded document and prints per-frame timings to stderr. Inert
+    // unless the env var is set, so it costs one bool check in normal runs.
+    bool m_benchMode = false;
+    qint64 m_benchPdfRenderNs = 0;   ///< Time inside sync PDF rasterisation
+    int m_benchPdfRenders = 0;       ///< Sync PDF rasterisations this frame
+    qint64 m_benchStagePdfNs = 0;    ///< renderPage: PDF lookup + blit
+    qint64 m_benchStageStrokesNs = 0;///< renderPage: vector layer render
+    qint64 m_benchStageObjectsNs = 0;///< renderPage: inserted objects
+    void startZoomBenchIfRequested();
+    void runZoomBench();
+
+    // ===== Async PDF raster upgrade =====
+    /// Keys ("sourceId|page|dpi") of background PDF renders in flight.
+    QSet<QString> m_pendingAsyncPdf;
+    /// Bumped by setDocument() so late background renders of the previous
+    /// document are discarded instead of entering the new document's cache.
+    quint64 m_documentGeneration = 0;
+    /// Bumped by invalidatePdfCache()/invalidatePdfCachePage(): a render that
+    /// started before a cache invalidation (dark-mode toggle, PDF reload) must
+    /// not reseed the fresh cache with stale pixels.
+    quint64 m_pdfCacheEpoch = 0;
+
+    // ===== Gesture content snapshot (v48) =====
+    // During a trackpad pinch every step changes the zoom, so strokes (Direct
+    // tier) and text boxes (QTextDocument) would be re-rasterised from
+    // scratch on every frame - 15-45 ms per frame on annotation-dense pages
+    // even after v48 moved PDF rasterisation off the GUI thread. While
+    // m_zoomGestureActive is set, renderPage() composites everything above
+    // the page background into one page-local pixmap on the first gesture
+    // frame and only scale-blits that pixmap per frame. endZoomGesture()
+    // drops the snapshots and repaints crisp at the final zoom.
+    struct GestureContentSnapshot {
+        QPixmap pixmap;       ///< Page-local device pixels, transparent bg
+        qreal scale = 0.0;    ///< Device pixels per page logical unit
+        bool hasInk = false;  ///< false: page has no strokes/objects to cache
+    };
+    QHash<int, GestureContentSnapshot> m_gestureSnapshots;
+    quint64 m_gestureSnapshotDocGen = 0;
     // ===== Pan Tool State =====
     bool m_isPanToolDragging = false;
     QPointF m_panToolLastPos;
@@ -3222,6 +3540,11 @@ private:
     /// TouchBegin carries a position we can hit-test, so the routing decision
     /// has to be remembered for the TouchUpdate and TouchEnd that follow.
     bool m_touchSequenceOnChild = false;
+
+    /// v59: latches whether each touch id started inside the visible Zoom
+    /// Window panel, so a panel touch that Qt routed here (stale touch target)
+    /// is re-dispatched to the panel instead of panning the page.
+    TouchZoneTracker m_panelTouchZone;
     
     // =========================================================================
     // CUSTOMIZABLE VALUES
@@ -3246,7 +3569,16 @@ private:
 
     // ----- Off-Page Pan -----
     static inline bool s_panOutsidePagesEnabled = true;  ///< Empty space around pages acts as the Pan tool
-    
+
+    // ----- Pan Render Path (v40 experiment) -----
+    static inline bool s_panUsesFullRender = true;  ///< true: normal re-composite while dragging; false: legacy cached-frame fast path
+    static inline bool s_zoomUsesFullRender = true;  ///< true: normal re-composite while zooming; false: legacy cached-frame fast path
+
+    // ----- Laser Pointer -----
+    // Declared here, defined in the .cpp: a nested struct with default member
+    // initializers cannot be instantiated inside the enclosing class body.
+    static LaserConfig s_laserConfig;  ///< App-wide laser preference (from QSettings)
+
     // ----- Tool Defaults -----
     // These are initial values; MainWindow will set them from user preferences.
     ToolType m_currentTool = ToolType::Pen;
@@ -3581,6 +3913,20 @@ private:
     QString m_objectGeometryFeedbackText;
     QRectF m_objectGeometryFeedbackAnchor;
     InlineTextBoxEditor* m_inlineTextBoxEditor = nullptr;
+    LaserOverlay* m_laserOverlay = nullptr;  ///< Temporary presentation ink layer
+    bool m_laserTouchActive = false;         ///< A single-finger laser stroke is in flight
+    bool m_laserStylusDown = false;          ///< v50: pen tip contact for laser tablet strokes
+    // v60: laser-only repaint cache. A cached base frame (document without
+    // laser) is blitted for laser-driven repaints so a long laser stroke no
+    // longer re-renders the whole page every sample; any other repaint
+    // invalidates the cache and renders normally.
+    static bool s_laserFrameCacheEnabled;
+    QPixmap m_laserBaseCache;
+    bool m_laserBaseCacheValid = false;
+    bool m_laserOnlyUpdate = false;
+    QRect m_laserUpdateRect;
+    QRect m_laserLastBounds;
+    bool m_suppressLaserInk = false;         ///< base-frame capture: skip laser guard
     InlineTextEditSession m_inlineEditSession;
     AdjustSession m_adjustSession;
     PositionLinkPairing m_positionPairing;
@@ -3895,6 +4241,7 @@ private:
     static qint64 s_internalClipboardStamp;       ///< ms epoch of last internal copy
     static qint64 s_systemClipboardStamp;         ///< ms epoch of last system change
     static qint64 s_internalCopyEchoGuardUntil;   ///< ignore system stamps before this
+    static QString s_internalCopyEchoText;        ///< plain text written by our own copy echo
     static QByteArray s_systemClipboardFingerprint; ///< mime fingerprint at last stamp
     
     // ----- Performance/Memory Settings -----
@@ -3910,6 +4257,7 @@ private:
     // ===== PDF Cache State (Task 1.3.6) =====
     QVector<PdfCacheEntry> m_pdfCache;
     qreal m_cachedDpi = 0;       ///< DPI at which cache was rendered
+    qint64 m_lastPdfStoreTrimMs = 0;  ///< Throttle fz_shrink_store during zoom
     mutable QMutex m_pdfCacheMutex;  ///< Mutex for thread-safe cache access
     
     // ===== Async PDF Preloading =====
@@ -4047,6 +4395,13 @@ private:
     
     // ===== Performance Instrumentation State =====
     ViewportPerfMonitor m_perf;                       ///< Per-frame paint statistics
+
+    // Lightweight counters for data-driven render-cost checks/tests (v60).
+    // Always incremented (one add per call) so tests and logs can prove which
+    // paths ran instead of inferring it from timing alone.
+    quint64 m_paintEventCallCount = 0;      ///< DocumentViewport::paintEvent entries
+    quint64 m_renderPageCallCount = 0;      ///< DocumentViewport::renderPage entries
+    quint64 m_regionRenderCallCount = 0;    ///< renderPageRegionImage actual renders
     
     // ===== Deferred Viewport Gesture State (Task 2.3 - Zoom/Pan Optimization) =====
     /**
@@ -4228,7 +4583,72 @@ private:
      * it is safe to call on the paint path while scrolling (see isScrolling()).
      */
     QPixmap lookupCachedPdfPage(const QString& sourceId, int pageIndex, qreal dpi) const;
-    
+
+    /**
+     * @brief Cache-only fallback lookup for any DPI of a given page.
+     * Prevents a blank PDF flash while a higher-DPI frame is rendering or
+     * when MuPDF declines an oversized raster. Picks the highest-DPI entry
+     * and, when @p outDpi is given, reports that entry's DPI so the caller
+     * can tell whether it is already as sharp as the target.
+     */
+    QPixmap lookupAnyCachedPdfPage(const QString& sourceId, int pageIndex,
+                                   qreal* outDpi = nullptr) const;
+
+    /**
+     * @brief Drop extra stale-DPI cache entries after settle, keeping the
+     * current DPI plus one fallback per page (bounded by m_pdfCacheCapacity).
+     */
+    void pruneStalePdfCacheDpi(qreal keepDpi);
+
+    // ===== Async PDF raster upgrade (v48) =====
+    //
+    // MuPDF full-page rasters take 50-300 ms on desktop CPUs. Doing that on
+    // the GUI thread inside a pinch frame (or on release) is what made
+    // trackpad zoom stutter even after the DPI ladder bounded how many
+    // renders happen. The paint path therefore never blocks on a raster when
+    // any frame of the page is already cached: it draws that frame (scaled)
+    // and hands the target DPI to a worker thread, which inserts the crisp
+    // pixmap when it lands. The GUI thread only converts QImage -> QPixmap.
+
+    /**
+     * @brief Insert a rendered page into the PDF cache.
+     * Deduplicates exact (source, page, dpi) entries, keeps at most one
+     * stale-DPI fallback per page and evicts the page furthest from the
+     * current one when the cache is full. Takes m_pdfCacheMutex itself.
+     */
+    void insertPdfCacheEntry(const QString& sourceId, int pageIndex, qreal dpi,
+                             const QPixmap& pixmap);
+
+    /**
+     * @brief Render one page at @p dpi on a worker thread and cache it.
+     * Coalesces duplicate requests (including ones already in flight from
+     * doAsyncPdfPreload) and drops results that arrive after the document or
+     * PDF cache changed. Never blocks the caller.
+     */
+    void requestAsyncPdfRender(const QString& sourceId, int pageIndex, qreal dpi);
+
+    /// Key used to coalesce in-flight async renders for (source, page, dpi).
+    static QString asyncPdfKey(const QString& sourceId, int pageIndex, qreal dpi);
+
+    // ===== Gesture content snapshot (v48) =====
+
+    /// Drop every cached gesture snapshot (called on gesture end, document
+    /// change and as the onScrollSettled() safety net).
+    void clearGestureContentSnapshots();
+
+    /// True when the page has at least one visible stroke layer with strokes
+    /// or one visible inserted object; pages with neither need no snapshot.
+    bool pageHasGestureSnapshotContent(Page* page) const;
+
+    /**
+     * @brief Return the gesture snapshot for @p pageIndex, building it on
+     *        first use at the current zoom (capped to ~4096 px max dimension).
+     * Returns nullptr only on degenerate input; a page with nothing to cache
+     * yields a snapshot with hasInk == false and a null pixmap.
+     */
+    const GestureContentSnapshot* ensureGestureContentSnapshot(
+        Page* page, int pageIndex, qreal dpr);
+
     /**
      * @brief Request PDF preload (debounced).
      * Called during scroll - actual preload happens after delay.

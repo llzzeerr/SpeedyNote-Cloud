@@ -23,6 +23,7 @@ private slots:
     void retrySelectedSource();
     void showSelectedSourceInFolder();
     void locateSourcesInFolder();
+    void downloadMissingPdfsFromCloud();
     void updateButtonStates();
 
 private:
@@ -36,4 +37,6 @@ private:
     QPushButton* m_retryButton = nullptr;
     QPushButton* m_showFolderButton = nullptr;
     QPushButton* m_locateFolderButton = nullptr;
+    QPushButton* m_cloudButton = nullptr;
+    bool m_downloading = false;
 };

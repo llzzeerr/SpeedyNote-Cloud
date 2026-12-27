@@ -21,7 +21,17 @@
 #include "../ui/panels/InlineTextBoxEditor.h"
 #include "../ui/panels/LinkObjectBar.h"
 #include "../ui/panels/TextBoxFormatBar.h"
+#include "../ui/panels/LaserOverlay.h"
+#include "../ui/panels/ZoomWindowPanel.h"
 #include "../ui/widgets/ActionBarButton.h"
+#ifdef Q_OS_IOS
+#include "../ios/IOSTouchTracker.h"
+#endif
+
+// App-wide laser preference (defined out of line: nested struct with default
+// member initializers cannot be instantiated inside the enclosing class body).
+DocumentViewport::LaserConfig DocumentViewport::s_laserConfig;
+bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include "../../markdown/qmarkdowntextedit.h"
 
 #include <QPainter>
@@ -55,6 +65,7 @@
 #include <QTextEdit>       // For text input focus check
 #include <QPlainTextEdit>  // For text input focus check
 #include <QSignalBlocker>
+#include <QFontMetrics>   // Pasted text auto-width measurement
 #include <QElapsedTimer>  // For double/triple click detection (Phase A)
 #include <QBuffer>
 #include <QFile>
@@ -142,6 +153,38 @@ bool DocumentViewport::pastePrefersText(const QMimeData* mimeData)
     return true;
 }
 
+// Pasted text gets a content-sized box instead of the fixed click-creation
+// width: measure the widest pasted line with the very font the box will use,
+// add the layout padding, then clamp to the page (or a sane edgeless cap).
+qreal DocumentViewport::pastedTextWidth(
+    const QString& text,
+    const TextBoxObject::DefaultTextStyle& style,
+    qreal maxWidth)
+{
+    const qreal cap = qMax<qreal>(TextBoxObject::MINIMUM_WIDTH, maxWidth);
+    const qreal size = style.fontSize > 0.0
+        ? style.fontSize : TextBoxObject::DEFAULT_BASE_FONT_SIZE;
+    const QFont font = TextBoxObject::resolveFont(
+        style.fontFamily, qMax(1, qRound(size)));
+    const QFontMetricsF metrics(font);
+
+    qreal widest = 0.0;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        // Windows clipboard text uses CRLF; strip the CR so it does not skew
+        // the measured advance.
+        QString clean = line;
+        while (clean.endsWith(QLatin1Char('\r')))
+            clean.chop(1);
+        widest = qMax(widest, metrics.horizontalAdvance(clean));
+    }
+    const qreal measured = qCeil(
+        widest + 2.0 * TextBoxObject::CONTENT_PADDING);
+    const qreal result = qBound(TextBoxObject::MINIMUM_WIDTH, measured, cap);
+    return std::isfinite(result) ? result
+                                 : TextBoxObject::DEFAULT_CREATION_WIDTH;
+}
+
 // First local file URL that Qt can actually decode as an image. Guards the
 // paste paths against copying a .txt/.docx/.xlsx file URL and silently
 // treating it as an image (and returning true, swallowing the text branch).
@@ -162,6 +205,28 @@ QString DocumentViewport::firstReadableImagePath(const QMimeData* mimeData)
     return QString();
 }
 
+bool DocumentViewport::textPressEditsExistingBox(
+    ObjectInsertMode insertMode,
+    bool hitExistingTextBox,
+    Qt::MouseButton button,
+    PointerEvent::Source source,
+    Qt::KeyboardModifiers modifiers)
+{
+    // Only the Text insertion mode participates; Image/Link keep their
+    // create-on-click behaviour untouched.
+    if (insertMode != ObjectInsertMode::Text)
+        return false;
+    if (!hitExistingTextBox)
+        return false;
+    // Deliberate stacking escape hatch: right click or Ctrl+click forces a
+    // new box even on top of an existing one.
+    if (modifiers & Qt::ControlModifier)
+        return false;
+    if (source == PointerEvent::Mouse && button == Qt::RightButton)
+        return false;
+    return true;
+}
+
 // Note: eventMatchesAction() helper was removed - all keyboard shortcuts
 // are now handled by MainWindow's QShortcut system for focus-independent operation.
 
@@ -175,6 +240,7 @@ QMap<QString, DocumentViewport::ClipboardImageAsset>
 qint64 DocumentViewport::s_internalClipboardStamp = 0;
 qint64 DocumentViewport::s_systemClipboardStamp = 0;
 qint64 DocumentViewport::s_internalCopyEchoGuardUntil = 0;
+QString DocumentViewport::s_internalCopyEchoText;
 QByteArray DocumentViewport::s_systemClipboardFingerprint;
 
 // ===== Thread-Local PDF Provider Cache =====
@@ -285,6 +351,10 @@ DocumentViewport::DocumentViewport(QWidget* parent)
             this, &DocumentViewport::syncTextBoxFormatBar);
     connect(this, &DocumentViewport::textBoxLayoutCommitted,
             this, &DocumentViewport::syncTextBoxFormatBar);
+    // Temporary laser ink is tied to the visible page: clear it on page change.
+    connect(this, &DocumentViewport::currentPageChanged,
+            this, [this]() { clearLaserOverlay(); });
+
     connect(this, &DocumentViewport::objectSelectionChanged,
             this, &DocumentViewport::syncLinkObjectBar);
     // Slot contents can change without the selection changing (adding a URL or
@@ -306,6 +376,15 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     
     // Touch gesture handler (encapsulates pan/zoom/tap logic)
     m_touchHandler = new TouchGestureHandler(this, this);
+
+    // v56: inertia for the Zoom Window finger pan (same feel as normal page
+    // scrolling). The Zoom Window has its own touch state machine so the page
+    // keeps panning with inertia while a single finger scrolls it.
+    m_zoomTouchInertiaTimer = new QTimer(this);
+    m_zoomTouchInertiaTimer->setTimerType(Qt::PreciseTimer);
+    m_zoomTouchInertiaTimer->setInterval(16);
+    connect(m_zoomTouchInertiaTimer, &QTimer::timeout,
+            this, &DocumentViewport::stepZoomTouchInertia);
     
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
     // Handle app suspend/resume (screen lock, home button, etc.)
@@ -352,6 +431,16 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     
     // Initialize PDF cache capacity based on default layout mode
     updatePdfCacheCapacity();
+
+    // Build the text-format bar and inline editor on the first idle event-loop
+    // turn. Both are otherwise created lazily on the very first text input,
+    // and TextBoxFormatBar's QFontComboBox enumerates the whole platform font
+    // database on construction — that one-off cost made the first text box
+    // noticeably slower than later ones. Prebuilding off the input path keeps
+    // first input as fast as subsequent ones without delaying this constructor.
+    QTimer::singleShot(0, this, &DocumentViewport::prewarmTextBoxControls);
+
+    startZoomBenchIfRequested();
 }
 
 DocumentViewport::~DocumentViewport()
@@ -482,6 +571,15 @@ void DocumentViewport::setDocument(Document* doc)
     m_redoStack.clear();
     
     m_document = doc;
+    // Invalidate in-flight background PDF renders of the outgoing document.
+    ++m_documentGeneration;
+    // v60: cached laser base frame belongs to the outgoing document.
+    m_laserBaseCache = QPixmap();
+    m_laserBaseCacheValid = false;
+    m_laserLastBounds = QRect();
+    m_laserOnlyUpdate = false;
+    // Gesture snapshots belong to the outgoing document's pages.
+    clearGestureContentSnapshots();
     
     // Emit selection changed signal after document change
     if (hadSelection) {
@@ -593,12 +691,14 @@ void DocumentViewport::setDocument(Document* doc)
 
 void DocumentViewport::showPdfSourceWarning(int sourceCount, int affectedPages,
                                             const QString& singleSourceName,
-                                            const QString& warningSignature)
+                                            const QString& warningSignature,
+                                            bool cloudDownloadAvailable)
 {
     const int reserveBefore = topBannerReserve();
 
     m_pdfWarningSourceCount = sourceCount;
     m_pdfWarningAffectedPages = affectedPages;
+    m_pdfWarningCloudAvailable = cloudDownloadAvailable;
     m_pdfWarningSingleName = singleSourceName;
     m_pdfWarningSignature = warningSignature;
 
@@ -614,6 +714,7 @@ void DocumentViewport::hidePdfSourceWarning()
 
     m_pdfWarningSignature.clear();
     m_dismissedPdfWarningSignature.clear();
+    m_pdfWarningCloudAvailable = false;
 
     emit pdfWarningChanged();
     if (topBannerReserve() != reserveBefore) emit topBannerReserveChanged();
@@ -627,6 +728,7 @@ DocumentViewport::PdfWarning DocumentViewport::pdfWarning() const
     w.sourceCount = m_pdfWarningSourceCount;
     w.affectedPages = m_pdfWarningAffectedPages;
     w.singleSourceName = m_pdfWarningSingleName;
+    w.cloudDownloadAvailable = m_pdfWarningCloudAvailable;
     return w;
 }
 
@@ -976,6 +1078,13 @@ void DocumentViewport::setCurrentTool(ToolType tool)
             endPanGesture();
             m_isPanToolDragging = false;
         }
+    }
+
+    // Leaving the Laser tool clears any in-flight temporary ink immediately.
+    if (previousTool == ToolType::Laser && tool != ToolType::Laser) {
+        m_laserTouchActive = false;
+        m_laserStylusDown = false;
+        clearLaserOverlay();
     }
     
     // An off-page pan belongs to no tool in particular, so it has to end
@@ -1345,7 +1454,17 @@ void DocumentViewport::noteSystemClipboardChanged()
     // window would swallow the next genuine external copy of the same
     // content forever).
     if (now < s_internalCopyEchoGuardUntil) {
-        return;
+        // Only ignore our own echo. A genuinely different external copy made
+        // within the 1 s guard window (common on Windows when copying from
+        // another app right after copying inside SpeedyNote) must still stamp
+        // the system clipboard so Ctrl+V pastes the external text, not the
+        // stale internal object clipboard.
+        const QMimeData* echoMime = clipboard->mimeData();
+        if (echoMime && echoMime->hasText()
+            && echoMime->text() == s_internalCopyEchoText) {
+            return;
+        }
+        s_internalCopyEchoGuardUntil = 0;
     }
 
     // Fingerprint the content so an activation-time re-check notices a
@@ -1407,14 +1526,12 @@ void DocumentViewport::setZoomLevel(qreal zoom)
         m_focusRebuildTimer->start(150);
     }
 
-    qreal oldDpi = effectivePdfDpi();
     m_zoomLevel = zoom;
-    qreal newDpi = effectivePdfDpi();
-    
-    // Invalidate PDF cache if DPI changed significantly (Task 1.3.6)
-    if (!qFuzzyCompare(oldDpi, newDpi)) {
-        invalidatePdfCache();
-    }
+
+    // Keep cached pages across DPI steps: entries are keyed by (source, page,
+    // dpi), so a new DPI simply renders on demand while the previous frame
+    // stays available as a fallback. Clearing the whole cache on every zoom
+    // step used to blank the PDF for one or more frames at large zoom.
     
     // Note: Stroke caches are zoom-aware and will rebuild automatically
     // when ensureStrokeCacheValid() is called with the new zoom level.
@@ -1483,6 +1600,15 @@ void DocumentViewport::onScrollActivity(bool steppedScroll)
 void DocumentViewport::onScrollSettled()
 {
     m_scrollActive = false;
+    // Safety net: a full-render zoom gesture that ended without an explicit
+    // endZoomGesture() must not stay on the low-DPI gesture ladder forever.
+    if (m_zoomGestureActive && s_zoomUsesFullRender) {
+        m_zoomGestureActive = false;
+        clearGestureContentSnapshots();
+        m_scrollActive = false;
+        pruneStalePdfCacheDpi(effectivePdfDpi());
+        update();
+    }
     if (!m_document) {
         return;
     }
@@ -3226,6 +3352,7 @@ QVector<int> DocumentViewport::visiblePages() const
 
 void DocumentViewport::paintEvent(QPaintEvent* event)
 {
+    ++m_paintEventCallCount;
     // Perf instrumentation. Declared before the QPainter on purpose: the
     // painter must be destroyed (and its work flushed) before the sampler's
     // destructor takes the end timestamp. Recording from a destructor also
@@ -3236,7 +3363,62 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     QPainter painter(this);
     // Note: Antialiasing is deferred until after gesture fast paths.
     // Gesture paths only blit cached pixmaps and don't need it.
-    
+
+    // Laser ink is painted with THIS painter, on top of whatever path below
+    // draws, so it composites over a freshly rendered PDF/ink frame instead of
+    // a separate translucent child widget whose CompositionMode_Clear tore a
+    // transparent hole through the parent backing store. The guard runs on
+    // every early-return fast path as well as the normal render path.
+    struct LaserInkGuard {
+        DocumentViewport* self;
+        QPainter& painter;
+        ~LaserInkGuard() {
+            if (!self->m_suppressLaserInk && self->m_laserOverlay
+                && self->m_laserOverlay->hasBeams()) {
+                self->m_laserOverlay->paintBeams(painter);
+            }
+        }
+    };
+    LaserInkGuard laserInkGuard{this, painter};
+
+    // ========== v60 FAST PATH: laser-only repaint from cached base frame ==========
+    // A laser sample used to call update() on the whole viewport, forcing a
+    // full renderPage() (all strokes/objects/PDF) for every pointer move. The
+    // first laser frame captures the document WITHOUT laser ink into
+    // m_laserBaseCache; subsequent laser frames only blit that cached frame
+    // and let LaserInkGuard paint the beams on top. Any non-laser repaint
+    // clears the validity flag below and renders normally.
+    const bool laserOnlyFrame = s_laserFrameCacheEnabled && !m_suppressLaserInk
+        && m_laserOnlyUpdate
+        && event->region().subtracted(QRegion(m_laserUpdateRect)).isEmpty();
+    m_laserOnlyUpdate = false;
+    if (laserOnlyFrame) {
+        const qreal dpr = devicePixelRatioF();
+        const QSize expectedPx(qMax(1, qRound(width() * dpr)),
+                               qMax(1, qRound(height() * dpr)));
+        if (!m_laserBaseCacheValid && m_laserOverlay) {
+            m_suppressLaserInk = true;
+            QPixmap base = grabOpaqueViewport();
+            m_suppressLaserInk = false;
+            if (!base.isNull()) {
+                m_laserBaseCache = base;
+                m_laserBaseCacheValid = true;
+            }
+        }
+        if (m_laserBaseCacheValid && !m_laserBaseCache.isNull()
+            && m_laserBaseCache.size() == expectedPx) {
+            painter.setClipRegion(event->region());
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            painter.drawPixmap(QPointF(0.0, 0.0), m_laserBaseCache);
+            return;  // LaserInkGuard destructor paints the beams on top
+        }
+    }
+    // Any other paint path invalidates the cached base frame.
+    m_laserBaseCacheValid = false;
+    // v60: slow paints reflect the current Zoom Box position; remember it so
+    // the next box move repaints the right old area.
+    m_zoomBoxSyncedRect = isZoomWindowVisible() ? zoomBoxDirtyRect() : QRect();
+
     // ========== FAST PATH: Viewport Gesture (Zoom or Pan) ==========
     // During viewport gestures, draw transformed cached frame instead of re-rendering.
     // This provides smooth FPS during rapid zoom/pan operations.
@@ -3370,7 +3552,10 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     // ========== OPTIMIZATION: Dirty Region Rendering ==========
     // Only repaint what's needed. During stroke drawing, the dirty region is small.
     QRect dirtyRect = event->rect();
-    bool isPartialUpdate = (dirtyRect.width() < width() / 2 || dirtyRect.height() < height() / 2);
+    // v60: any sub-rect repaint (Zoom Box, panel strip, laser rect) can take
+    // the partial path; previously a half-height/width repaint was still
+    // treated as full, walking every visible page and stroke unclipped.
+    bool isPartialUpdate = (dirtyRect != rect());
     
     // Fill background - only the dirty region for partial updates
     if (isPartialUpdate) {
@@ -3525,6 +3710,9 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         painter.restore();
     }
     
+    // v52: draw the page-side Zoom Box (mapped region + resize handles) last.
+    paintZoomWindowBox(painter);
+
     // Debug overlay is now handled by DebugOverlay widget (source/ui/DebugOverlay.cpp)
     // Toggle with Ctrl+Shift+D
 }
@@ -3762,6 +3950,18 @@ int DocumentViewport::dropInsertIndexAt(const QPointF& viewportPos, QLineF& outL
 void DocumentViewport::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
+
+    // v52: keep the bottom Zoom Window sized to the viewport on rotation/resize.
+    layoutZoomWindowPanel();
+
+    // The laser overlay covers the whole viewport in viewport coordinates.
+    if (m_laserOverlay) {
+        m_laserOverlay->setGeometry(rect());
+    }
+    m_laserBaseCache = QPixmap();
+    m_laserBaseCacheValid = false;
+    m_laserLastBounds = QRect();
+    m_laserOnlyUpdate = false;
 
     // The floating text bar must switch between one and two rows when the
     // window gets narrow; do this before the geometry update so it reports the
@@ -4580,11 +4780,20 @@ void DocumentViewport::hideEvent(QHideEvent* event)
     // This prevents inertia callbacks from accessing invalid widget state
     if (m_touchHandler) {
         m_touchHandler->reset();
-    }
-
-    if (hasActiveObjectPointerGesture()) {
         cancelObjectPointerGesture();
     }
+    // v56: never leave a Zoom Window touch gesture or inertia running across
+    // a hide (tab switch, fullscreen, control panel). These used to stick and
+    // made later single-finger strokes fail to scroll.
+    cancelZoomWindowTouchGesture();
+    m_zoomStylusPanActive = false;
+    m_zoomStylusPanDragging = false;
+    m_zoomPencilTapPending = false;
+    m_zoomBoxHandleDragging = false;
+    m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+    m_stylusContactActive = false;
+    m_zoomTouchMode = ZoomTouchMode::None;
+    m_panelTouchZone.clear();
     
     // Release stroke cache when hidden (reclaim memory while not visible)
     if (!m_currentStrokeCache.isNull()) {
@@ -4606,6 +4815,21 @@ void DocumentViewport::showEvent(QShowEvent* event)
     // for a brief period to let the system stabilize.
     m_touchCooldownActive = true;
     m_touchCooldownTimer.start();
+
+    // v50: self-heal any input state left behind by a sequence that lost its
+    // End/Cancel while the viewport was hidden (tab switch, fullscreen or
+    // control panel transition on iOS).
+    m_touchSequenceOnChild = false;
+    m_laserTouchActive = false;
+    m_laserStylusDown = false;
+    m_stylusContactActive = false;
+    m_zoomStylusPanActive = false;
+    m_zoomStylusPanDragging = false;
+    m_zoomPencilTapPending = false;
+    m_zoomBoxHandleDragging = false;
+    m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+    m_zoomTouchMode = ZoomTouchMode::None;
+    m_panelTouchZone.clear();
     
     // Also ensure touch handler is reset
     if (m_touchHandler) {
@@ -4637,10 +4861,25 @@ void DocumentViewport::onApplicationStateChanged(Qt::ApplicationState state)
                  state == Qt::ApplicationInactive ? "Inactive" : "Hidden");
 #endif
     
+    // Any deactivation clears temporary laser ink immediately.
+    if (state == Qt::ApplicationInactive || state == Qt::ApplicationSuspended
+        || state == Qt::ApplicationHidden) {
+        m_laserTouchActive = false;
+        clearLaserOverlay();
+    }
+
     if (state == Qt::ApplicationActive) {
         // App returning to foreground - reset ALL touch state
         // This is critical for Android where Qt's touch tracking gets corrupted
         // after screen lock/unlock or app switching
+        cancelZoomWindowTouchGesture();
+        m_stylusContactActive = false;
+        m_zoomStylusPanActive = false;
+        m_zoomStylusPanDragging = false;
+        m_zoomPencilTapPending = false;
+        m_zoomBoxHandleDragging = false;
+        m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+        m_panelTouchZone.clear();
         if (m_touchHandler) {
             m_touchHandler->reset();
         }
@@ -4681,6 +4920,46 @@ void DocumentViewport::leaveEvent(QEvent* event)
     }
     
     QWidget::leaveEvent(event);
+}
+
+bool DocumentViewport::laserTabletPointerEvent(QEvent::Type tabletType,
+                                               Qt::MouseButtons buttons,
+                                               bool& stylusDown,
+                                               PointerEvent::Type& outType)
+{
+    const bool tipDown = (buttons & Qt::LeftButton) != 0;
+    switch (tabletType) {
+    case QEvent::TabletPress:
+        // v52: a duplicate press while the tip is still down (some drivers
+        // emit one after a hover-to-contact transition) must not start a
+        // second beam; treat it as an ordinary move.
+        if (stylusDown) {
+            outType = PointerEvent::Move;
+            return true;
+        }
+        stylusDown = true;
+        outType = PointerEvent::Press;
+        return true;
+    case QEvent::TabletMove:
+        if (tipDown) {
+            outType = stylusDown ? PointerEvent::Move : PointerEvent::Press;
+            stylusDown = true;
+            return true;
+        }
+        if (stylusDown) {
+            stylusDown = false;
+            outType = PointerEvent::Release;
+            return true;
+        }
+        return false;
+    case QEvent::TabletRelease:
+        if (!stylusDown) return false;
+        stylusDown = false;
+        outType = PointerEvent::Release;
+        return true;
+    default:
+        return false;
+    }
 }
 
 void DocumentViewport::tabletEvent(QTabletEvent* event)
@@ -4769,6 +5048,20 @@ void DocumentViewport::tabletEvent(QTabletEvent* event)
         }
     }
     
+    // v50: Laser overlay keeps its own transient stroke state and bypasses
+    // m_pointerActive, so the hover synthesis below would turn every pen move
+    // into a fresh Press (beginStroke) on iPadOS, leaving only a dot. Handle
+    // the laser's tablet sequence explicitly before the hover branch.
+    if (m_currentTool == ToolType::Laser) {
+        PointerEvent::Type laserType = PointerEvent::Move;
+        if (laserTabletPointerEvent(event->type(), event->buttons(),
+                                    m_laserStylusDown, laserType)) {
+            handlePointerEvent(tabletToPointerEvent(event, laserType));
+        }
+        event->accept();
+        return;
+    }
+
     // ===== Tablet Hover Tracking for Eraser Cursor =====
     // TabletMove events arrive even when the pen is hovering (not pressed).
     // We need to track position for eraser cursor even during hover.
@@ -4987,6 +5280,16 @@ void DocumentViewport::beginZoomGesture(QPointF centerPoint)
 #endif
         return;  // Already in gesture
     }
+
+    // v43: full-render zoom. Do NOT capture a viewport snapshot: every zoom
+    // step goes through setZoomLevel()/setPanOffset() and re-composites the
+    // visible pages, so PDF and ink stay live during a pinch (the same fix v40
+    // applied to drag-panning). updateZoomGesture()/endZoomGesture() become
+    // direct/finalize-only in this mode. Kept switchable for A/B benchmarks.
+    if (s_zoomUsesFullRender) {
+        m_zoomGestureActive = true;
+        return;
+    }
     
     // Safety check: don't start gesture if widget is not in a valid state
     if (!isVisible() || !isEnabled()) {
@@ -5029,6 +5332,31 @@ void DocumentViewport::updateZoomGesture(qreal scaleFactor, QPointF centerPoint)
     if (!m_gesture.isActive()) {
         beginZoomGesture(centerPoint);
     }
+
+    // v43: apply the scale straight to the real zoom level. The document
+    // point under the pinch centre stays fixed (same correction endZoomGesture
+    // used on release), so the gesture keeps its gallery-style feel while
+    // every frame paints the real PDF/ink instead of a scaled snapshot.
+    if (s_zoomUsesFullRender) {
+        m_zoomGestureActive = true;
+        const qreal minZ = (m_document && m_document->isEdgeless())
+            ? minZoomForEdgeless() : MIN_ZOOM;
+        const qreal newZoom = qBound(minZ, m_zoomLevel * scaleFactor, MAX_ZOOM);
+        if (!qFuzzyCompare(newZoom, m_zoomLevel)) {
+            const QPointF docPtAtCenter =
+                centerPoint / m_zoomLevel + m_panOffset;
+            setZoomLevel(newZoom);
+            setPanOffset(docPtAtCenter - centerPoint / newZoom);
+            // setPanOffset() calls onScrollActivity(), which sets m_scrollActive
+            // (unconditionally on Qt6). renderPage() then becomes cache-only
+            // while setZoomLevel() invalidates the PDF cache on every DPI
+            // change -> blank PDFs until release (the "lazy loading" report).
+            // Clear the scroll gate so each zoom frame paints live PDF content
+            // at the current DPI; onScrollSettled() still fires from the timer.
+            m_scrollActive = false;
+        }
+        return;
+    }
     
 #ifdef SPEEDYNOTE_DEBUG
     static int updateCount = 0;
@@ -5064,6 +5392,28 @@ void DocumentViewport::updateZoomGesture(qreal scaleFactor, QPointF centerPoint)
 
 void DocumentViewport::endZoomGesture()
 {
+    // v43: full-render zoom kept no gesture state; every step already landed
+    // in the real zoom/pan through setZoomLevel()/setPanOffset(). Only the
+    // settle-time housekeeping is done here (preload + auto-layout).
+    if (s_zoomUsesFullRender) {
+        if (m_zoomGestureActive) {
+            m_zoomGestureActive = false;
+            // Drop the gesture ink snapshot: the repaint below re-renders
+            // strokes and objects crisp at the final zoom.
+            clearGestureContentSnapshots();
+            // Upgrade from the quantized gesture DPI to the settled full DPI.
+            // Do NOT clear the cache: the low-DPI frame remains as a fallback
+            // until the crisp frame is ready, so the PDF never blinks blank.
+            m_scrollActive = false;
+            pruneStalePdfCacheDpi(effectivePdfDpi());
+            update();
+        }
+        updatePdfCacheCapacity();
+        preloadPdfCache();
+        checkAutoLayout();
+        return;
+    }
+
     if (m_gesture.activeType != ViewportGestureState::Zoom) {
         return;  // Not in zoom gesture
     }
@@ -5131,7 +5481,18 @@ void DocumentViewport::beginPanGesture()
     if (m_gesture.isActive()) {
         return;  // Already in gesture
     }
-    
+
+    // v40 experiment: full-render pan. Do NOT enter the cached-frame gesture
+    // state at all. updatePanGesture()/endPanGesture() then apply each delta
+    // through setPanOffset() (the same normal path wheel scrolling uses), so
+    // every drag frame re-composites the visible pages and newly revealed PDF
+    // pages are painted live. This is intentionally the "no shortcut" path so
+    // its FPS can be measured against the legacy fast path via the perf HUD.
+    // Zoom has its own matching switch (s_zoomUsesFullRender, v43).
+    if (s_panUsesFullRender) {
+        return;
+    }
+
     // Safety check: don't start gesture if widget is not in a valid state
     if (!isVisible() || !isEnabled()) {
 #ifdef SPEEDYNOTE_DEBUG
@@ -5160,6 +5521,16 @@ void DocumentViewport::beginPanGesture()
 
 void DocumentViewport::updatePanGesture(QPointF panDelta)
 {
+    // v40 experiment: full-render pan. Apply the delta to the real pan offset
+    // immediately and let paintEvent take the normal re-composite path. This is
+    // the same setPanOffset() entry point wheel scrolling uses (clamp, page
+    // index update, signals, scroll-settle preload), so drag and scroll behave
+    // identically. No cached frame, no gesture state, no deferred render.
+    if (s_panUsesFullRender) {
+        setPanOffset(m_panOffset + panDelta);
+        return;
+    }
+
     // Auto-begin gesture if not already active
     if (!m_gesture.isActive()) {
         beginPanGesture();
@@ -5180,6 +5551,13 @@ void DocumentViewport::updatePanGesture(QPointF panDelta)
 
 void DocumentViewport::endPanGesture()
 {
+    // v40 full-render pan never entered the gesture state (each delta went
+    // through setPanOffset), so there is nothing to finalize here. The scroll
+    // settle timer already scheduled PDF/stroke preload for the final position.
+    if (s_panUsesFullRender) {
+        return;
+    }
+
     if (m_gesture.activeType != ViewportGestureState::Pan) {
         return;  // Not in pan gesture
     }
@@ -5376,7 +5754,77 @@ bool DocumentViewport::event(QEvent* event)
             // widget that only handles mouse input.
             return QWidget::event(event);
         }
-        
+
+        // v56: while the Zoom Window is open the viewport's Zoom Window touch
+        // state machine owns every finger touch on the page: inside the box
+        // one finger moves it, on a handle it resizes it, outside the box it
+        // pans the page (with inertia), a second finger switches to page
+        // pinch-zoom, and three fingers cancel back to a clean state. The
+        // old TouchGestureHandler hand-off is gone, so two-finger zoom works
+        // again and no flag can stick between gestures.
+        if (isZoomWindowVisible()
+            && touchGestureMode() != TouchGestureMode::Disabled
+            && !m_touchSequenceOnChild) {
+            // v59: Qt's stale touch-target map can deliver a panel touch
+            // here (e.g. a stale page target overrides the hit test). Route
+            // those back to the panel instead of panning the page.
+            if (shouldRouteZoomTouchToPanel(touchEvent)) {
+                if (event->type() == QEvent::TouchCancel)
+                    cancelZoomWindowTouchGesture();
+                if (m_zoomWindowPanel) {
+                    const QPointF offset(m_zoomWindowPanel->mapFrom(this, QPoint(0, 0)));
+                    m_zoomWindowPanel->handleTouchFromViewport(touchEvent, offset);
+                }
+                event->accept();
+                return true;
+            }
+            handleZoomWindowTouch(touchEvent);
+            event->accept();
+            return true;
+        }
+        if (!isZoomWindowVisible())
+            m_panelTouchZone.clear();
+
+#if !defined(Q_OS_IOS)
+        // Laser pointer: a single finger paints temporary ink on non-iOS
+        // devices; two or more fingers keep the normal pan/zoom gesture.
+        // v52: on iPadOS a finger always pans/zooms so the laser behaves like
+        // every other pen tool (Apple Pencil only), and the touch handler
+        // receives the sequence directly.
+        if (m_currentTool == ToolType::Laser
+            && touchEvent->device()
+            && touchEvent->device()->type() != SN_TOUCHPAD_DEVICE_TYPE) {
+            const int pointCount = SN_TOUCH_POINTS(touchEvent).size();
+            if (pointCount <= 1) {
+                ensureLaserOverlay();
+                const QPointF pos = SN_TOUCH_POINTS(touchEvent).isEmpty()
+                    ? m_lastPointerPos
+                    : SN_TP_POS(SN_TOUCH_POINTS(touchEvent).first());
+                if (event->type() == QEvent::TouchBegin) {
+                    m_laserTouchActive = true;
+                    // Re-apply latest laser prefs before starting the stroke.
+                    syncLaserOverlayConfig();
+                    m_laserOverlay->beginStroke(pos);
+                } else if (event->type() == QEvent::TouchUpdate) {
+                    if (m_laserTouchActive) m_laserOverlay->moveStroke(pos);
+                } else if (event->type() == QEvent::TouchEnd
+                           || event->type() == QEvent::TouchCancel) {
+                    if (m_laserTouchActive) m_laserOverlay->endStroke();
+                    m_laserTouchActive = false;
+                }
+                event->accept();
+                return true;
+            }
+            // A pinch started while a laser stroke was in flight: end the
+            // stroke and hand the multi-touch sequence to the gesture handler.
+            if (m_laserTouchActive) {
+                m_laserOverlay->endStroke();
+                m_laserTouchActive = false;
+            }
+        }
+
+#endif // !Q_OS_IOS
+
         if (m_touchHandler && m_touchHandler->handleTouchEvent(touchEvent)) {
             return true;
         }
@@ -5400,7 +5848,10 @@ bool DocumentViewport::event(QEvent* event)
         }
         
         if (nge->gestureType() == Qt::EndNativeGesture) {
-            if (m_gesture.activeType == ViewportGestureState::Zoom) {
+            // Full-render zoom holds no gesture state; endZoomGesture() does
+            // settle-time housekeeping (cache capacity/preload/auto-layout).
+            if (s_zoomUsesFullRender
+                || m_gesture.activeType == ViewportGestureState::Zoom) {
                 endZoomGesture();
             }
             event->accept();
@@ -5428,6 +5879,81 @@ QPixmap DocumentViewport::lookupCachedPdfPage(const QString& sourceId, int pageI
         }
     }
     return QPixmap();  // Miss - caller decides whether to render synchronously
+}
+
+QPixmap DocumentViewport::lookupAnyCachedPdfPage(const QString& sourceId, int pageIndex,
+                                                 qreal* outDpi) const
+{
+    QMutexLocker locker(&m_pdfCacheMutex);
+    const PdfCacheEntry* best = nullptr;
+    for (const PdfCacheEntry& entry : m_pdfCache) {
+        if (entry.sourceId != sourceId || entry.pageIndex != pageIndex ||
+            entry.pixmap.isNull()) {
+            continue;
+        }
+        if (!best || entry.dpi > best->dpi) {
+            best = &entry;
+        }
+    }
+    if (!best) {
+        return QPixmap();
+    }
+    if (outDpi) {
+        *outDpi = best->dpi;
+    }
+    return best->pixmap;
+}
+
+void DocumentViewport::pruneStalePdfCacheDpi(qreal keepDpi)
+{
+    QMutexLocker locker(&m_pdfCacheMutex);
+    if (m_pdfCache.size() <= m_pdfCacheCapacity && m_pdfCache.size() <= 2) {
+        return;
+    }
+
+    QVector<PdfCacheEntry> kept;
+    QSet<QPair<QString, int>> seenPages;
+    for (const PdfCacheEntry& entry : m_pdfCache) {
+        const auto key = qMakePair(entry.sourceId, entry.pageIndex);
+        if (seenPages.contains(key)) {
+            continue;
+        }
+        seenPages.insert(key);
+
+        const PdfCacheEntry* exact = nullptr;
+        const PdfCacheEntry* fallback = nullptr;
+        qreal fallbackDistance = 0;
+        for (const PdfCacheEntry& candidate : m_pdfCache) {
+            if (candidate.sourceId != entry.sourceId ||
+                candidate.pageIndex != entry.pageIndex ||
+                candidate.pixmap.isNull()) {
+                continue;
+            }
+            const bool matches = (keepDpi > 0 && candidate.dpi > 0)
+                ? qFuzzyCompare(candidate.dpi, keepDpi)
+                : (candidate.dpi == keepDpi);
+            if (matches) {
+                exact = &candidate;
+            } else {
+                const qreal distance = qAbs(candidate.dpi - keepDpi);
+                if (!fallback || distance < fallbackDistance) {
+                    fallback = &candidate;
+                    fallbackDistance = distance;
+                }
+            }
+        }
+        if (exact) {
+            kept.append(*exact);
+        }
+        // Always keep one nearby DPI per page as a no-blank fallback while
+        // the settled high-DPI render is in flight.
+        if (fallback) {
+            kept.append(*fallback);
+        }
+    }
+    m_pdfCache = kept;
+    m_cachedDpi = keepDpi;
+    evictFurthestCacheEntries();
 }
 
 QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageIndex, qreal dpi)
@@ -5462,9 +5988,19 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
 #endif
     
     // Render the page (expensive operation - done outside mutex)
+    QElapsedTimer benchRenderTimer;
+    if (m_benchMode) {
+        benchRenderTimer.start();
+    }
     QImage pdfImage = m_document->renderPdfPageToImage(sourceId, pageIndex, dpi);
+    if (m_benchMode) {
+        m_benchPdfRenderNs += benchRenderTimer.nsecsElapsed();
+        m_benchPdfRenders += 1;
+    }
     if (pdfImage.isNull()) {
-        return QPixmap();
+        // Never blank the PDF background: fall back to any already-rendered
+        // DPI of this page while the requested resolution fails/retries.
+        return lookupAnyCachedPdfPage(sourceId, pageIndex);
     }
 
     // Apply HSL lightness inversion for PDF dark mode
@@ -5476,26 +6012,90 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
         DarkModeUtils::invertImageLightness(pdfImage, imgRegions);
     }
     
-    m_document->trimPdfStore();
-    
+    // Throttle MuPDF store shrinking: calling fz_shrink_store(m_ctx, 0) after
+    // every single zoom frame throws away decoded images/glyphs and makes
+    // consecutive renders much slower (especially on iPad Air).
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (nowMs - m_lastPdfStoreTrimMs >= 1500) {
+        m_document->trimPdfStore();
+        m_lastPdfStoreTrimMs = nowMs;
+    }
+
     QPixmap pixmap = QPixmap::fromImage(pdfImage);
     
-    // Add to cache (thread-safe)
-    QMutexLocker locker(&m_pdfCacheMutex);
-    
-    // Double-check it wasn't added by another thread while we were rendering
-    for (const PdfCacheEntry& entry : m_pdfCache) {
-        if (entry.matches(sourceId, pageIndex, dpi)) {
-            return entry.pixmap;  // Another thread added it
+    // If another render of the same (page, dpi) finished first, keep its
+    // pixmap. Otherwise insert ours through the shared retention policy.
+    {
+        QMutexLocker locker(&m_pdfCacheMutex);
+        for (const PdfCacheEntry& entry : m_pdfCache) {
+            if (entry.matches(sourceId, pageIndex, dpi)) {
+                return entry.pixmap;  // Another thread added it
+            }
         }
     }
-    
+    insertPdfCacheEntry(sourceId, pageIndex, dpi, pixmap);
+    return pixmap;
+}
+
+// ===== Async PDF raster upgrade (v48) =====
+
+QString DocumentViewport::asyncPdfKey(const QString& sourceId, int pageIndex, qreal dpi)
+{
+    // dpi is always one of a small set of values (96, 120, 144, 168, up to
+    // 300), so two decimals is plenty to keep keys stable and unique.
+    return sourceId + QLatin1Char('|') + QString::number(pageIndex)
+         + QLatin1Char('|') + QString::number(dpi, 'f', 2);
+}
+
+void DocumentViewport::insertPdfCacheEntry(const QString& sourceId, int pageIndex,
+                                           qreal dpi, const QPixmap& pixmap)
+{
+    if (pixmap.isNull()) {
+        return;
+    }
+    QMutexLocker locker(&m_pdfCacheMutex);
+
+    // Exact frame already present: nothing to do.
+    for (const PdfCacheEntry& entry : m_pdfCache) {
+        if (entry.matches(sourceId, pageIndex, dpi)) {
+            return;
+        }
+    }
+
     PdfCacheEntry entry;
     entry.sourceId = sourceId;
     entry.pageIndex = pageIndex;
     entry.dpi = dpi;
     entry.pixmap = pixmap;
-    
+
+    // Keep at most one stale-DPI fallback per page so multiple zoom levels
+    // of the same page do not crowd out other visible pages (each pixmap is
+    // large at high zoom).
+    int keepFallbackIndex = -1;
+    qreal bestDistance = 0;
+    for (int i = 0; i < m_pdfCache.size(); ++i) {
+        const PdfCacheEntry& e = m_pdfCache[i];
+        if (e.sourceId == sourceId && e.pageIndex == pageIndex &&
+            !e.matches(sourceId, pageIndex, dpi) && !e.pixmap.isNull()) {
+            const qreal dist = qAbs(e.dpi - dpi);
+            if (keepFallbackIndex < 0 || dist < bestDistance
+                || (qFuzzyCompare(dist + 1.0, bestDistance + 1.0)
+                    && e.dpi > m_pdfCache[keepFallbackIndex].dpi)) {
+                keepFallbackIndex = i;
+                bestDistance = dist;
+            }
+        }
+    }
+    const bool keepFallback = (m_pdfCache.size() < m_pdfCacheCapacity);
+    for (int i = m_pdfCache.size() - 1; i >= 0; --i) {
+        const PdfCacheEntry& e = m_pdfCache[i];
+        if (e.sourceId == sourceId && e.pageIndex == pageIndex &&
+            !e.matches(sourceId, pageIndex, dpi)) {
+            if (keepFallback && i == keepFallbackIndex) continue;
+            m_pdfCache.removeAt(i);
+        }
+    }
+
     // If cache is full, evict the page FURTHEST from current page (smart eviction)
     // This prevents evicting pages we're about to need (like the next visible page)
     if (m_pdfCache.size() >= m_pdfCacheCapacity) {
@@ -5510,11 +6110,92 @@ QPixmap DocumentViewport::getCachedPdfPage(const QString& sourceId, int pageInde
         }
         m_pdfCache.removeAt(evictIndex);
     }
-    
+
     m_pdfCache.append(entry);
     m_cachedDpi = dpi;
-    
-    return pixmap;
+}
+
+void DocumentViewport::requestAsyncPdfRender(const QString& sourceId, int pageIndex, qreal dpi)
+{
+    if (!m_document || !qIsFinite(dpi) || dpi <= 0.0) {
+        return;
+    }
+    const QString key = asyncPdfKey(sourceId, pageIndex, dpi);
+    if (m_pendingAsyncPdf.contains(key)) {
+        return;
+    }
+    // Exact frame already cached (e.g. it arrived while we were deciding).
+    if (!lookupCachedPdfPage(sourceId, pageIndex, dpi).isNull()) {
+        return;
+    }
+
+    const QString pdfPath = m_document->pdfPathForSource(sourceId);
+    if (pdfPath.isEmpty()) {
+        return;
+    }
+    const int renderPageNum = m_document->resolveSourcePageIndex(sourceId, pageIndex);
+    if (renderPageNum < 0) {
+        return;
+    }
+
+    // Snapshot the rendering options and generations at request time. Dark
+    // mode inversion and image-region masking run in the worker thread: both
+    // only touch the worker's own QImage and its own thread-local provider,
+    // so the GUI thread never pays for them when the result lands.
+    const bool applyDarkInvert = m_isDarkMode && m_pdfDarkModeEnabled;
+    const bool maskImages = applyDarkInvert && !m_skipImageMasking;
+    const quint64 docGen = m_documentGeneration;
+    const quint64 cacheEpoch = m_pdfCacheEpoch;
+
+    auto* watcher = new QFutureWatcher<QImage>(this);
+    m_pendingAsyncPdf.insert(key);
+    m_activePdfWatchers.append(watcher);
+
+    connect(watcher, &QFutureWatcher<QImage>::finished, this,
+            [this, watcher, key, sourceId, pageIndex, dpi, docGen, cacheEpoch]() {
+        m_activePdfWatchers.removeOne(watcher);
+        m_pendingAsyncPdf.remove(key);
+        QImage pdfImage;
+        if (!watcher->isCanceled()) {
+            pdfImage = watcher->result();
+        }
+        delete watcher;
+
+        if (pdfImage.isNull() || !m_document) {
+            return;
+        }
+        if (docGen != m_documentGeneration || cacheEpoch != m_pdfCacheEpoch) {
+            return;  // Document switched or cache invalidated meanwhile
+        }
+
+        // QPixmap::fromImage must happen on the GUI thread (one blit, no
+        // MuPDF work). Cache insertion takes the mutex itself.
+        insertPdfCacheEntry(sourceId, pageIndex, dpi, QPixmap::fromImage(pdfImage));
+        // Repaint so the sharper frame replaces the scaled fallback.
+        update();
+    });
+
+    QFuture<QImage> future = QtConcurrent::run(
+        [renderPageNum, dpi, pdfPath, applyDarkInvert, maskImages]() -> QImage {
+            ThreadPdfCache& cache = s_threadPdfCache.localData();
+            PdfProvider* threadPdf = cache.getOrCreate(pdfPath);
+            if (!threadPdf || !threadPdf->isValid()) {
+                return QImage();
+            }
+            QImage result = threadPdf->renderPageToImage(renderPageNum, dpi);
+            if (result.isNull()) {
+                return result;
+            }
+            if (applyDarkInvert) {
+                QVector<QRect> imgRegions;
+                if (maskImages) {
+                    imgRegions = threadPdf->imageRegions(renderPageNum, dpi);
+                }
+                DarkModeUtils::invertImageLightness(result, imgRegions);
+            }
+            return result;
+        });
+    watcher->setFuture(future);
 }
 
 void DocumentViewport::preloadPdfCache()
@@ -5576,6 +6257,9 @@ void DocumentViewport::doAsyncPdfPreload()
             }
             if (alreadyCached) {
                 continue;
+            }
+            if (m_pendingAsyncPdf.contains(asyncPdfKey(sourceId, pdfPageNum, dpi))) {
+                continue;  // Already being rendered by the zoom/paint upgrade path
             }
             
             QString path = m_document->pdfPathForSource(sourceId);
@@ -5736,6 +6420,8 @@ void DocumentViewport::invalidatePdfCache()
     for (QFutureWatcher<QImage>* watcher : m_activePdfWatchers) {
         watcher->cancel();
     }
+    // Any render that was already running must not reseed the fresh cache.
+    ++m_pdfCacheEpoch;
     
     // Thread-safe cache clear
     QMutexLocker locker(&m_pdfCacheMutex);
@@ -5750,6 +6436,9 @@ void DocumentViewport::invalidatePdfCache()
 
 void DocumentViewport::invalidatePdfCachePage(const QString& sourceId, int pageIndex)
 {
+    // In-flight renders of this page started before the invalidation must not
+    // land in the cache afterwards.
+    ++m_pdfCacheEpoch;
     // Thread-safe page removal
     QMutexLocker locker(&m_pdfCacheMutex);
     m_pdfCache.erase(
@@ -6241,6 +6930,74 @@ PointerEvent DocumentViewport::tabletToPointerEvent(QTabletEvent* event, Pointer
 
 void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
 {
+    // v56/v57: track the Apple Pencil contact across the whole event pipeline
+    // (page, Zoom Box, and forwarded panel events). Fingers are ignored while
+    // it is down (palm rejection), and any running finger gesture is cancelled
+    // cleanly so it cannot resume with stale state after the Pencil lifts.
+    if (pe.source == PointerEvent::Stylus) {
+        if (pe.type == PointerEvent::Press) {
+            cancelZoomWindowTouchGesture();
+            // A fresh press also abandons any pan/drag whose Release never
+            // arrived (the previous sequence can no longer be continued).
+            m_zoomPencilTapPending = false;
+            if (m_zoomStylusPanActive) {
+                m_zoomStylusPanActive = false;
+                if (m_zoomStylusPanDragging) {
+                    m_zoomStylusPanDragging = false;
+                    if (m_gesture.isActive()
+                        && m_gesture.activeType == ViewportGestureState::Pan)
+                        endPanGesture();
+                }
+                m_pointerActive = false;
+                m_activeSource = PointerEvent::Unknown;
+            }
+            if (m_zoomBoxHandleDragging) {
+                m_zoomBoxHandleDragging = false;
+                m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+            }
+            m_stylusContactActive = true;
+        } else if (pe.type == PointerEvent::Release) {
+            m_stylusContactActive = false;
+        }
+    }
+
+    // Laser is temporary presentation ink: route it to its own overlay before
+    // any document/drawing state is touched. It never enters a layer, the undo
+    // stack, or the document. Pointer positions stay in viewport coordinates,
+    // which is exactly what the overlay paints in.
+    if (m_currentTool == ToolType::Laser) {
+#ifdef Q_OS_IOS
+        // v52: iPadOS touch-synthesized mouse events must not paint laser ink;
+        // only Apple Pencil's tablet sequence drives the laser on iPadOS.
+        if (pe.source != PointerEvent::Stylus)
+            return;
+#endif
+        // v53/v57: while the Zoom Window is open the page takes no ink at all;
+        // laser strokes come only from the bottom Zoom Window panel. On the
+        // page the Apple Pencil still drags/resizes the Zoom Box, taps to
+        // re-centre it and pans the page under any tool, the laser included.
+        if (!m_forwardingZoomWindowEvent && isZoomWindowVisible()) {
+            if (pe.source == PointerEvent::Stylus) {
+                if (pe.type == PointerEvent::Press) handlePointerPress(pe);
+                else if (pe.type == PointerEvent::Move) handlePointerMove(pe);
+                else handlePointerRelease(pe);
+            }
+            return;
+        }
+        ensureLaserOverlay();
+        if (pe.type == PointerEvent::Press) {
+            // Pick up any runtime setting change (mode, color, width, fade,
+            // clear-on-new-stroke) before starting the stroke.
+            syncLaserOverlayConfig();
+            m_laserOverlay->beginStroke(pe.viewportPos);
+        } else if (pe.type == PointerEvent::Move) {
+            m_laserOverlay->moveStroke(pe.viewportPos);
+        } else if (pe.type == PointerEvent::Release) {
+            m_laserOverlay->endStroke();
+        }
+        return;
+    }
+
     switch (pe.type) {
         case PointerEvent::Press:
             handlePointerPress(pe);
@@ -6257,7 +7014,61 @@ void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
 void DocumentViewport::handlePointerPress(const PointerEvent& pe)
 {
     if (!m_document) return;
-    
+
+    // v56: Zoom Window page gesture mode. Apple Pencil / a real mouse can
+    // move or resize the Zoom Box and, outside the box, drag the page just
+    // like a finger. Fingers are handled by the viewport's Zoom Window touch
+    // state machine (see event()): inside the box they move it, on a handle
+    // they resize it, outside they pan the page, two fingers pinch-zoom.
+    if (!m_forwardingZoomWindowEvent && isZoomWindowVisible()) {
+        bool allowManip = false;
+        if (pe.source == PointerEvent::Stylus) {
+            allowManip = true;
+        } else if (pe.source == PointerEvent::Mouse) {
+#ifdef Q_OS_IOS
+            // A finger can surface as a synthesized Mouse event; trust Mouse
+            // only when no real finger is touching. (The native counter now
+            // excludes the Apple Pencil, so a hovering/writing Pencil does not
+            // disable real pointer tests.)
+            allowManip = IOSTouchTracker::getNativeTouchCount() == 0;
+#else
+            allowManip = true;
+#endif
+        }
+        if (allowManip) {
+            const PageHit pressHit = viewportToPage(pe.viewportPos);
+            int handle = ZoomWindowLogic::HandleNone;
+            if (hitZoomWindowHandle(pe.viewportPos, handle)) {
+                m_zoomBoxHandle = handle;
+                m_zoomBoxHandleDragging = true;
+                m_zoomBoxDragStartPage = pressHit.pagePoint;
+                m_zoomBoxDragStartRect = m_zoomWindowState.box;
+                m_pointerActive = true;
+                m_activeSource = pe.source;
+                return;
+            }
+            if (touchGestureMode() != TouchGestureMode::Disabled) {
+                // v56/v57: outside the box a Pencil / mouse press either taps
+                // to re-centre the Zoom Box under the pointer or drags the
+                // page. The drag only begins once the movement passes the tap
+                // slop; until then (and up to 500 ms) the press stays a tap
+                // candidate so a tap never nudges the page.
+                m_zoomStylusPanActive = true;
+                m_zoomStylusPanDragging = false;
+                m_zoomStylusPanLastPos = pe.viewportPos;
+                m_zoomPencilTapPending = true;
+                m_zoomPencilTapViewport = pe.viewportPos;
+                m_zoomPencilTapHit = pressHit;
+                m_zoomPencilTapClock.restart();
+                m_pointerActive = true;
+                m_activeSource = pe.source;
+                m_lastPointerPos = pe.viewportPos;
+                return;
+            }
+        }
+        return;
+    }
+
     // A post-paste dismissal press swallows the rest of this contact: a
     // duplicate real-mouse press that some platforms deliver alongside the
     // tablet event would otherwise reach the restored drawing tool as a
@@ -6390,6 +7201,38 @@ void DocumentViewport::handlePointerMove(const PointerEvent& pe)
 {
     if (!m_document || !m_pointerActive) return;
     if (m_suppressUntilRelease) return;
+
+    if (m_zoomStylusPanActive) {
+        if (m_zoomPencilTapPending) {
+            const bool withinSlop =
+                QLineF(m_zoomPencilTapViewport, pe.viewportPos).length() <= 8.0;
+            const bool withinTime = m_zoomPencilTapClock.elapsed() <= 500;
+            if (withinSlop && withinTime) {
+                // Still a tap candidate: absorb jitter without panning.
+                m_lastPointerPos = pe.viewportPos;
+                return;
+            }
+            // It is a drag (or a long hold): abandon the tap and start the
+            // pan from the press point so the crossed movement is not lost.
+            m_zoomPencilTapPending = false;
+            m_zoomStylusPanDragging = true;
+            m_zoomStylusPanLastPos = m_zoomPencilTapViewport;
+            beginPanGesture();
+        }
+        const QPointF delta = pe.viewportPos - m_zoomStylusPanLastPos;
+        m_zoomStylusPanLastPos = pe.viewportPos;
+        m_lastPointerPos = pe.viewportPos;
+        QPointF panDelta = -delta / qMax(0.01, m_zoomLevel);
+        if (touchGestureMode() == TouchGestureMode::YAxisOnly)
+            panDelta.setX(0.0);
+        updatePanGesture(panDelta);
+        return;
+    }
+
+    if (m_zoomBoxHandleDragging) {
+        updateZoomWindowHandleDrag(pe.viewportPos);
+        return;
+    }
     
     // Store old position for cursor update
     QPointF oldPos = m_lastPointerPos;
@@ -6558,10 +7401,49 @@ void DocumentViewport::handlePointerMove(const PointerEvent& pe)
 void DocumentViewport::handlePointerRelease(const PointerEvent& pe)
 {
     if (!m_document) return;
-    
+
+    if (m_zoomStylusPanActive) {
+        const bool wasTap = m_zoomPencilTapPending
+            && QLineF(m_zoomPencilTapViewport, pe.viewportPos).length() <= 8.0
+            && m_zoomPencilTapClock.elapsed() <= 500;
+        const PageHit tapHit = m_zoomPencilTapHit;
+        m_zoomStylusPanActive = false;
+        m_zoomPencilTapPending = false;
+        if (m_zoomStylusPanDragging) {
+            m_zoomStylusPanDragging = false;
+            endPanGesture();
+        }
+        m_pointerActive = false;
+        m_activeSource = PointerEvent::Unknown;
+        m_lastPointerPos = pe.viewportPos;
+        if (wasTap)
+            placeZoomBoxAtTap(tapHit);
+        update();
+        return;
+    }
+
+    if (m_zoomBoxHandleDragging) {
+        m_zoomBoxHandleDragging = false;
+        m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+        m_pointerActive = false;
+        m_activeSource = PointerEvent::Unknown;
+        saveZoomWindowGeometry();
+        update();
+        return;
+    }
+
+    // Capture the eraser-pass state before commit/reset clears it.
+    const bool eraserPassEnded = (m_currentTool == ToolType::Eraser)
+                              && !m_hardwareEraserActive
+                              && m_pointerActive
+                              && !m_suppressUntilRelease
+                              && !m_offPagePanArmed;
+
     // Close the eraser's undo batch before any branch can return: the release
     // itself never erases, so this is the end of the pass.
     commitEraserGesture();
+    if (eraserPassEnded && !m_isDrawingEraserLasso)
+        emit eraserStrokeFinished();
 
     // End of a swallowed post-paste dismissal contact: just clean up.
     if (m_suppressUntilRelease) {
@@ -6601,6 +7483,8 @@ void DocumentViewport::handlePointerRelease(const PointerEvent& pe)
             m_lassoPath << m_lassoPath.first();
         }
         finalizeEraserLasso();
+        if (eraserPassEnded)
+            emit eraserStrokeFinished();
         
         m_isDrawingEraserLasso = false;
         m_eraserLassoPageIndex = -1;
@@ -6719,7 +7603,11 @@ void DocumentViewport::startStroke(const PointerEvent& pe)
         strokeThickness = m_penThickness;
         useFixedPressure = false;           // Pen uses pressure for thickness
     }
-    
+
+    // v56: brush width is always in page units. Ink written in the Zoom
+    // Window therefore has exactly the same on-page thickness as ink written
+    // directly on the page; the bottom panel simply magnifies it.
+
     // For edgeless mode, we don't require a page hit - we use document coordinates
     if (m_document->isEdgeless()) {
         m_isDrawing = true;
@@ -7592,6 +8480,28 @@ void DocumentViewport::handlePointerPress_ObjectSelect(const PointerEvent& pe)
         ? objectAtPoint(viewportToDocument(pe.viewportPos))
         : nullptr;
     m_contextMenuObjectId = alternateTarget ? alternateTarget->id : QString();
+
+    // Smart text tool: a plain left click on an existing text box edits it
+    // instead of stacking a new empty box on top. This is the common case of
+    // forgetting to switch back to the select tool. Right click / Ctrl+click
+    // remain the deliberate "force new box" escape hatch (see the policy
+    // helper). Only applies when the persistent mode is Create with Text as
+    // the insert type; every other tool/mode is untouched.
+    if (m_objectGestureActionMode == ObjectActionMode::Create
+        && m_objectInsertMode == ObjectInsertMode::Text) {
+        InsertedObject* hitText = objectAtPoint(viewportToDocument(pe.viewportPos));
+        const bool isTextBox = hitText
+            && hitText->type() == QLatin1String("textbox");
+        if (textPressEditsExistingBox(m_objectInsertMode, isTextBox,
+                                      m_objectGestureButton, pe.source,
+                                      pe.modifiers)) {
+            cancelObjectPointerGesture();
+            deselectAllObjects();
+            selectObject(hitText, false);
+            startInlineTextEdit(static_cast<TextBoxObject*>(hitText), false);
+            return;
+        }
+    }
 
     // The right mouse button temporarily uses the opposite action mode without
     // changing the persistent action-bar state.
@@ -9667,6 +10577,7 @@ void DocumentViewport::copySelectedObjects()
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         s_internalClipboardStamp = now + 1000;
         s_internalCopyEchoGuardUntil = now + 1000;
+        s_internalCopyEchoText = plainText;
         // Strokes and objects share one internal stamp; a fresh object copy
         // supersedes any previously copied strokes (and vice versa).
         s_clipboard.clear();
@@ -10305,6 +11216,1165 @@ void DocumentViewport::ensureTextBoxFormatBar()
             this, &DocumentViewport::commitInlineTextEdit);
 }
 
+void DocumentViewport::ensureInlineTextBoxEditor()
+{
+    if (m_inlineTextBoxEditor)
+        return;
+    m_inlineTextBoxEditor = new InlineTextBoxEditor(this);
+    connect(m_inlineTextBoxEditor,
+            &InlineTextBoxEditor::sourceChanged,
+            this, &DocumentViewport::handleInlineTextSourceChanged);
+    connect(m_inlineTextBoxEditor,
+            &InlineTextBoxEditor::commitRequested,
+            this, &DocumentViewport::commitInlineTextEdit);
+    connect(m_inlineTextBoxEditor,
+            &InlineTextBoxEditor::cancelRequested,
+            this, &DocumentViewport::cancelInlineTextEdit);
+}
+
+void DocumentViewport::syncLaserOverlayConfig()
+{
+    if (!m_laserOverlay)
+        return;
+    // Re-read the app-wide static config every time. The control panel calls
+    // setLaserConfig() at runtime (e.g. toggling "Clear previous trail when a
+    // new stroke starts"), and the overlay must not keep a stale copy.
+    LaserOverlay::Config cfg;
+    cfg.mode = s_laserConfig.mode == 1
+        ? LaserOverlay::Mode::Dot : LaserOverlay::Mode::Trail;
+    cfg.color = LaserOverlay::colorForIndex(s_laserConfig.colorIndex);
+    cfg.width = LaserOverlay::clampWidth(s_laserConfig.width);
+    cfg.fadeMs = LaserOverlay::normalizeFadeMs(s_laserConfig.fadeSeconds);
+    cfg.clearOnNextStroke = s_laserConfig.clearOnNextStroke;
+    m_laserOverlay->setConfig(cfg);
+}
+
+void DocumentViewport::ensureLaserOverlay()
+{
+    if (m_laserOverlay)
+        return;
+    m_laserOverlay = new LaserOverlay(this);
+    m_laserOverlay->setGeometry(rect());
+    m_laserOverlay->raise();
+    syncLaserOverlayConfig();
+    // Beam data lives in the overlay but is painted by THIS viewport's painter
+    // (see paintEvent). Any beam change asks the viewport to repaint only the
+    // area the old and new beams cover (prev -> new), so the cached base frame
+    // is blitted and the document is not re-rendered per laser sample.
+    connect(m_laserOverlay, &LaserOverlay::repaintNeeded,
+            this, [this]() {
+        QRect now;
+        if (m_laserOverlay && m_laserOverlay->hasBeams()) {
+            now = m_laserOverlay->beamsBoundingRect()
+                      .toAlignedRect().intersected(rect());
+        }
+        QRect dirty;
+        if (now.isEmpty()) dirty = m_laserLastBounds;
+        else if (m_laserLastBounds.isEmpty()) dirty = now;
+        else dirty = now.united(m_laserLastBounds);
+        m_laserLastBounds = now;
+        if (dirty.isEmpty()) {
+            // No visible beam before or after (e.g. off-screen): nothing to erase.
+            if (isZoomWindowVisible() && m_zoomWindowPanel)
+                m_zoomWindowPanel->update();
+            return;
+        }
+        dirty = dirty.adjusted(-2, -2, 2, 2).intersected(rect());
+        if (dirty.isEmpty()) dirty = rect();
+        m_laserOnlyUpdate = true;
+        m_laserUpdateRect = dirty;
+        update(dirty);
+        if (isZoomWindowVisible() && m_zoomWindowPanel)
+            m_zoomWindowPanel->update();
+    });
+}
+
+void DocumentViewport::clearLaserOverlay()
+{
+    if (m_laserOverlay)
+        m_laserOverlay->clearAll();
+}
+
+// ============================================================================
+// v52: Zoom Window (magnified bottom handwriting panel)
+// ============================================================================
+
+void DocumentViewport::setZoomWindowVisible(bool visible)
+{
+    const QRect oldBoxDirty = zoomBoxDirtyRect();
+    const QRect oldPanelRect = (m_zoomWindowPanel && m_zoomWindowPanel->isVisible())
+        ? m_zoomWindowPanel->geometry() : QRect();
+    if (visible) {
+        if (!m_zoomWindowPanel) {
+            m_zoomWindowPanel = new ZoomWindowPanel(this, this);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::closed,
+                    this, [this]() { setZoomWindowVisible(false); });
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::newLineRequested,
+                    this, &DocumentViewport::zoomWindowNewLine);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::resetRequested,
+                    this, &DocumentViewport::zoomWindowResetBox);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::locateRequested,
+                    this, &DocumentViewport::zoomWindowLocate);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::panelFractionChanged,
+                    this, &DocumentViewport::setZoomWindowPanelFraction);
+            connect(m_zoomWindowPanel, &ZoomWindowPanel::autoAdvanceChanged,
+                    this, &DocumentViewport::setZoomWindowAutoAdvance);
+        }
+        if (!ZoomWindowLogic::isValid(m_zoomWindowState)
+            || m_zoomWindowState.pageIndex != m_currentPageIndex) {
+            qreal pageW = 0.0, pageH = 0.0, lineStep = 32.0;
+            Page* page = m_document ? m_document->page(m_currentPageIndex) : nullptr;
+            if (page) {
+                lineStep = qBound(8.0, qreal(page->lineSpacing), 256.0);
+                if (!m_document->isEdgeless()) {
+                    pageW = page->size.width();
+                    pageH = page->size.height();
+                }
+            }
+            m_zoomWindowState = ZoomWindowLogic::initialState(
+                m_currentPageIndex, pageW, pageH, lineStep,
+                ZoomWindowPanel::loadDefaultWidthFraction(),
+                ZoomWindowPanel::loadDefaultHeightFraction());
+            // Restore the last user-adjusted box (normalized page fractions).
+            QRectF frac;
+            if (ZoomWindowPanel::loadBoxFractions(&frac))
+                ZoomWindowLogic::applyBoxFractions(m_zoomWindowState, frac);
+        }
+        m_zoomWindowState.autoAdvance = ZoomWindowPanel::loadAutoAdvance();
+        m_zoomWindowPanelFraction = ZoomWindowPanel::loadPanelFraction();
+        m_zoomWindowPanel->setPanelFraction(m_zoomWindowPanelFraction);
+        ZoomWindowLogic::normalize(m_zoomWindowState);
+        ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+        cancelZoomWindowTouchGesture();
+        m_zoomBoxHandleDragging = false;
+        m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+        m_zoomStylusPanActive = false;
+        m_zoomStylusPanDragging = false;
+        m_zoomPencilTapPending = false;
+        m_panelTouchZone.clear();
+        syncZoomWindowState();
+        m_zoomWindowPanel->show();
+        m_zoomWindowPanel->raise();
+        layoutZoomWindowPanel();
+        emit zoomWindowVisibilityChanged(true);
+        // v60: only the Zoom Box area needs a viewport repaint; the opaque
+        // panel paints itself (no full-page re-render on show).
+        const QRect boxDirty = zoomBoxDirtyRect();
+        if (boxDirty.isEmpty() && oldBoxDirty.isEmpty()) update();
+        else update(QRegion(oldBoxDirty) + QRegion(boxDirty));
+    } else if (m_zoomWindowPanel) {
+        cancelZoomWindowTouchGesture();
+        m_panelTouchZone.clear();
+        if (m_zoomStylusPanActive) {
+            m_zoomStylusPanActive = false;
+            if (m_zoomStylusPanDragging) {
+                m_zoomStylusPanDragging = false;
+                endPanGesture();
+            }
+            m_pointerActive = false;
+            m_activeSource = PointerEvent::Unknown;
+        }
+        // v60: geometry is already persisted whenever the box/panel actually
+        // changes (drag end, reset, new line, pinch, panel fraction). Hiding is
+        // not a data change, so no synchronous QSettings write on hide.
+        m_zoomWindowPanel->hide();
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
+        m_zoomBoxHandleDragging = false;
+        m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+        m_zoomPencilTapPending = false;
+        m_stylusContactActive = false;
+        m_zoomBoxSyncedRect = QRect();
+        emit zoomWindowVisibilityChanged(false);
+        // v60: repaint only the exposed panel area + the vanished Zoom Box,
+        // instead of re-rendering the whole page on hide.
+        const QRect boxDirty = zoomBoxDirtyRect();
+        QRegion dirty(oldPanelRect);
+        dirty += QRegion(oldBoxDirty);
+        dirty += QRegion(boxDirty);
+        dirty &= QRegion(rect());
+        if (dirty.isEmpty()) update();
+        else update(dirty);
+    }
+}
+
+bool DocumentViewport::isZoomWindowVisible() const
+{
+    return m_zoomWindowPanel && m_zoomWindowPanel->isVisible();
+}
+
+void DocumentViewport::toggleZoomWindow()
+{
+    setZoomWindowVisible(!isZoomWindowVisible());
+}
+
+void DocumentViewport::setZoomWindowState(const ZoomWindowLogic::State& state)
+{
+    m_zoomWindowState = state;
+    ZoomWindowLogic::normalize(m_zoomWindowState);
+    ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+    syncZoomWindowState();
+}
+
+void DocumentViewport::syncZoomWindowState()
+{
+    // v60: repaint only the old and new Zoom Box rects (drag/resize/pan used
+    // to trigger a whole-viewport re-render per pointer move). Callers usually
+    // mutated m_zoomWindowState before calling, so the old rect comes from the
+    // last painted/synced box rect rather than from the current state.
+    const QRect before = m_zoomBoxSyncedRect;
+    if (m_zoomWindowPanel) {
+        m_zoomWindowPanel->setState(m_zoomWindowState);
+    }
+    emit zoomWindowStateChanged(m_zoomWindowState);
+    const QRect after = zoomBoxDirtyRect();
+    m_zoomBoxSyncedRect = after;
+    if (before.isEmpty() && after.isEmpty()) return;
+    update(QRegion(before) + QRegion(after));
+}
+
+void DocumentViewport::commitZoomWindowGeometry()
+{
+    saveZoomWindowGeometry();
+}
+
+// v57: the bottom panel's "定位 Pn" button scrolls the page so the mapped
+// Zoom Box sits in the middle of the part of the viewport that the panel does
+// NOT cover. The box itself (page, position, size, Auto) is left untouched.
+void DocumentViewport::zoomWindowLocate()
+{
+    if (!m_document || m_document->isEdgeless()) return;
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    const int pageIdx = m_zoomWindowState.pageIndex;
+    if (pageIdx < 0 || pageIdx >= m_document->pageCount()) return;
+
+    stopZoomTouchInertia();
+    cancelZoomWindowTouchGesture();
+    if (m_gesture.isActive()) {
+        if (m_gesture.activeType == ViewportGestureState::Zoom)
+            endZoomGesture();
+        else
+            endPanGesture();
+    }
+    if (m_zoomStylusPanActive) {
+        m_zoomStylusPanActive = false;
+        if (m_zoomStylusPanDragging) {
+            m_zoomStylusPanDragging = false;
+            if (m_gesture.isActive()
+                && m_gesture.activeType == ViewportGestureState::Pan)
+                endPanGesture();
+        }
+        m_pointerActive = false;
+        m_activeSource = PointerEvent::Unknown;
+    }
+    m_zoomPencilTapPending = false;
+
+    const qreal zoom = qMax(0.01, m_zoomLevel);
+    const QRectF boxDoc(pagePosition(pageIdx) + m_zoomWindowState.box.topLeft(),
+                        m_zoomWindowState.box.size());
+    qreal visibleH = height();
+    if (m_zoomWindowPanel && m_zoomWindowPanel->isVisible())
+        visibleH = m_zoomWindowPanel->geometry().top();
+    visibleH = qBound(qMin(80.0, qreal(height())), visibleH, qreal(height()));
+
+    const QPointF target(boxDoc.center().x() - (width() * 0.5) / zoom,
+                         boxDoc.center().y() - (visibleH * 0.5) / zoom);
+    m_panOffset = target;
+    clampPanOffset();
+
+    // Pin the current page to the mapped page instead of letting the
+    // viewport-centre heuristic re-target the Zoom Window to a neighbour.
+    if (m_currentPageIndex != pageIdx) {
+        m_currentPageIndex = pageIdx;
+        emit currentPageChanged(m_currentPageIndex);
+        emit undoAvailableChanged(canUndo());
+        emit redoAvailableChanged(canRedo());
+        if (m_currentTool == ToolType::Highlighter)
+            updateHighlighterCursor();
+    }
+    update();
+    emit panChanged(m_panOffset);
+    emitScrollFractions();
+    onScrollActivity(true);
+    syncZoomWindowState();
+}
+
+// v57: Palm rejection flag with self-healing on iOS. The viewport only sees
+// Pencil events routed through its own pipeline; if a Release lands on another
+// widget or is dropped, UIKit's native stylus count still tells us the Pencil
+// is off the glass, so fingers can never stay blocked until an app restart.
+bool DocumentViewport::isStylusContactActive()
+{
+    if (!m_stylusContactActive) return false;
+#ifdef Q_OS_IOS
+    if (IOSTouchTracker::isInstalled()
+        && IOSTouchTracker::getNativeStylusCount() == 0) {
+        notifyStylusContactEnded();
+        return false;
+    }
+#endif
+    return true;
+}
+
+void DocumentViewport::notifyStylusContactEnded()
+{
+    m_stylusContactActive = false;
+    m_zoomPencilTapPending = false;
+    if (m_zoomStylusPanActive) {
+        m_zoomStylusPanActive = false;
+        if (m_zoomStylusPanDragging) {
+            m_zoomStylusPanDragging = false;
+            if (m_gesture.isActive()
+                && m_gesture.activeType == ViewportGestureState::Pan)
+                endPanGesture();
+        }
+        m_pointerActive = false;
+        m_activeSource = PointerEvent::Unknown;
+    }
+    if (m_zoomBoxHandleDragging) {
+        m_zoomBoxHandleDragging = false;
+        m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+        saveZoomWindowGeometry();
+    }
+}
+
+// v57: centre the Zoom Box on the page point where the Apple Pencil tapped.
+// A tap on another visible page moves the mapping to that page, keeping the
+// box's page fractions so different page sizes scale alike.
+void DocumentViewport::placeZoomBoxAtTap(const PageHit& hit)
+{
+    if (!m_document || m_document->isEdgeless()) return;
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    if (!hit.valid()) return;
+    const int pageIdx = hit.pageIndex;
+    if (pageIdx < 0 || pageIdx >= m_document->pageCount()) return;
+    const QPointF point = hit.pagePoint;
+
+    if (pageIdx == m_zoomWindowState.pageIndex) {
+        m_zoomWindowState.box = ZoomWindowLogic::centeredBoxAt(m_zoomWindowState, point);
+        ZoomWindowLogic::normalize(m_zoomWindowState);
+        ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+        if (m_zoomWindowPanel)
+            m_zoomWindowPanel->setAdvanceHighlighted(false);
+        syncZoomWindowState();
+        saveZoomWindowGeometry();
+        return;
+    }
+
+    Page* page = m_document->page(pageIdx);
+    if (!page) return;
+    const qreal pageW = page->size.width();
+    const qreal pageH = page->size.height();
+    if (pageW <= 0.0 || pageH <= 0.0) return;
+
+    const QRectF frac = ZoomWindowLogic::boxFractions(m_zoomWindowState);
+    const bool autoAdvance = m_zoomWindowState.autoAdvance;
+    const qreal defW = m_zoomWindowState.defaultWidthFraction;
+    const qreal defH = m_zoomWindowState.defaultHeightFraction;
+    const qreal lineStep = qBound(8.0, qreal(page->lineSpacing), 256.0);
+
+    ZoomWindowLogic::State ns = ZoomWindowLogic::initialState(
+        pageIdx, pageW, pageH, lineStep, defW, defH);
+    ns.autoAdvance = autoAdvance;
+    QSizeF boxSize = ns.box.size();
+    if (frac.isValid())
+        boxSize = QSizeF(frac.width() * pageW, frac.height() * pageH);
+    ns.box = ZoomWindowLogic::centeredBoxWithSize(ns, boxSize, point);
+    ZoomWindowLogic::normalize(ns);
+    ZoomWindowLogic::clampBoxToPage(ns);
+    m_zoomWindowState = ns;
+
+    // A drag in flight on the old page belongs to the old mapping.
+    m_zoomBoxHandleDragging = false;
+    m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+    m_zoomPencilTapPending = false;
+    if (m_zoomWindowPanel)
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
+    syncZoomWindowState();
+    saveZoomWindowGeometry();
+}
+
+void DocumentViewport::layoutZoomWindowPanel()
+{
+    if (!m_zoomWindowPanel) return;
+    const qreal frac = ZoomWindowLogic::clampPanelFraction(m_zoomWindowPanelFraction);
+    int h = qRound(height() * frac);
+    h = qBound(qMin(120, height()), h, height());
+    m_zoomWindowPanel->setGeometry(0, height() - h, width(), h);
+    m_zoomWindowPanel->setPanelFraction(frac);
+}
+
+qreal DocumentViewport::zoomWindowPanelFraction() const
+{
+    return m_zoomWindowPanelFraction;
+}
+
+void DocumentViewport::setZoomWindowPanelFraction(qreal fraction)
+{
+    const qreal frac = ZoomWindowLogic::clampPanelFraction(fraction);
+    if (qAbs(frac - m_zoomWindowPanelFraction) < 0.0005) return;
+    m_zoomWindowPanelFraction = frac;
+    if (m_zoomWindowPanel) m_zoomWindowPanel->setPanelFraction(frac);
+    layoutZoomWindowPanel();
+    if (isZoomWindowVisible())
+        ZoomWindowPanel::savePanelFraction(frac);
+}
+
+void DocumentViewport::saveZoomWindowGeometry()
+{
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    const QRectF frac = ZoomWindowLogic::boxFractions(m_zoomWindowState);
+    if (frac.isValid())
+        ZoomWindowPanel::saveBoxFractions(frac);
+    ZoomWindowPanel::savePanelFraction(m_zoomWindowPanelFraction);
+}
+
+void DocumentViewport::zoomWindowNewLine()
+{
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    if (ZoomWindowLogic::newLine(m_zoomWindowState)) {
+        if (m_zoomWindowPanel)
+            m_zoomWindowPanel->setAdvanceHighlighted(false);
+        syncZoomWindowState();
+        saveZoomWindowGeometry();
+    } else if (m_zoomWindowPanel) {
+        m_zoomWindowPanel->showNotice(
+            tr("Page bottom: no room for another full window"));
+    }
+}
+
+void DocumentViewport::zoomWindowResetBox()
+{
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    // v55: pick up the latest user defaults from the Control Panel.
+    m_zoomWindowState.defaultWidthFraction =
+        ZoomWindowPanel::loadDefaultWidthFraction();
+    m_zoomWindowState.defaultHeightFraction =
+        ZoomWindowPanel::loadDefaultHeightFraction();
+    ZoomWindowLogic::resetBoxToDefault(m_zoomWindowState);
+    if (m_zoomWindowPanel)
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
+    syncZoomWindowState();
+    saveZoomWindowGeometry();
+    if (m_zoomWindowPanel)
+        m_zoomWindowPanel->showNotice(tr("Default Zoom Box restored"));
+}
+
+void DocumentViewport::setZoomWindowAutoAdvance(bool enabled)
+{
+    m_zoomWindowState.autoAdvance = enabled;
+    ZoomWindowPanel::saveAutoAdvance(enabled);
+    if (m_zoomWindowPanel) m_zoomWindowPanel->setAdvanceHighlighted(false);
+    syncZoomWindowState();
+}
+
+// v54: When finger scrolling turns to another page while the Zoom Window is
+// open, move the Zoom Box to the same normalized position on the new page
+// (and re-derive its line height from that page's size / ruling) instead of
+// leaving the window bound to the page that scrolled away.
+void DocumentViewport::retargetZoomWindowToCurrentPage()
+{
+    if (!m_document || m_document->isEdgeless()) return;
+    if (!isZoomWindowVisible()) return;
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    if (m_zoomWindowState.pageIndex == m_currentPageIndex) return;
+
+    Page* page = m_document->page(m_currentPageIndex);
+    if (!page) return;
+    const qreal pageW = page->size.width();
+    const qreal pageH = page->size.height();
+    if (pageW <= 0.0 || pageH <= 0.0) return;
+
+    const QRectF frac = ZoomWindowLogic::boxFractions(m_zoomWindowState);
+    const bool autoAdvance = m_zoomWindowState.autoAdvance;
+    const qreal defW = m_zoomWindowState.defaultWidthFraction;
+    const qreal defH = m_zoomWindowState.defaultHeightFraction;
+    const qreal lineStep = qBound(8.0, qreal(page->lineSpacing), 256.0);
+
+    m_zoomWindowState = ZoomWindowLogic::initialState(
+        m_currentPageIndex, pageW, pageH, lineStep, defW, defH);
+    m_zoomWindowState.autoAdvance = autoAdvance;
+    if (frac.isValid())
+        ZoomWindowLogic::applyBoxFractions(m_zoomWindowState, frac);
+    ZoomWindowLogic::normalize(m_zoomWindowState);
+    ZoomWindowLogic::clampBoxToPage(m_zoomWindowState);
+
+    // A drag that was in flight belongs to the old page.
+    m_zoomBoxHandleDragging = false;
+    m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+    m_zoomPencilTapPending = false;
+    if (m_zoomWindowPanel) m_zoomWindowPanel->setAdvanceHighlighted(false);
+    syncZoomWindowState();
+    update();
+}
+
+void DocumentViewport::forwardZoomWindowPointerEvent(const PointerEvent& pe)
+{
+    if (!m_zoomWindowPanel || !m_zoomWindowPanel->isVisible()) return;
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)) return;
+    if (pe.pageHit.pageIndex != m_zoomWindowState.pageIndex) return;
+
+    if (pe.type == PointerEvent::Press)
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
+
+    // Forwarded ink must bypass the page's Zoom Box handle hit-testing (the
+    // mapped point always lies inside the box) and go straight to the normal
+    // document stroke pipeline.
+    m_forwardingZoomWindowEvent = true;
+    handlePointerEvent(pe);
+    m_forwardingZoomWindowEvent = false;
+    // Repaint the magnified panel so newly inked strokes show up live in the
+    // Zoom Window (its paintEvent grabs the mapped page region).
+    m_zoomWindowPanel->update();
+
+    if (pe.type == PointerEvent::Move && m_pointerActive
+        && m_zoomWindowState.autoAdvance) {
+        m_zoomWindowPanel->setAdvanceHighlighted(
+            ZoomWindowLogic::isInBlueZone(pe.pageHit.pagePoint, m_zoomWindowState));
+    } else if (pe.type == PointerEvent::Release) {
+        bool atPageBottom = false;
+        if (m_zoomWindowState.autoAdvance
+            && ZoomWindowLogic::isInBlueZone(pe.pageHit.pagePoint, m_zoomWindowState)) {
+            // v53: advance only on pen-up, by the amount needed to bring the
+            // final ink point back to ~58% of the window (or wrap a full box).
+            if (ZoomWindowLogic::advanceForPagePoint(
+                    pe.pageHit.pagePoint, m_zoomWindowState, &atPageBottom)) {
+                syncZoomWindowState();
+                saveZoomWindowGeometry();
+            }
+        }
+        m_zoomWindowPanel->setAdvanceHighlighted(false);
+        if (atPageBottom)
+            m_zoomWindowPanel->showNotice(
+                tr("Page bottom: no room for another full window"));
+    }
+}
+
+
+namespace {
+// Points that are still down (Released points are excluded). Works for both
+// Qt5 and Qt6 through the project's SN_* compatibility macros. `posOffset`
+// translates the event's widget-local positions (when the event was
+// re-dispatched from another widget) into viewport coordinates.
+QVector<QPointF> zoomActiveTouchPositions(QTouchEvent* event,
+                                          const QPointF& posOffset = QPointF())
+{
+    QVector<QPointF> out;
+    const auto& pts = SN_TOUCH_POINTS(event);
+    out.reserve(pts.size());
+    for (const auto& pt : pts) {
+        if (pt.state() != SN_TP_RELEASED)
+            out.append(SN_TP_POS(pt) + posOffset);
+    }
+    return out;
+}
+} // namespace
+
+QPointF DocumentViewport::zoomWindowPagePoint(const QPointF& viewportPos) const
+{
+    const int pageIdx = ZoomWindowLogic::isValid(m_zoomWindowState)
+                            ? m_zoomWindowState.pageIndex
+                            : m_currentPageIndex;
+    return viewportToDocument(viewportPos) - pageToDocument(pageIdx, QPointF(0.0, 0.0));
+}
+
+void DocumentViewport::beginZoomTouchPan(const QPointF& viewportPos)
+{
+    stopZoomTouchInertia();
+    if (m_gesture.isActive()) {
+        if (m_gesture.activeType == ViewportGestureState::Zoom) endZoomGesture();
+        else endPanGesture();
+    }
+    m_zoomTouchMode = ZoomTouchMode::PagePan;
+    m_zoomTouchStartPos = viewportPos;
+    m_zoomTouchLastPos = viewportPos;
+    m_zoomTouchVelocitySamples.clear();
+    m_zoomTouchPanClock.restart();
+    beginPanGesture();
+}
+
+void DocumentViewport::updateZoomTouchPan(const QPointF& viewportPos)
+{
+    if (m_zoomTouchMode != ZoomTouchMode::PagePan) return;
+    const QPointF delta = viewportPos - m_zoomTouchLastPos;
+    if (delta.isNull()) return;
+    m_zoomTouchLastPos = viewportPos;
+    QPointF panDelta = -delta / qMax(0.01, m_zoomLevel);
+    if (touchGestureMode() == TouchGestureMode::YAxisOnly)
+        panDelta.setX(0.0);
+    updatePanGesture(panDelta);
+    const qint64 dt = qMax<qint64>(1, m_zoomTouchPanClock.restart());
+    m_zoomTouchVelocitySamples.append(panDelta / static_cast<qreal>(dt));
+    while (m_zoomTouchVelocitySamples.size() > 5)
+        m_zoomTouchVelocitySamples.removeFirst();
+}
+
+void DocumentViewport::endZoomTouchPan(bool allowInertia)
+{
+    if (m_zoomTouchMode != ZoomTouchMode::PagePan) return;
+    m_zoomTouchMode = ZoomTouchMode::None;
+    if (allowInertia && !m_zoomTouchVelocitySamples.isEmpty()) {
+        QPointF avg(0.0, 0.0);
+        for (const QPointF& v : m_zoomTouchVelocitySamples) avg += v;
+        avg /= static_cast<qreal>(m_zoomTouchVelocitySamples.size());
+        const qreal speed = QLineF(QPointF(0.0, 0.0), avg).length();
+        m_zoomTouchVelocitySamples.clear();
+        if (speed > 0.05) {
+            m_zoomTouchInertiaVelocity = avg;
+            if (m_zoomTouchInertiaTimer) m_zoomTouchInertiaTimer->start();
+            return;
+        }
+    }
+    m_zoomTouchVelocitySamples.clear();
+    endPanGesture();
+}
+
+void DocumentViewport::stepZoomTouchInertia()
+{
+    if (m_zoomTouchMode != ZoomTouchMode::None) {
+        stopZoomTouchInertia();
+        return;
+    }
+    m_zoomTouchInertiaVelocity *= 0.92;
+    const qreal speed = QLineF(QPointF(0.0, 0.0), m_zoomTouchInertiaVelocity).length();
+    updatePanGesture(m_zoomTouchInertiaVelocity * 16.0);
+    if (speed <= 0.05) {
+        stopZoomTouchInertia();
+        endPanGesture();
+    }
+}
+
+void DocumentViewport::stopZoomTouchInertia()
+{
+    if (m_zoomTouchInertiaTimer && m_zoomTouchInertiaTimer->isActive())
+        m_zoomTouchInertiaTimer->stop();
+    m_zoomTouchInertiaVelocity = QPointF(0.0, 0.0);
+}
+
+void DocumentViewport::beginZoomTouchPinch(const QPointF& p1, const QPointF& p2)
+{
+    stopZoomTouchInertia();
+    if (m_gesture.isActive()) {
+        if (m_gesture.activeType == ViewportGestureState::Pan) endPanGesture();
+        else if (m_gesture.activeType == ViewportGestureState::Zoom) endZoomGesture();
+    }
+    const QPointF centroid = (p1 + p2) * 0.5;
+    const qreal dist = qMax(1.0, QLineF(p1, p2).length());
+    m_zoomTouchMode = ZoomTouchMode::Pinch;
+    m_zoomTouchPinchInitDist = dist;
+    m_zoomTouchPinchLastDist = dist;
+    m_zoomTouchPinchSmoothed = 1.0;
+    m_zoomTouchPinchActivated = false;
+    m_zoomTouchVelocitySamples.clear();
+    beginZoomGesture(centroid);
+}
+
+void DocumentViewport::updateZoomTouchPinch(const QPointF& p1, const QPointF& p2)
+{
+    if (m_zoomTouchMode != ZoomTouchMode::Pinch) return;
+    const QPointF centroid = (p1 + p2) * 0.5;
+    const qreal dist = qMax(1.0, QLineF(p1, p2).length());
+    if (!m_zoomTouchPinchActivated && m_zoomTouchPinchInitDist > 0.01) {
+        if (qAbs(dist - m_zoomTouchPinchInitDist) / m_zoomTouchPinchInitDist > 0.10)
+            m_zoomTouchPinchActivated = true;
+    }
+    qreal target = 1.0;
+    if (m_zoomTouchPinchActivated && m_zoomTouchPinchLastDist > 0.01) {
+        const qreal raw = dist / m_zoomTouchPinchLastDist;
+        if (qAbs(raw - 1.0) > 0.007) target = raw;
+    }
+    m_zoomTouchPinchSmoothed = m_zoomTouchPinchSmoothed * 0.6 + target * 0.4;
+    m_zoomTouchPinchLastDist = dist;
+    updateZoomGesture(m_zoomTouchPinchSmoothed, centroid);
+}
+
+void DocumentViewport::endZoomTouchPinch()
+{
+    if (m_zoomTouchMode != ZoomTouchMode::Pinch) return;
+    m_zoomTouchMode = ZoomTouchMode::None;
+    endZoomGesture();
+}
+
+void DocumentViewport::beginZoomBoxTouchDrag(const QPointF& viewportPos, int handle)
+{
+    if (handle == ZoomWindowLogic::HandleNone) return;
+    stopZoomTouchInertia();
+    if (m_gesture.isActive() && m_gesture.activeType == ViewportGestureState::Pan)
+        endPanGesture();
+    m_zoomTouchMode = (handle == ZoomWindowLogic::HandleMove)
+                          ? ZoomTouchMode::BoxMove : ZoomTouchMode::BoxResize;
+    m_zoomTouchBoxHandle = handle;
+    m_zoomTouchBoxStartRect = m_zoomWindowState.box;
+    m_zoomTouchBoxStartPage = zoomWindowPagePoint(viewportPos);
+    m_zoomTouchStartPos = viewportPos;
+    m_zoomTouchBoxCommitted = false;
+}
+
+void DocumentViewport::updateZoomBoxTouchDrag(const QPointF& viewportPos)
+{
+    if (m_zoomTouchMode != ZoomTouchMode::BoxMove
+        && m_zoomTouchMode != ZoomTouchMode::BoxResize)
+        return;
+    if (!m_zoomTouchBoxCommitted) {
+        if (QLineF(m_zoomTouchStartPos, viewportPos).length() < 5.0)
+            return;
+        m_zoomTouchBoxCommitted = true;
+    }
+    const QPointF diff = zoomWindowPagePoint(viewportPos) - m_zoomTouchBoxStartPage;
+    QRectF nb;
+    if (m_zoomTouchBoxHandle == ZoomWindowLogic::HandleMove) {
+        ZoomWindowLogic::movedBox(m_zoomWindowState, m_zoomTouchBoxStartRect,
+                                  diff.x(), diff.y(), &nb);
+    } else {
+        nb = ZoomWindowLogic::resizedBox(m_zoomWindowState,
+                                         m_zoomTouchBoxHandle,
+                                         m_zoomTouchBoxStartRect,
+                                         diff.x(), diff.y());
+    }
+    m_zoomWindowState.box = nb;
+    syncZoomWindowState();
+}
+
+void DocumentViewport::endZoomBoxTouchDrag(bool save)
+{
+    if (m_zoomTouchMode != ZoomTouchMode::BoxMove
+        && m_zoomTouchMode != ZoomTouchMode::BoxResize)
+        return;
+    const bool wasCommitted = m_zoomTouchBoxCommitted;
+    m_zoomTouchMode = ZoomTouchMode::None;
+    m_zoomTouchBoxHandle = ZoomWindowLogic::HandleNone;
+    m_zoomTouchBoxCommitted = false;
+    if (save && wasCommitted) saveZoomWindowGeometry();
+}
+
+void DocumentViewport::cancelZoomWindowTouchGesture()
+{
+    const bool hadPan = (m_zoomTouchMode == ZoomTouchMode::PagePan)
+        || (m_zoomTouchInertiaTimer && m_zoomTouchInertiaTimer->isActive());
+    if (m_zoomTouchMode == ZoomTouchMode::BoxMove
+        || m_zoomTouchMode == ZoomTouchMode::BoxResize) {
+        endZoomBoxTouchDrag(true);
+    } else if (m_zoomTouchMode == ZoomTouchMode::Pinch) {
+        endZoomTouchPinch();
+    }
+    stopZoomTouchInertia();
+    if (hadPan && m_gesture.isActive()
+        && m_gesture.activeType == ViewportGestureState::Pan) {
+        endPanGesture();
+    }
+    if (m_zoomTouchMode == ZoomTouchMode::PagePan)
+        m_zoomTouchMode = ZoomTouchMode::None;
+    m_zoomTouchMode = ZoomTouchMode::None;
+    m_zoomTouchVelocitySamples.clear();
+}
+
+// v59: true when every active point in this event started inside the visible
+// Zoom Window panel. Qt's device-wide activePoints map (which never forgets
+// cancelled touches) can override the hit-test target with a stale point's
+// widget, so panel-originated fingers sometimes arrive at the viewport.
+bool DocumentViewport::shouldRouteZoomTouchToPanel(QTouchEvent* event)
+{
+    if (!event || !m_zoomWindowPanel || !m_zoomWindowPanel->isVisible())
+        return false;
+    const auto& rawPts = SN_TOUCH_POINTS(event);
+    QVector<TouchZoneSample> samples;
+    samples.reserve(rawPts.size());
+    for (const auto& pt : rawPts) {
+        samples.append(TouchZoneSample{pt.id(), SN_TP_POS(pt),
+                                       pt.state() == SN_TP_RELEASED});
+    }
+    const QRectF panelRect(m_zoomWindowPanel->geometry());
+    auto isPanelPoint = [&panelRect](const QPointF& viewportLocal) {
+        return panelRect.contains(viewportLocal);
+    };
+    const bool isCancel = event->type() == QEvent::TouchCancel;
+    const TouchZoneTracker::Decision d =
+        m_panelTouchZone.update(samples, isCancel, false, isPanelPoint);
+    if (isCancel)
+        return d.anyTrackedProxied;
+    return d.hasPoints && d.allProxied;
+}
+
+// v59: entry point for touch events ZoomWindowPanel re-dispatches because Qt
+// routed them to the panel while they belong to the page. `posOffset` maps the
+// event's panel-local coordinates into viewport coordinates.
+void DocumentViewport::handleProxiedPanelTouch(QTouchEvent* event,
+                                               const QPointF& posOffset)
+{
+    if (!event) return;
+
+    // Same post-show/foreground cooldown as event(): accept and drop.
+    if (m_touchCooldownActive) {
+        if (m_touchCooldownTimer.elapsed() < TOUCH_COOLDOWN_MS) {
+            event->accept();
+            return;
+        }
+        m_touchCooldownActive = false;
+    }
+
+    if (isZoomWindowVisible()
+        && touchGestureMode() != TouchGestureMode::Disabled) {
+        handleZoomWindowTouch(event, posOffset);
+        event->accept();
+        return;
+    }
+
+#if !defined(Q_OS_IOS)
+    // Mirror event()'s non-iOS finger-laser branch with mapped coordinates.
+    if (m_currentTool == ToolType::Laser && event->device()
+        && event->device()->type() != SN_TOUCHPAD_DEVICE_TYPE) {
+        const int pointCount = SN_TOUCH_POINTS(event).size();
+        if (pointCount <= 1) {
+            ensureLaserOverlay();
+            const QPointF pos = SN_TOUCH_POINTS(event).isEmpty()
+                ? m_lastPointerPos
+                : SN_TP_POS(SN_TOUCH_POINTS(event).first()) + posOffset;
+            if (event->type() == QEvent::TouchBegin) {
+                m_laserTouchActive = true;
+                syncLaserOverlayConfig();
+                m_laserOverlay->beginStroke(pos);
+            } else if (event->type() == QEvent::TouchUpdate) {
+                if (m_laserTouchActive) m_laserOverlay->moveStroke(pos);
+            } else if (event->type() == QEvent::TouchEnd
+                       || event->type() == QEvent::TouchCancel) {
+                if (m_laserTouchActive) m_laserOverlay->endStroke();
+                m_laserTouchActive = false;
+            }
+            event->accept();
+            return;
+        }
+        if (m_laserTouchActive) {
+            m_laserOverlay->endStroke();
+            m_laserTouchActive = false;
+        }
+    }
+#endif
+
+    if (m_touchHandler)
+        m_touchHandler->handleTouchEvent(event, posOffset);
+    event->accept();
+}
+
+bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event,
+                                             const QPointF& posOffset)
+{
+    const auto type = event->type();
+    const QVector<QPointF> pts = zoomActiveTouchPositions(event, posOffset);
+    int fingerCount = pts.size();
+    // v59: count only this viewport's own event points. The iOS native count
+    // includes fingers on the toolbar/panel/other widgets; letting it inflate
+    // fingerCount falsely triggered pinch/three-finger cancel and kept a
+    // Swallow state alive forever.
+
+    auto singlePos = [&](const QVector<QPointF>& qt) -> QPointF {
+        if (!qt.isEmpty()) return qt.first();
+#ifdef Q_OS_IOS
+        QPointF g;
+        if (IOSTouchTracker::getNativeTouchPosition(0, g))
+            return mapFromGlobal(g);
+#endif
+        return m_zoomTouchLastPos;
+    };
+    auto twoPos = [&](const QVector<QPointF>& qt, QPointF* a, QPointF* b) -> bool {
+        // v59: prefer the event's own points (already offset-corrected); the
+        // native fallback is only for the rare case Qt delivered fewer than
+        // two points, and native ordering may include non-page fingers.
+        if (qt.size() >= 2) {
+            *a = qt.at(0);
+            *b = qt.at(1);
+            return true;
+        }
+#ifdef Q_OS_IOS
+        const qint64 age = IOSTouchTracker::getTimeSinceLastTouch();
+        if (IOSTouchTracker::getNativeTouchCount() >= 2 && age >= 0 && age < 150) {
+            QPointF g1, g2;
+            if (IOSTouchTracker::getNativeTouchPositions(g1, g2)) {
+                *a = mapFromGlobal(g1);
+                *b = mapFromGlobal(g2);
+                return true;
+            }
+        }
+#endif
+        return false;
+    };
+
+    // TouchCancel always resets first: a cancelled sequence must never be
+    // left marked Swallow by the palm-rejection branch below.
+    if (type == QEvent::TouchCancel) {
+        cancelZoomWindowTouchGesture();
+        return true;
+    }
+
+    // Palm rejection: while the Apple Pencil is in contact the page ignores
+    // fingers entirely. Keep swallowing until every finger of that sequence
+    // has lifted so a palm cannot start panning the moment the Pencil lifts.
+    // isStylusContactActive() self-heals a lost Pencil Release on iOS.
+    if (isStylusContactActive()) {
+        cancelZoomWindowTouchGesture();
+        m_zoomTouchMode = (type == QEvent::TouchEnd && pts.isEmpty())
+                              ? ZoomTouchMode::None : ZoomTouchMode::Swallow;
+        return true;
+    }
+
+    if (type == QEvent::TouchBegin) {
+        if (m_zoomTouchMode == ZoomTouchMode::Swallow) {
+            // v57: recover from a swallowed sequence whose release was lost.
+            // Only when this new finger is the sole contact on the glass do
+            // we know the old palm/stylus sequence is gone; otherwise keep
+            // swallowing (multi-finger palm still landing).
+            // v59: judge by this viewport's own event points only; the global
+            // native count includes fingers elsewhere on screen and blocked
+            // recovery from Swallow.
+            const bool onlyThisFinger = pts.size() <= 1;
+            if (!onlyThisFinger)
+                return true;
+            m_zoomTouchMode = ZoomTouchMode::None;
+        }
+        if (fingerCount >= 3) {
+            cancelZoomWindowTouchGesture();
+            m_zoomTouchMode = ZoomTouchMode::Swallow;
+            return true;
+        }
+        if (fingerCount >= 2) {
+            if (m_zoomTouchMode == ZoomTouchMode::PagePan) {
+                stopZoomTouchInertia();
+                if (m_gesture.isActive()
+                    && m_gesture.activeType == ViewportGestureState::Pan)
+                    endPanGesture();
+                m_zoomTouchMode = ZoomTouchMode::None;
+            } else if (m_zoomTouchMode == ZoomTouchMode::BoxMove
+                       || m_zoomTouchMode == ZoomTouchMode::BoxResize) {
+                endZoomBoxTouchDrag(true);
+            }
+            QPointF a, b;
+            if (m_zoomTouchMode == ZoomTouchMode::Pinch) {
+                if (twoPos(pts, &a, &b)) updateZoomTouchPinch(a, b);
+            } else if (twoPos(pts, &a, &b)) {
+                beginZoomTouchPinch(a, b);
+            }
+            return true;
+        }
+        if (m_zoomTouchMode == ZoomTouchMode::None && fingerCount == 1) {
+            const QPointF pos = singlePos(pts);
+            int handle = ZoomWindowLogic::HandleNone;
+            if (hitZoomWindowHandle(pos, handle)) {
+                beginZoomBoxTouchDrag(pos, handle);
+            } else {
+                beginZoomTouchPan(pos);
+            }
+        }
+        return true;
+    }
+
+    if (type == QEvent::TouchUpdate) {
+        if (m_zoomTouchMode == ZoomTouchMode::Swallow) return true;
+        if (fingerCount >= 3) {
+            cancelZoomWindowTouchGesture();
+            m_zoomTouchMode = ZoomTouchMode::Swallow;
+            return true;
+        }
+        if (m_zoomTouchMode == ZoomTouchMode::Pinch) {
+            if (fingerCount < 2) {
+                endZoomTouchPinch();
+                if (fingerCount == 1) beginZoomTouchPan(singlePos(pts));
+            } else {
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) updateZoomTouchPinch(a, b);
+            }
+            return true;
+        }
+        if (m_zoomTouchMode == ZoomTouchMode::PagePan) {
+            if (fingerCount >= 2) {
+                stopZoomTouchInertia();
+                if (m_gesture.isActive()
+                    && m_gesture.activeType == ViewportGestureState::Pan)
+                    endPanGesture();
+                m_zoomTouchMode = ZoomTouchMode::None;
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) beginZoomTouchPinch(a, b);
+            } else {
+                updateZoomTouchPan(singlePos(pts));
+            }
+            return true;
+        }
+        if (m_zoomTouchMode == ZoomTouchMode::BoxMove
+            || m_zoomTouchMode == ZoomTouchMode::BoxResize) {
+            if (fingerCount >= 2) {
+                endZoomBoxTouchDrag(true);
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) beginZoomTouchPinch(a, b);
+            } else {
+                updateZoomBoxTouchDrag(singlePos(pts));
+            }
+            return true;
+        }
+        // A single-finger sequence whose TouchBegin was lost: adopt it.
+        if (m_zoomTouchMode == ZoomTouchMode::None && fingerCount == 1) {
+            const QPointF pos = singlePos(pts);
+            int handle = ZoomWindowLogic::HandleNone;
+            if (hitZoomWindowHandle(pos, handle)) {
+                beginZoomBoxTouchDrag(pos, handle);
+            } else {
+                beginZoomTouchPan(pos);
+            }
+        }
+        return true;
+    }
+
+    if (type == QEvent::TouchEnd) {
+        if (m_zoomTouchMode == ZoomTouchMode::Swallow) {
+            // Release is judged by this viewport's own touch points, not the
+            // global native count (which includes fingers on the toolbar).
+            if (pts.isEmpty()) m_zoomTouchMode = ZoomTouchMode::None;
+            return true;
+        }
+        if (m_zoomTouchMode == ZoomTouchMode::Pinch) {
+            // v57: decide by this viewport's own remaining touch points, not
+            // the global native count (fingers on the panel/toolbar inflate
+            // it), so a gesture always ends when the page fingers lift.
+            if (pts.size() >= 2) {
+                QPointF a, b;
+                if (twoPos(pts, &a, &b)) updateZoomTouchPinch(a, b);
+            } else {
+                endZoomTouchPinch();
+                if (!pts.isEmpty()) beginZoomTouchPan(singlePos(pts));
+            }
+            return true;
+        }
+        if (m_zoomTouchMode == ZoomTouchMode::PagePan) {
+            if (!pts.isEmpty()) {
+                updateZoomTouchPan(singlePos(pts));
+            } else {
+                endZoomTouchPan(true);
+            }
+            return true;
+        }
+        if (m_zoomTouchMode == ZoomTouchMode::BoxMove
+            || m_zoomTouchMode == ZoomTouchMode::BoxResize) {
+            if (!pts.isEmpty()) {
+                updateZoomBoxTouchDrag(singlePos(pts));
+            } else {
+                endZoomBoxTouchDrag(true);
+            }
+            return true;
+        }
+        m_zoomTouchMode = ZoomTouchMode::None;
+        return true;
+    }
+    return true;
+}
+
+QRectF DocumentViewport::zoomWindowBoxRectViewport() const
+{
+    if (!ZoomWindowLogic::isValid(m_zoomWindowState)
+        || !m_document || m_document->isEdgeless()) {
+        return QRectF();
+    }
+    const QPointF tl = pageToViewport(
+        m_zoomWindowState.pageIndex, m_zoomWindowState.box.topLeft());
+    return QRectF(tl, m_zoomWindowState.box.size() * m_zoomLevel);
+}
+
+QRect DocumentViewport::zoomBoxDirtyRect() const
+{
+    const QRectF r = zoomWindowBoxRectViewport();
+    if (r.isEmpty()) return QRect();
+    // 2px border + 10px square handles centred on the edges/corners.
+    return r.toAlignedRect().adjusted(-12, -12, 12, 12).intersected(rect());
+}
+
+bool DocumentViewport::hitZoomWindowHandle(const QPointF& viewportPos,
+                                           int& outHandle) const
+{
+    if (!isZoomWindowVisible()) return false;
+    const QRectF r = zoomWindowBoxRectViewport();
+    if (r.isNull()) return false;
+
+    const QPointF mid = r.center();
+    struct HandleHit { qreal x; qreal y; int mask; };
+    const HandleHit hits[] = {
+        { r.left(),  r.top(),    ZoomWindowLogic::HandleW | ZoomWindowLogic::HandleN },
+        { r.right(), r.top(),    ZoomWindowLogic::HandleE | ZoomWindowLogic::HandleN },
+        { r.left(),  r.bottom(), ZoomWindowLogic::HandleW | ZoomWindowLogic::HandleS },
+        { r.right(), r.bottom(), ZoomWindowLogic::HandleE | ZoomWindowLogic::HandleS },
+        { mid.x(),   r.top(),    ZoomWindowLogic::HandleN },
+        { mid.x(),   r.bottom(), ZoomWindowLogic::HandleS },
+        { r.left(),  mid.y(),    ZoomWindowLogic::HandleW },
+        { r.right(), mid.y(),    ZoomWindowLogic::HandleE },
+    };
+    const qreal pad = 13.0;  // finger-friendly 26px touch target
+    for (const HandleHit& h : hits) {
+        if (QRectF(h.x - pad, h.y - pad, pad * 2.0, pad * 2.0).contains(viewportPos)) {
+            outHandle = h.mask;
+            return true;
+        }
+    }
+    if (r.contains(viewportPos)) {
+        outHandle = ZoomWindowLogic::HandleMove;
+        return true;
+    }
+    return false;
+}
+
+void DocumentViewport::updateZoomWindowHandleDrag(const QPointF& viewportPos)
+{
+    const PageHit hit = viewportToPage(viewportPos);
+    if (!hit.valid()) return;
+    const QPointF diff = hit.pagePoint - m_zoomBoxDragStartPage;
+    const QRectF start = m_zoomBoxDragStartRect;
+    if (m_zoomBoxHandle == ZoomWindowLogic::HandleMove) {
+        QRectF nb;
+        ZoomWindowLogic::movedBox(m_zoomWindowState, start, diff.x(), diff.y(), &nb);
+        m_zoomWindowState.box = nb;
+    } else if (m_zoomBoxHandle != ZoomWindowLogic::HandleNone) {
+        m_zoomWindowState.box = ZoomWindowLogic::resizedBox(
+            m_zoomWindowState, m_zoomBoxHandle, start, diff.x(), diff.y());
+    }
+    syncZoomWindowState();
+}
+
+void DocumentViewport::paintZoomWindowBox(QPainter& painter)
+{
+    if (!isZoomWindowVisible()) return;
+    const QRectF r = zoomWindowBoxRectViewport();
+    if (r.isNull()) return;
+    painter.save();
+    painter.fillRect(r, QColor(48, 118, 224, 35));
+    if (m_zoomWindowPanel && m_zoomWindowPanel->isAdvanceHighlighted()
+        && m_zoomWindowState.autoAdvance) {
+        painter.fillRect(QRectF(r.left() + r.width() * m_zoomWindowState.triggerFraction,
+                                r.top(),
+                                r.width() * (1.0 - m_zoomWindowState.triggerFraction),
+                                r.height()),
+                         QColor(48, 118, 224, 80));
+    }
+    painter.setPen(QPen(QColor(48, 118, 224), 2.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(r);
+
+    // Eight resize handles: four corners + four edge midpoints. Drawn with a
+    // white fill so they stay visible over dark pages and PDF backgrounds.
+    const QPointF mid = r.center();
+    const QPointF pts[] = {
+        r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight(),
+        QPointF(mid.x(), r.top()), QPointF(mid.x(), r.bottom()),
+        QPointF(r.left(), mid.y()), QPointF(r.right(), mid.y()),
+    };
+    const qreal hs = 10.0;
+    painter.setPen(QPen(QColor(48, 118, 224), 1.6));
+    painter.setBrush(Qt::white);
+    for (const QPointF& p : pts) {
+        painter.drawRoundedRect(
+            QRectF(p.x() - hs * 0.5, p.y() - hs * 0.5, hs, hs), 2.0, 2.0);
+    }
+    painter.restore();
+}
+
+void DocumentViewport::prewarmTextBoxControls()
+{
+    ensureTextBoxFormatBar();
+    ensureInlineTextBoxEditor();
+}
+
 void DocumentViewport::syncTextBoxFormatBar()
 {
     TextBoxObject* textBox = selectedTextBoxForFormatting();
@@ -10331,6 +12401,12 @@ bool DocumentViewport::pointerOverViewportWidget(const QPointF& viewportPos) con
     // events. Naming individual widgets here is what left the missing-PDF
     // banner unreachable with a stylus, so let the widget tree answer instead.
     const QWidget* child = childAt(viewportPos.toPoint());
+    // The laser overlay is a transparent paint-only layer; it must never be
+    // treated as an interactive child (laser drawing keeps m_pointerActive
+    // false, so this guard runs on every move).
+    if (child == m_laserOverlay) {
+        return false;
+    }
     return child && child != this;
 }
 
@@ -11063,18 +13139,7 @@ void DocumentViewport::startInlineTextEdit(TextBoxObject* textBox,
     m_inlineEditSession = session;
     syncTextBoxFormatBar();
 
-    if (!m_inlineTextBoxEditor) {
-        m_inlineTextBoxEditor = new InlineTextBoxEditor(this);
-        connect(m_inlineTextBoxEditor,
-                &InlineTextBoxEditor::sourceChanged,
-                this, &DocumentViewport::handleInlineTextSourceChanged);
-        connect(m_inlineTextBoxEditor,
-                &InlineTextBoxEditor::commitRequested,
-                this, &DocumentViewport::commitInlineTextEdit);
-        connect(m_inlineTextBoxEditor,
-                &InlineTextBoxEditor::cancelRequested,
-                this, &DocumentViewport::cancelInlineTextEdit);
-    }
+    ensureInlineTextBoxEditor();
 
     m_inlineTextBoxEditor->configure(
         session.lastAcceptedState, m_zoomLevel, m_isDarkMode);
@@ -14503,12 +16568,20 @@ void DocumentViewport::pasteTextAtPointer(const QString& text)
         anchor = QPointF(width() / 2.0, height() / 2.0);
     }
 
+    // Unlike a Text-tool click (fixed DEFAULT_CREATION_WIDTH), pasted text is
+    // measured so the box follows its content. The cap keeps a long paragraph
+    // inside the page; createTextBoxAtRect() still clamps the final position.
+    const TextBoxObject::DefaultTextStyle style =
+        TextBoxObject::loadDefaultStyle();
+    const qreal edgelessCap =
+        TextBoxObject::DEFAULT_CREATION_WIDTH * 2.0;
+
     if (m_document->isEdgeless()) {
-        // Edgeless: document coordinates double as page coordinates. The
-        // single-point creation rect gives the same default width a click
-        // with the Text tool would produce.
+        // Edgeless: document coordinates double as page coordinates.
         const QPointF docPt = viewportToDocument(anchor);
-        const QRectF rect = proposedTextBoxCreationRect(docPt, docPt, -1);
+        const qreal textWidth = pastedTextWidth(text, style, edgelessCap);
+        const QRectF rect(docPt.x() - textWidth / 2.0, docPt.y(),
+                          textWidth, 1.0);
         createTextBoxAtRect(0, rect, anchor, text);
     } else {
         PageHit hit = viewportToPage(anchor);
@@ -14522,8 +16595,11 @@ void DocumentViewport::pasteTextAtPointer(const QString& text)
             anchor = documentToViewport(
                 pagePosition(hit.pageIndex) + hit.pagePoint);
         }
-        const QRectF rect = proposedTextBoxCreationRect(
-            hit.pagePoint, hit.pagePoint, hit.pageIndex);
+        const qreal pageWidth = m_document->pageSizeAt(hit.pageIndex).width();
+        const qreal cap = pageWidth > 0.0 ? pageWidth : edgelessCap;
+        const qreal textWidth = pastedTextWidth(text, style, cap);
+        const QRectF rect(hit.pagePoint.x() - textWidth / 2.0,
+                          hit.pagePoint.y(), textWidth, 1.0);
         createTextBoxAtRect(hit.pageIndex, rect, anchor, text);
     }
 }
@@ -20486,6 +22562,158 @@ DocumentViewport::PerfContext DocumentViewport::perfContext() const
     return ctx;
 }
 
+// ===== Gesture content snapshot (v48) =====
+
+void DocumentViewport::clearGestureContentSnapshots()
+{
+    m_gestureSnapshots.clear();
+    m_gestureSnapshotDocGen = m_documentGeneration;
+}
+
+bool DocumentViewport::pageHasGestureSnapshotContent(Page* page) const
+{
+    if (!page) {
+        return false;
+    }
+    for (const auto& entry : page->objectsByAffinity) {
+        for (InsertedObject* obj : entry.second) {
+            if (obj && obj->visible) {
+                return true;
+            }
+        }
+    }
+    for (int i = 0; i < page->layerCount(); ++i) {
+        VectorLayer* layer = page->layer(i);
+        if (layer && layer->visible && !layer->isEmpty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const DocumentViewport::GestureContentSnapshot*
+DocumentViewport::ensureGestureContentSnapshot(Page* page, int pageIndex, qreal dpr)
+{
+    if (!page || dpr <= 0.0) {
+        return nullptr;
+    }
+    if (m_gestureSnapshotDocGen != m_documentGeneration) {
+        m_gestureSnapshots.clear();
+        m_gestureSnapshotDocGen = m_documentGeneration;
+    }
+    auto it = m_gestureSnapshots.find(pageIndex);
+    if (it != m_gestureSnapshots.end()) {
+        return &it.value();
+    }
+
+    // A pinch is centred on one spot, so at most a couple of pages ever
+    // request a snapshot. Drop the whole cache if the gesture wanders further
+    // instead of growing it without bound.
+    if (m_gestureSnapshots.size() >= 4) {
+        m_gestureSnapshots.clear();
+    }
+
+    GestureContentSnapshot snap;
+    const QSizeF pageSize = page->size;
+    const qreal maxPageDim = qMax(pageSize.width(), pageSize.height());
+    if (pageSize.width() < 1.0 || pageSize.height() < 1.0 || maxPageDim < 1.0) {
+        return &m_gestureSnapshots.insert(pageIndex, snap).value();
+    }
+
+    snap.hasInk = pageHasGestureSnapshotContent(page);
+    if (snap.hasInk) {
+        // Render at the pinch-start zoom so the first frames are as sharp as
+        // the settled view was, but never allocate more than ~64 MB for one
+        // page (4096 x 4096 x 4 B): past the cap the snapshot is upscaled
+        // during the gesture and the release repaint restores full crispness.
+        constexpr qreal kMaxSnapshotDimPx = 4096.0;
+        const qreal scale = qMin(m_zoomLevel, kMaxSnapshotDimPx / (maxPageDim * dpr));
+        const int pw = qMax(1, qCeil(pageSize.width() * scale * dpr));
+        const int ph = qMax(1, qCeil(pageSize.height() * scale * dpr));
+        QPixmap pixmap(pw, ph);
+        if (!pixmap.isNull()) {
+            pixmap.fill(Qt::transparent);
+            QPainter p(&pixmap);
+            if (p.isActive()) {
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                p.scale(scale * dpr, scale * dpr);
+                p.setClipRect(QRectF(QPointF(0, 0), pageSize));
+
+                // Same order and same exclusions as renderPage(): objects
+                // under every layer first, then per layer its strokes
+                // followed by the objects tied to it. No eraser stroke uses
+                // a composition mode over page content (erasers cut stroke
+                // geometry), so compositing the ink on transparent and
+                // drawing it over the live PDF background is pixel-equivalent
+                // to drawing directly onto the page.
+                QSet<QString> objectExcludeIds;
+                if (m_skipSelectedObjectRendering) {
+                    for (InsertedObject* obj : m_selectedObjects) {
+                        if (obj) {
+                            objectExcludeIds.insert(obj->id);
+                        }
+                    }
+                }
+                const QSet<QString>* objectExcludePtr =
+                    objectExcludeIds.isEmpty() ? nullptr : &objectExcludeIds;
+                const QString suppressedTextObjectId =
+                    m_inlineEditSession.active
+                    && m_inlineEditSession.document == m_document
+                    && m_inlineEditSession.pageIndex == pageIndex
+                        ? m_inlineEditSession.objectId
+                        : QString();
+
+                VectorLayer* layer0 = page->layer(0);
+                const bool layer0Visible = layer0 && layer0->visible;
+                page->renderObjectsWithAffinity(p, 1.0, -1, layer0Visible,
+                                                objectExcludePtr,
+                                                suppressedTextObjectId);
+                // Same lasso rule as renderPage(): strokes selected on the
+                // source layer are hidden here and drawn by the transform
+                // overlay instead, so they must not be baked in twice.
+                const bool hasSelectionOnThisPage =
+                    m_lassoSelection.isValid()
+                    && m_lassoSelection.sourcePageIndex == pageIndex;
+                const QSet<QString> excludeIds =
+                    hasSelectionOnThisPage ? m_lassoSelection.getSelectedIds()
+                                           : QSet<QString>();
+                const QRectF pageRect(QPointF(0, 0), pageSize);
+                for (int layerIdx = 0; layerIdx < page->layerCount(); ++layerIdx) {
+                    VectorLayer* layer = page->layer(layerIdx);
+                    if (layer && layer->visible && !layer->isEmpty()) {
+                        // renderDirectClipped() leaves pen/brush state on the
+                        // painter after the last stroke, so isolate it.
+                        p.save();
+                        if (hasSelectionOnThisPage
+                            && layerIdx == m_lassoSelection.sourceLayerIndex) {
+                            layer->renderDirectExcludingClipped(p, excludeIds, pageRect);
+                        } else {
+                            layer->renderDirectClipped(p, pageRect);
+                        }
+                        p.restore();
+                    }
+                    VectorLayer* nextLayer = page->layer(layerIdx + 1);
+                    const bool nextLayerVisible = nextLayer ? nextLayer->visible : true;
+                    page->renderObjectsWithAffinity(p, 1.0, layerIdx,
+                                                    nextLayerVisible,
+                                                    objectExcludePtr,
+                                                    suppressedTextObjectId);
+                }
+                p.end();
+                snap.pixmap = pixmap;
+                snap.scale = scale;
+            } else {
+                snap.hasInk = false;
+            }
+        } else {
+            snap.hasInk = false;
+        }
+    }
+
+    return &m_gestureSnapshots.insert(pageIndex, snap).value();
+}
+
 // ===== Rendering Helpers (Task 1.3.3) =====
 
 VectorLayer::RenderTier
@@ -20520,6 +22748,7 @@ DocumentViewport::chooseRenderTier(const QSizeF& tileSize,
 void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
 {
     if (!page || !m_document) return;
+    ++m_renderPageCallCount;
     
     Q_UNUSED(pageIndex);  // Used for PDF page lookup via page->pdfPageNumber
     
@@ -20545,15 +22774,49 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                 // and, since nulls aren't cached, retry on every repaint. Draw blank.
                 const int resolvedPage = m_document->resolveSourcePageIndex(page->pdfSourceId, page->pdfPageNumber);
                 if (prov && prov->isValid() && resolvedPage >= 0 && resolvedPage < prov->pageCount()) {
+                    QElapsedTimer benchStage;
+                    if (m_benchMode) benchStage.start();
                     qreal dpi = effectivePdfDpi();
-                    // SP2: never render synchronously while scrolling - draw the
-                    // cached pixmap if present, else fall back to the page
-                    // background (already filled above). The settle handler
-                    // renders the final visible pages once scrolling stops.
-                    QPixmap pdfPixmap = isScrolling()
-                        ? lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi)
-                        : getCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
-                    
+                    QPixmap pdfPixmap;
+                    if (isScrolling()) {
+                        // SP2: never render synchronously while scrolling - draw
+                        // the cached pixmap if present (any DPI), else fall back
+                        // to the page background (already filled above). The
+                        // settle handler renders the final visible pages once
+                        // scrolling stops.
+                        pdfPixmap = lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
+                        if (pdfPixmap.isNull()) {
+                            pdfPixmap = lookupAnyCachedPdfPage(page->pdfSourceId,
+                                                               page->pdfPageNumber);
+                        }
+                    } else {
+                        pdfPixmap = lookupCachedPdfPage(page->pdfSourceId, page->pdfPageNumber, dpi);
+                        if (pdfPixmap.isNull()) {
+                            // v48: any frame of this page at another DPI beats a
+                            // 50-300 ms MuPDF raster on the GUI thread. Draw it
+                            // scaled (never blank) and let a worker render a
+                            // sharper frame when even the best cached one is
+                            // below the target DPI. A frame at or above the
+                            // target is already at least as sharp (downscaled
+                            // in hardware), so zooming out needs no render at
+                            // all. Only a page with no cached frame (very first
+                            // paint) still rasterises synchronously.
+                            qreal fallbackDpi = 0.0;
+                            pdfPixmap = lookupAnyCachedPdfPage(page->pdfSourceId,
+                                                               page->pdfPageNumber,
+                                                               &fallbackDpi);
+                            if (!pdfPixmap.isNull()) {
+                                if (fallbackDpi + 0.5 < dpi) {
+                                    requestAsyncPdfRender(page->pdfSourceId,
+                                                          page->pdfPageNumber, dpi);
+                                }
+                            } else {
+                                pdfPixmap = getCachedPdfPage(page->pdfSourceId,
+                                                              page->pdfPageNumber, dpi);
+                            }
+                        }
+                    }
+
                     if (!pdfPixmap.isNull()) {
                         if (page->hasPdfMargins()) {
                             // Blank canvas: keep the PDF at its original size and
@@ -20570,6 +22833,9 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                             // Legacy: stretch the PDF over the whole page rect.
                             painter.drawPixmap(pageRect.toRect(), pdfPixmap);
                         }
+                    }
+                    if (m_benchMode) {
+                        m_benchStagePdfNs += benchStage.nsecsElapsed();
                     }
                 }
             }
@@ -20613,107 +22879,297 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
             break;
     }
     
-    // 3. Render objects with affinity = -1 (below all stroke layers)
-    // This is for objects like pasted test paper images that should appear
-    // underneath all strokes.
-    // Phase O3.5.8: Objects with affinity -1 are tied to Layer 0, so check Layer 0 visibility
-    VectorLayer* layer0 = page->layer(0);
-    bool layer0Visible = layer0 && layer0->visible;
-    
-    // Phase O4.1: Prepare object exclude set for background snapshot capture
-    QSet<QString> objectExcludeIds;
-    if (m_skipSelectedObjectRendering) {
-        for (InsertedObject* obj : m_selectedObjects) {
-            if (obj) objectExcludeIds.insert(obj->id);
+    // 2b. v48: Gesture content snapshot.
+    // While a pinch/zoom gesture runs, every step changes the zoom, so the
+    // layers would re-trace all strokes (Direct tier) and every text box would
+    // re-rasterise its QTextDocument at the new scale - 15-45 ms per frame on
+    // an annotation-dense page. Composite strokes and objects once into a
+    // page-local pixmap on the first gesture frame and scale-blit it per
+    // frame instead. The PDF background above stays live from the cache; the
+    // snapshot is dropped in endZoomGesture(), which repaints crisp.
+    bool usedGestureSnapshot = false;
+    if (s_zoomUsesFullRender && m_zoomGestureActive) {
+        const GestureContentSnapshot* snap =
+            ensureGestureContentSnapshot(page, pageIndex, devicePixelRatioF());
+        if (snap) {
+            if (snap->hasInk && !snap->pixmap.isNull()) {
+                QElapsedTimer benchSnap;
+                if (m_benchMode) benchSnap.start();
+                painter.save();
+                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                painter.drawPixmap(QRectF(QPointF(0, 0), pageSize), snap->pixmap,
+                                   QRectF(0, 0, snap->pixmap.width(),
+                                          snap->pixmap.height()));
+                painter.restore();
+                if (m_benchMode) m_benchStageObjectsNs += benchSnap.nsecsElapsed();
+            }
+            usedGestureSnapshot = true;
         }
     }
-    const QSet<QString>* objectExcludePtr = objectExcludeIds.isEmpty() ? nullptr : &objectExcludeIds;
-    const QString suppressedTextObjectId =
-        m_inlineEditSession.active
-        && m_inlineEditSession.document == m_document
-        && m_inlineEditSession.pageIndex == pageIndex
-            ? m_inlineEditSession.objectId
-            : QString();
+
+    if (!usedGestureSnapshot) {
+        // 3. Render objects with affinity = -1 (below all stroke layers)
+        // This is for objects like pasted test paper images that should appear
+        // underneath all strokes.
+        // Phase O3.5.8: Objects with affinity -1 are tied to Layer 0, so check Layer 0 visibility
+        VectorLayer* layer0 = page->layer(0);
+        bool layer0Visible = layer0 && layer0->visible;
     
-    page->renderObjectsWithAffinity(
-        painter, 1.0, -1, layer0Visible, objectExcludePtr,
-        suppressedTextObjectId);
+        // Phase O4.1: Prepare object exclude set for background snapshot capture
+        QSet<QString> objectExcludeIds;
+        if (m_skipSelectedObjectRendering) {
+            for (InsertedObject* obj : m_selectedObjects) {
+                if (obj) objectExcludeIds.insert(obj->id);
+            }
+        }
+        const QSet<QString>* objectExcludePtr = objectExcludeIds.isEmpty() ? nullptr : &objectExcludeIds;
+        const QString suppressedTextObjectId =
+            m_inlineEditSession.active
+            && m_inlineEditSession.document == m_document
+            && m_inlineEditSession.pageIndex == pageIndex
+                ? m_inlineEditSession.objectId
+                : QString();
     
-    // 4. Render vector layers with ZOOM-AWARE stroke cache, interleaved with objects
-    // The cache is built at pageSize * zoom * dpr physical pixels, ensuring
-    // sharp rendering at any zoom level. The cache's devicePixelRatio is set
-    // to zoom * dpr, so Qt handles coordinate mapping correctly.
+        {
+            QElapsedTimer benchObj;
+            if (m_benchMode) benchObj.start();
+            page->renderObjectsWithAffinity(
+                painter, 1.0, -1, layer0Visible, objectExcludePtr,
+                suppressedTextObjectId);
+            if (m_benchMode) m_benchStageObjectsNs += benchObj.nsecsElapsed();
+        }
+    
+        // 4. Render vector layers with ZOOM-AWARE stroke cache, interleaved with objects
+        // The cache is built at pageSize * zoom * dpr physical pixels, ensuring
+        // sharp rendering at any zoom level. The cache's devicePixelRatio is set
+        // to zoom * dpr, so Qt handles coordinate mapping correctly.
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        qreal dpr = devicePixelRatioF();
+    
+        // CR-2B-7: Check if this page has selected strokes that should be excluded
+        bool hasSelectionOnThisPage = m_lassoSelection.isValid() && 
+                                       m_lassoSelection.sourcePageIndex == pageIndex;
+        QSet<QString> excludeIds;
+        if (hasSelectionOnThisPage) {
+            excludeIds = m_lassoSelection.getSelectedIds();
+        }
+    
+        // Pre-compute the tile-local viewport and tier choice once per page;
+        // every layer on the same page gets the same tier and the same focus
+        // rect (they share size and origin).
+        const QPointF pageOrigin = pagePosition(pageIndex);
+        const QRectF tileLocalVp = visibleRect().translated(-pageOrigin);
+        QRectF focusRect;
+        VectorLayer::RenderTier tier = VectorLayer::RenderTier::Direct;
+        if (m_regionRenderActive) {
+            // v55: Zoom Window offscreen render. Draw only the requested
+            // page slice directly at the destination scale (crisp ink, no
+            // viewport-sized caches or cache eviction).
+            focusRect = m_regionRenderRect.adjusted(-8.0, -8.0, 8.0, 8.0);
+        } else {
+            tier = chooseRenderTier(pageSize, tileLocalVp, &focusRect);
+        }
+
+        for (int layerIdx = 0; layerIdx < page->layerCount(); ++layerIdx) {
+            VectorLayer* layer = page->layer(layerIdx);
+            bool layerIsVisible = layer && layer->visible;
+        
+            if (layerIsVisible) {
+                // When we won't draw from the capped pixmap this paint, free it
+                // outright - holding a 4096^2 pixmap per layer per page burns
+                // ~67 MB without serving any frame. (Never while rendering the
+                // Zoom Window slice: it must not evict the viewport's caches.)
+                if (!m_regionRenderActive
+                    && tier != VectorLayer::RenderTier::Capped &&
+                    layer->hasStrokeCacheAllocated()) {
+                    layer->releaseStrokeCache();
+                }
+
+                // CR-2B-7: If this layer contains selected strokes, render with
+                // exclusion so the originals don't double-render under the lasso
+                // overlay. The tiered excluder also gets the high-zoom path under
+                // viewport clipping (fixes the previous "DPI cap bypassed when
+                // something is selected" symptom). Both dispatchers manage their
+                // own painter save/restore, so no extra wrapping needed here.
+                if (hasSelectionOnThisPage && layerIdx == m_lassoSelection.sourceLayerIndex) {
+                    QElapsedTimer benchStroke;
+                    if (m_benchMode) benchStroke.start();
+                    layer->renderExcludingTiered(painter, excludeIds,
+                                                 pageSize, m_zoomLevel, dpr,
+                                                 tier, focusRect);
+                    if (m_benchMode) m_benchStageStrokesNs += benchStroke.nsecsElapsed();
+                } else {
+                    QElapsedTimer benchStroke;
+                    if (m_benchMode) benchStroke.start();
+                    layer->renderTiered(painter, pageSize, m_zoomLevel, dpr,
+                                        tier, focusRect);
+                    if (m_benchMode) m_benchStageStrokesNs += benchStroke.nsecsElapsed();
+                }
+            }
+        
+            // Phase O3.5.8: Render objects with affinity = layerIdx
+            // Objects with affinity K are tied to Layer K+1, so check visibility of Layer K+1
+            VectorLayer* nextLayer = page->layer(layerIdx + 1);
+            bool nextLayerVisible = nextLayer ? nextLayer->visible : true;  // If no next layer, show objects
+            {
+                QElapsedTimer benchObj;
+                if (m_benchMode) benchObj.start();
+                page->renderObjectsWithAffinity(
+                    painter, 1.0, layerIdx, nextLayerVisible,
+                    objectExcludePtr, suppressedTextObjectId);
+                if (m_benchMode) m_benchStageObjectsNs += benchObj.nsecsElapsed();
+            }
+        }
+    
+    }
+    
+    // 5/5b/6: Overlays and the page border belong to the on-screen canvas,
+    // not to the plain page slice the Zoom Window magnifies.
+    if (!m_regionRenderActive) {
+        // 5. Render text selection overlay (Phase A: Highlighter tool)
+        if (m_currentTool == ToolType::Highlighter) {
+            renderTextSelectionOverlay(painter, pageIndex);
+        }
+        
+        // 5b. Render PDF search match highlights
+        renderSearchMatchesOverlay(painter, pageIndex);
+        
+        // 6. Draw page border (optional, for visual separation)
+        // CUSTOMIZABLE: Page border color (theme setting)
+        // The border does not need to be redrawn every time the page is rendered. 
+        painter.setPen(QPen(QColor(180, 180, 180), 1.0 / m_zoomLevel));  // Light gray border
+        painter.drawRect(pageRect);
+    }
+}
+
+// v55: Render a page-local rectangle into an image of pxSize for the Zoom
+// Window. The bottom panel and the on-page Zoom Box share this exact region,
+// so what is written in the window lands precisely where it is shown, and it
+// works no matter where the page sits in the viewport (or how it is clipped).
+QImage DocumentViewport::renderPageRegionImage(int pageIndex,
+                                               const QRectF& pageRect,
+                                               const QSize& pxSize)
+{
+    if (!m_document || pxSize.width() <= 0 || pxSize.height() <= 0
+        || pageRect.width() <= 1.0 || pageRect.height() <= 1.0)
+        return QImage();
+    if (pageIndex < 0 || pageIndex >= m_document->pageCount()) return QImage();
+    Page* page = m_document->page(pageIndex);
+    if (!page) return QImage();
+
+    ++m_regionRenderCallCount;
+    QImage image(pxSize, QImage::Format_RGB32);
+    if (image.isNull()) return image;
+    image.fill(paperColorForPage(page));
+
+    QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    qreal dpr = devicePixelRatioF();
-    
-    // CR-2B-7: Check if this page has selected strokes that should be excluded
-    bool hasSelectionOnThisPage = m_lassoSelection.isValid() && 
-                                   m_lassoSelection.sourcePageIndex == pageIndex;
-    QSet<QString> excludeIds;
-    if (hasSelectionOnThisPage) {
-        excludeIds = m_lassoSelection.getSelectedIds();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const qreal sx = pxSize.width() / pageRect.width();
+    const qreal sy = pxSize.height() / pageRect.height();
+    painter.scale(sx, sy);
+    painter.translate(-pageRect.left(), -pageRect.top());
+
+    const bool prevRegion = m_regionRenderActive;
+    const QRectF prevRect = m_regionRenderRect;
+    m_regionRenderActive = true;
+    m_regionRenderRect = pageRect;
+    renderPage(painter, page, pageIndex);
+    m_regionRenderActive = prevRegion;
+    m_regionRenderRect = prevRect;
+
+    // Include the still-uncommitted stroke (the panel writes into this page).
+    if (m_isDrawing && m_activeDrawingPage == pageIndex
+        && !m_currentStroke.points.isEmpty()) {
+        painter.save();
+        VectorLayer::renderStroke(painter, m_currentStroke);
+        painter.restore();
     }
-    
-    // Pre-compute the tile-local viewport and tier choice once per page;
-    // every layer on the same page gets the same tier and the same focus
-    // rect (they share size and origin).
-    const QPointF pageOrigin = pagePosition(pageIndex);
-    const QRectF tileLocalVp = visibleRect().translated(-pageOrigin);
-    QRectF focusRect;
-    const VectorLayer::RenderTier tier =
-        chooseRenderTier(pageSize, tileLocalVp, &focusRect);
+    painter.end();
+    return image;
+}
 
-    for (int layerIdx = 0; layerIdx < page->layerCount(); ++layerIdx) {
-        VectorLayer* layer = page->layer(layerIdx);
-        bool layerIsVisible = layer && layer->visible;
-        
-        if (layerIsVisible) {
-            // When we won't draw from the capped pixmap this paint, free it
-            // outright - holding a 4096^2 pixmap per layer per page burns
-            // ~67 MB without serving any frame.
-            if (tier != VectorLayer::RenderTier::Capped &&
-                layer->hasStrokeCacheAllocated()) {
-                layer->releaseStrokeCache();
-            }
+// v60: laser ink is temporary presentation ink and is NOT baked into the
+// cached Zoom Window region image; the panel composites it on top each paint.
+// Same page-local mapping the region image used (viewport pixels -> page-local
+// coordinates, then transformed by the panel's letterboxed target rect).
+void DocumentViewport::paintZoomWindowLaser(QPainter& painter, int pageIndex,
+                                            const QRectF& pageRect,
+                                            const QRectF& targetRect) const
+{
+    if (!m_laserOverlay || !m_laserOverlay->hasBeams() || !m_document) return;
+    if (pageRect.width() <= 0.0 || pageRect.height() <= 0.0) return;
+    if (pageIndex < 0 || pageIndex >= m_document->pageCount()) return;
+    Page* page = m_document->page(pageIndex);
+    if (!page) return;
 
-            // CR-2B-7: If this layer contains selected strokes, render with
-            // exclusion so the originals don't double-render under the lasso
-            // overlay. The tiered excluder also gets the high-zoom path under
-            // viewport clipping (fixes the previous "DPI cap bypassed when
-            // something is selected" symptom). Both dispatchers manage their
-            // own painter save/restore, so no extra wrapping needed here.
-            if (hasSelectionOnThisPage && layerIdx == m_lassoSelection.sourceLayerIndex) {
-                layer->renderExcludingTiered(painter, excludeIds,
-                                             pageSize, m_zoomLevel, dpr,
-                                             tier, focusRect);
-            } else {
-                layer->renderTiered(painter, pageSize, m_zoomLevel, dpr,
-                                    tier, focusRect);
-            }
+    const QPointF pageOrigin = pageToDocument(pageIndex, QPointF(0.0, 0.0));
+    const qreal zoom = qMax(0.01, m_zoomLevel);
+    painter.save();
+    painter.setClipRect(targetRect);
+    painter.translate(targetRect.topLeft());
+    painter.scale(targetRect.width() / pageRect.width(),
+                  targetRect.height() / pageRect.height());
+    painter.translate(-pageRect.left(), -pageRect.top());
+    m_laserOverlay->paintBeamsMapped(
+        painter,
+        [this, pageOrigin](const QPointF& vp) {
+            return viewportToDocument(vp) - pageOrigin;
+        },
+        zoom > 0.0 ? 1.0 / zoom : 1.0);
+    painter.restore();
+}
+
+// v60: content-only cache key for the Zoom Window region image. Everything
+// not listed here that changes the pixels is compared by the panel itself
+// (page index, box, pixel size, DPR). Document edits bump Document::revision
+// through markModified()/markPageDirty()/markTileDirty(); undo state catches
+// undo/redo and committed edits; in-progress stroke state covers live ink.
+quint64 DocumentViewport::zoomRegionContentKey(int pageIndex, const QRectF& box,
+                                               const QSize& pxSize, qreal dpr) const
+{
+    quint64 h = 1469598103934665603ULL;
+    auto mix = [&h](quint64 v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix(static_cast<quint64>(m_documentGeneration));
+    mix(m_document ? m_document->revision : 0);
+    mix(static_cast<quint64>(m_undoStack.size()));
+    mix(static_cast<quint64>(m_redoStack.size()));
+    mix(m_isDrawing ? 1u : 0u);
+    mix(static_cast<quint64>(m_activeDrawingPage + 1));
+    if (m_isDrawing) {
+        mix(static_cast<quint64>(m_currentStroke.points.size()));
+        if (!m_currentStroke.points.isEmpty()) {
+            const QPointF a = m_currentStroke.points.first().pos;
+            const QPointF b = m_currentStroke.points.last().pos;
+            mix(static_cast<quint64>(qRound64(a.x() * 100.0)));
+            mix(static_cast<quint64>(qRound64(a.y() * 100.0)));
+            mix(static_cast<quint64>(qRound64(b.x() * 100.0)));
+            mix(static_cast<quint64>(qRound64(b.y() * 100.0)));
         }
-        
-        // Phase O3.5.8: Render objects with affinity = layerIdx
-        // Objects with affinity K are tied to Layer K+1, so check visibility of Layer K+1
-        VectorLayer* nextLayer = page->layer(layerIdx + 1);
-        bool nextLayerVisible = nextLayer ? nextLayer->visible : true;  // If no next layer, show objects
-        page->renderObjectsWithAffinity(
-            painter, 1.0, layerIdx, nextLayerVisible,
-            objectExcludePtr, suppressedTextObjectId);
     }
-    
-    // 5. Render text selection overlay (Phase A: Highlighter tool)
-    if (m_currentTool == ToolType::Highlighter) {
-        renderTextSelectionOverlay(painter, pageIndex);
+    mix(static_cast<quint64>(qRound64(m_zoomLevel * 10000.0)));
+    mix(static_cast<quint64>(pageIndex + 1));
+    mix(static_cast<quint64>(qRound64(box.x() * 100.0)));
+    mix(static_cast<quint64>(qRound64(box.y() * 100.0)));
+    mix(static_cast<quint64>(qRound64(box.width() * 100.0)));
+    mix(static_cast<quint64>(qRound64(box.height() * 100.0)));
+    mix(static_cast<quint64>(pxSize.width()));
+    mix(static_cast<quint64>(pxSize.height()));
+    mix(static_cast<quint64>(qRound64(dpr * 1000.0)));
+    if (m_document && pageIndex >= 0 && pageIndex < m_document->pageCount()) {
+        Page* page = m_document->page(pageIndex);
+        if (page) {
+            mix(static_cast<quint64>(qRound64(page->size.width() * 100.0)));
+            mix(static_cast<quint64>(qRound64(page->size.height() * 100.0)));
+            mix(static_cast<quint64>(page->backgroundType));
+            const QColor paper = paperColorForPage(page);
+            mix(static_cast<quint64>(paper.rgba()));
+        }
     }
-    
-    // 5b. Render PDF search match highlights
-    renderSearchMatchesOverlay(painter, pageIndex);
-    
-    // 6. Draw page border (optional, for visual separation)
-    // CUSTOMIZABLE: Page border color (theme setting)
-    // The border does not need to be redrawn every time the page is rendered. 
-    painter.setPen(QPen(QColor(180, 180, 180), 1.0 / m_zoomLevel));  // Light gray border
-    painter.drawRect(pageRect);
+    return h;
 }
 
 // ===== Edgeless Mode Rendering (Phase E2) =====
@@ -21163,6 +23619,24 @@ qreal DocumentViewport::minZoomForEdgeless() const
     return qMax(qMax(minZoomX, minZoomY), 0.1);
 }
 
+qreal DocumentViewport::quantizeGesturePdfDpi(qreal rawDpi, qreal cap)
+{
+    if (!qIsFinite(rawDpi) || rawDpi <= 0.0) {
+        return 96.0;
+    }
+    if (!qIsFinite(cap) || cap < 96.0) {
+        cap = ZOOM_GESTURE_DPI_CAP;
+    }
+    const qreal capped = qMin(rawDpi, cap);
+    // Ladder anchored at 96 DPI: 96, 120, 144, 168 with the default cap.
+    // Quantization means a continuous pinch triggers at most 4 PDF renders
+    // instead of clearing the PDF cache on every single scale event.
+    const qreal ladder = 96.0
+        + qFloor((capped - 96.0) / ZOOM_GESTURE_DPI_STEP + 1e-6)
+              * ZOOM_GESTURE_DPI_STEP;
+    return qBound(96.0, qMin(ladder, cap), cap);
+}
+
 qreal DocumentViewport::effectivePdfDpi() const
 {
     // Base DPI for 100% zoom on a 1x DPR screen
@@ -21181,7 +23655,14 @@ qreal DocumentViewport::effectivePdfDpi() const
     // Example: 200% Windows scaling (dpr=2.0) at zoom 1.0 → 192 DPI
     // Example: 100% scaling (dpr=1.0) at zoom 2.0 → 192 DPI
     qreal scaledDpi = baseDpi * m_zoomLevel * dpr;
-    
+
+    // v46: during a live zoom gesture, spend a bounded PDF DPI budget on a
+    // quantized ladder so pinch stays responsive on iPad Air while still
+    // drawing real PDF content every frame (never cache-only/lazy).
+    if (m_zoomGestureActive) {
+        return quantizeGesturePdfDpi(scaledDpi);
+    }
+
     // Cap at reasonable maximum (300 DPI is print quality)
     // This prevents excessive memory usage at very high zoom on high DPI screens
     return qMin(scaledDpi, 300.0);
@@ -21322,6 +23803,9 @@ void DocumentViewport::updateCurrentPageIndex()
     }
     
     if (m_currentPageIndex != oldIndex) {
+        // v54: keep an open Zoom Window mapped onto the page that is now
+        // current after finger scrolling / page jumps.
+        retargetZoomWindowToCurrentPage();
         emit currentPageChanged(m_currentPageIndex);
         // Undo/redo availability may change when page changes
         emit undoAvailableChanged(canUndo());
@@ -21332,6 +23816,7 @@ void DocumentViewport::updateCurrentPageIndex()
             updateHighlighterCursor();
         }
     }
+
 }
 
 void DocumentViewport::emitScrollFractions()
@@ -21362,4 +23847,233 @@ void DocumentViewport::emitScrollFractions()
     
     emit horizontalScrollChanged(hFraction);
     emit verticalScrollChanged(vFraction);
+}
+
+// ===== Pinch-zoom profiling harness (env SPEEDYNOTE_ZOOM_BENCH=1) =====
+// Development-only: drives updateZoomGesture() through a scripted pinch and
+// reports per-frame cost so optimisations are measured, not guessed. The
+// script mirrors what a macOS trackpad pinch does: one ZoomNativeGesture per
+// step (~2% scale), a synchronous paint right after each step, then the
+// EndNativeGesture settle at 3.0x, then the reverse pinch back to 1.0x, and a
+// second pinch-in on the now-warm cache. Output goes to stderr as [ZOOMBENCH].
+// Optional env: SPEEDYNOTE_ZOOM_BENCH_BIGWIN=1 (resize to desktop-like window),
+// SPEEDYNOTE_ZOOM_BENCH_PAGE=<n> (jump to page n first).
+void DocumentViewport::startZoomBenchIfRequested()
+{
+    if (!qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH")) {
+        return;
+    }
+    m_benchMode = true;
+    auto* poll = new QTimer(this);
+    poll->setInterval(100);
+    connect(poll, &QTimer::timeout, this, [this, poll]() {
+        if (!m_document || m_document->pageCount() == 0 || !isVisible()
+            || width() < 200 || height() < 200) {
+            return;
+        }
+        poll->stop();
+        poll->deleteLater();
+        QTimer::singleShot(1500, this, [this]() { runZoomBench(); });
+    });
+    poll->start();
+}
+
+void DocumentViewport::runZoomBench()
+{
+    FILE* out = stderr;
+    const QPointF center(width() * 0.5, height() * 0.45);
+
+    if (qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH_BIGWIN")) {
+        if (QWidget* w = window()) {
+            w->resize(1900, 1150);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+    }
+    if (qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH_PAGE")) {
+        bool ok = false;
+        const int pg = qEnvironmentVariableIntValue("SPEEDYNOTE_ZOOM_BENCH_PAGE", &ok);
+        if (ok && m_document && pg >= 0 && pg < m_document->pageCount()) {
+            scrollToPage(pg);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+    }
+
+    auto resetCounters = [this]() {
+        m_benchPdfRenderNs = 0;
+        m_benchPdfRenders = 0;
+        m_benchStagePdfNs = 0;
+        m_benchStageStrokesNs = 0;
+        m_benchStageObjectsNs = 0;
+    };
+
+    struct Row { qreal paint; qreal handler; qreal pdfRender; qreal stroke; };
+    QVector<Row> rows;
+
+    auto oneStep = [&](const char* tag, qreal factor, int idx) {
+        resetCounters();
+        QElapsedTimer ht;
+        ht.start();
+        updateZoomGesture(factor, center);
+        const qreal handlerMs = ht.nsecsElapsed() / 1e6;
+        QElapsedTimer pt;
+        pt.start();
+        repaint();
+        const qreal paintMs = pt.nsecsElapsed() / 1e6;
+        rows.append(Row{paintMs, handlerMs, m_benchPdfRenderNs / 1e6,
+                        m_benchStageStrokesNs / 1e6});
+        fprintf(out,
+                "[ZOOMBENCH] %s %02d zoom=%.3f dpi=%.0f handler=%.2f paint=%.2f "
+                "pdfRender=%.2f(%d) pdfStage=%.2f strokes=%.2f objs=%.2f\n",
+                tag, idx, m_zoomLevel, effectivePdfDpi(),
+                handlerMs, paintMs, m_benchPdfRenderNs / 1e6, m_benchPdfRenders,
+                m_benchStagePdfNs / 1e6, m_benchStageStrokesNs / 1e6,
+                m_benchStageObjectsNs / 1e6);
+        fflush(out);
+    };
+
+    auto settleStep = [&](const char* tag) {
+        resetCounters();
+        QElapsedTimer ht;
+        ht.start();
+        endZoomGesture();
+        const qreal handlerMs = ht.nsecsElapsed() / 1e6;
+        QElapsedTimer pt;
+        pt.start();
+        repaint();
+        const qreal paintMs = pt.nsecsElapsed() / 1e6;
+        const qreal pdfRenderMs = m_benchPdfRenderNs / 1e6;
+        const int pdfRenders = m_benchPdfRenders;
+        const qreal strokeMs = m_benchStageStrokesNs / 1e6;
+        // Wait (bounded) for any background PDF upgrades to land, then paint
+        // once more to see what the settled frame costs once crisp.
+        QElapsedTimer wt;
+        wt.start();
+        while (!m_pendingAsyncPdf.isEmpty() && wt.elapsed() < 3000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        const qreal sharpenMs = wt.nsecsElapsed() / 1e6;
+        resetCounters();
+        QElapsedTimer st;
+        st.start();
+        repaint();
+        const qreal sharpPaintMs = st.nsecsElapsed() / 1e6;
+        fprintf(out,
+                "[ZOOMBENCH] %s zoom=%.3f dpi=%.0f handler=%.2f paint=%.2f "
+                "pdfRender=%.2f(%d) strokes=%.2f sharpenWait=%.0fms pending=%d "
+                "sharpPaint=%.2f\n",
+                tag, m_zoomLevel, effectivePdfDpi(), handlerMs, paintMs,
+                pdfRenderMs, pdfRenders, strokeMs, sharpenMs,
+                int(m_pendingAsyncPdf.size()), sharpPaintMs);
+        fflush(out);
+    };
+
+    auto summarize = [&](const char* label) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        QVector<qreal> paints;
+        qreal pdfSum = 0.0, strokeSum = 0.0, strokeMax = 0.0;
+        int renders = 0;
+        int over16 = 0;
+        for (const Row& r : rows) {
+            paints.append(r.paint);
+            pdfSum += r.pdfRender;
+            strokeSum += r.stroke;
+            strokeMax = qMax(strokeMax, r.stroke);
+            if (r.pdfRender > 0.0) {
+                ++renders;
+            }
+            if (r.paint > 16.0) {
+                ++over16;
+            }
+        }
+        std::sort(paints.begin(), paints.end());
+        qreal sum = 0.0;
+        for (qreal v : paints) {
+            sum += v;
+        }
+        const int n = paints.size();
+        fprintf(out,
+                "[ZOOMBENCH] summary %s frames=%d paintMs avg=%.2f p50=%.2f "
+                "p90=%.2f max=%.2f over16ms=%d | pdfRenderTotal=%.0fms renders=%d | "
+                "stroke avg=%.2f max=%.2f\n",
+                label, n, sum / n, paints[n / 2], paints[(n * 9) / 10],
+                paints[n - 1], over16, pdfSum, renders, strokeSum / n, strokeMax);
+        fflush(out);
+        rows.clear();
+    };
+
+    repaint();  // settled baseline frame
+    fprintf(out,
+            "[ZOOMBENCH] viewport=%dx%d window=%dx%d dpr=%.2f zoom=%.3f dpi=%.1f pages=%d\n",
+            width(), height(), window() ? window()->width() : 0,
+            window() ? window()->height() : 0, devicePixelRatioF(), m_zoomLevel,
+            effectivePdfDpi(), m_document ? m_document->pageCount() : -1);
+    fflush(out);
+
+    if (qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH_VERIFY")) {
+        // v48 verification: starting a gesture at the settled zoom makes the
+        // snapshot blit 1:1, so that frame must match the normal render
+        // pixel-for-pixel (modulo 8-bit premultiply rounding).
+        repaint();
+        const QPixmap settled = grab();
+        updateZoomGesture(1.0, center);
+        repaint();
+        const QPixmap snapFrame = grab();
+        endZoomGesture();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        const QImage a = settled.toImage().convertToFormat(QImage::Format_ARGB32);
+        const QImage b = snapFrame.toImage().convertToFormat(QImage::Format_ARGB32);
+        int differing = 0;
+        int big = 0;
+        int maxDiff = 0;
+        if (a.size() == b.size()) {
+            for (int y = 0; y < a.height(); ++y) {
+                const QRgb* ra = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+                const QRgb* rb = reinterpret_cast<const QRgb*>(b.constScanLine(y));
+                for (int x = 0; x < a.width(); ++x) {
+                    const int d = qMax(qMax(qAbs(qRed(ra[x]) - qRed(rb[x])),
+                                            qAbs(qGreen(ra[x]) - qGreen(rb[x]))),
+                                       qAbs(qBlue(ra[x]) - qBlue(rb[x])));
+                    if (d > 0) ++differing;
+                    if (d > 16) ++big;
+                    if (d > maxDiff) maxDiff = d;
+                }
+            }
+        }
+        fprintf(out,
+                "[ZOOMBENCH] verify size=%dx%d/%dx%d differing=%d big=%d maxDiff=%d\n",
+                a.width(), a.height(), b.width(), b.height(), differing, big, maxDiff);
+        fflush(out);
+        if (qEnvironmentVariableIsSet("SPEEDYNOTE_ZOOM_BENCH_VERIFY_DUMP")) {
+            settled.save(QStringLiteral("/tmp/zoombench_settled.png"));
+            snapFrame.save(QStringLiteral("/tmp/zoombench_gesture.png"));
+        }
+        QCoreApplication::quit();
+        return;
+    }
+
+    const qreal inFactor = 1.02;
+    const qreal startZoom = m_zoomLevel;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        // Pinch IN: startZoom -> 3.0x, then release.
+        int idx = 0;
+        while (m_zoomLevel < 3.0 - 1e-6 && idx < 200) {
+            oneStep("in ", inFactor, idx++);
+        }
+        settleStep("settle@3x");
+        summarize(pass == 0 ? "in-cold" : "in-warm");
+
+        // Pinch OUT: 3.0x -> startZoom, then release.
+        idx = 0;
+        while (m_zoomLevel > startZoom + 1e-4 && idx < 200) {
+            oneStep("out", 1.0 / inFactor, idx++);
+        }
+        settleStep("settle@1x");
+        summarize(pass == 0 ? "out-cold" : "out-warm");
+    }
+
+    fflush(out);
+    QCoreApplication::quit();
 }

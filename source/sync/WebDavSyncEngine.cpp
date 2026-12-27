@@ -350,48 +350,10 @@ bool WebDavSyncEngine::isTemporaryBundle(const QString& bundlePath)
 
 QString WebDavSyncEngine::relocateStaleBundlePath(const QString& bundlePath)
 {
-    if (QDir(bundlePath).exists()) {
-        return bundlePath;
-    }
-
-    // Stored paths look like
-    //   <container>/Documents/SpeedyNote/name.snb
-    //   <container>/Library/Application Support/SpeedyNote/App/notebooks/name.snb
-    //   <container>/.../App/notebooks/name.snb
-    // When the container moves, only the prefix changes, so re-root the suffix
-    // under the current locations.
-    const QString appData =
-        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const QString documents =
-        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    const QString appDataParent =
-        appData.isEmpty() ? QString() : QFileInfo(appData).absolutePath();
-
-    struct Mapping {
-        QString marker;
-        QString root;
-    };
-    const QVector<Mapping> mappings = {
-        {QStringLiteral("/Documents/"), documents},
-        {QStringLiteral("/Application Support/"), appDataParent},
-        {QStringLiteral("/App/notebooks/"), appData + QStringLiteral("/notebooks")},
-    };
-
-    for (const Mapping& mapping : mappings) {
-        if (mapping.root.isEmpty()) {
-            continue;
-        }
-        const int index = bundlePath.lastIndexOf(mapping.marker);
-        if (index < 0) {
-            continue;
-        }
-        const QString tail = bundlePath.mid(index + mapping.marker.size());
-        const QString candidate = mapping.root + QLatin1Char('/') + tail;
-        if (QDir(candidate).exists()) {
-            return candidate;
-        }
-    }
-    return bundlePath;
+    // Shared with NotebookLibrary::load(): an updated app receives a new
+    // container UUID, so both the library file and sync state point at paths
+    // that no longer exist until they are re-rooted under the current sandbox.
+    return NotebookLibrary::relocateBundlePath(bundlePath);
 }
 
 bool WebDavSyncEngine::ensureNotebookId(const QString& bundlePath, QString* idOut)
@@ -607,7 +569,9 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         return qMakePair(folders, assignments);
     };
 
-    m_client->downloadFile(QStringLiteral("folders.json"), tempPath, nullptr,
+    m_client->downloadFile(QStringLiteral("folders.json"), tempPath,
+                           byteProgress(QStringLiteral("list"),
+                                        tr("Reading folder layout...")),
                            [this, tempDir, tempPath, done, localAndLocalAssignments](
                                bool ok, const QString&, int status) {
         QJsonArray folders;
@@ -828,7 +792,9 @@ void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
         }
         out.write(QJsonDocument(merged).toJson(QJsonDocument::Indented));
         out.close();
-        m_client->uploadFile(QStringLiteral("folders.json"), tempPath, nullptr,
+        m_client->uploadFile(QStringLiteral("folders.json"), tempPath,
+                             byteProgress(QStringLiteral("upload"),
+                                          tr("Saving folder layout...")),
                              [this, done, handledDeletions, handledRevivals](
                                  bool ok, const QString& error, int) {
             if (ok) {
@@ -1473,13 +1439,13 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
         }
         transfers += pdfUploads;
 
-        runSteps(collections, [this, plan, bundlePath, transfers, finishAndContinue](bool ok) {
+        runSteps(collections, [this, plan, bundlePath, transfers, downloads, finishAndContinue](bool ok) {
             if (!ok) {
                 addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
                 finishAndContinue(false);
                 return;
             }
-            runStepsConcurrent(transfers, [this, plan, bundlePath, finishAndContinue](bool transferOk) {
+            runStepsConcurrent(transfers, [this, plan, bundlePath, downloads, finishAndContinue](bool transferOk) {
                 if (!transferOk) {
                     addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
                     finishAndContinue(false);
@@ -1487,11 +1453,20 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
                 }
                 QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(bundlePath);
                 QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-                runStepsConcurrent(pdfSteps, [this, bundlePath, finishAndContinue](bool pdfOk) {
+                runStepsConcurrent(pdfSteps, [this, bundlePath, downloads, finishAndContinue](bool pdfOk) {
                     if (!pdfOk) {
                         addWarning(tr("Some PDFs could not be downloaded."));
                     }
                     patchPdfPaths(bundlePath);
+                    // A rename on another device arrives as a new document.json
+                    // downloaded into the existing (old-named) bundle folder.
+                    // The library cache still holds the old name, so the launcher
+                    // would keep showing it. Refresh the display name from the
+                    // manifest we just downloaded. Library-only metadata (star,
+                    // folder, access history) is preserved by this refresh.
+                    if (downloads.contains(QStringLiteral("document.json"))) {
+                        NotebookLibrary::instance()->refreshNotebookName(bundlePath);
+                    }
                     finishAndContinue(pdfOk);
                 });
             });
@@ -2719,7 +2694,15 @@ WebDavClient::ProgressFn WebDavSyncEngine::byteProgress(const QString& stage,
     return [this, stage, label, lastPercent, lastEmit](qint64 received, qint64 total) {
         touchActivity();
         if (total <= 0) {
-            emitProgress(stage, label);
+            // Unknown length: still report the bytes received so a small JSON
+            // file that is slow to answer does not look like a frozen sync.
+            if (received > 0 && lastEmit->elapsed() >= 1000) {
+                lastEmit->restart();
+                emitProgress(stage, tr("%1 (%2 KB)").arg(label)
+                                        .arg(received / 1024));
+            } else if (received <= 0) {
+                emitProgress(stage, label);
+            }
             return;
         }
         const int percent = static_cast<int>((received * 100) / total);
@@ -2728,7 +2711,11 @@ WebDavClient::ProgressFn WebDavSyncEngine::byteProgress(const QString& stage,
         }
         *lastPercent = percent;
         lastEmit->restart();
-        emitProgress(stage, tr("%1 (%2%)").arg(label).arg(percent));
+        // Percent plus byte count: makes progress visible on both tiny JSON
+        // files and large PDFs without adding a per-packet rate calculation.
+        emitProgress(stage, tr("%1 (%2%, %3/%4 KB)")
+                                .arg(label).arg(percent)
+                                .arg(received / 1024).arg(total / 1024));
     };
 }
 

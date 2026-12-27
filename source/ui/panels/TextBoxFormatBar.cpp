@@ -9,18 +9,46 @@
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFontComboBox>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QResizeEvent>
+#include <QScrollBar>
+#include <QSettings>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
 #include <QToolButton>
+
+namespace {
+// Font popup width bounds. 0 means "auto" (fit the longest family name).
+constexpr int kFontPopupWidthMin = 220;
+constexpr int kFontPopupWidthMax = 1400;
+const char* const kFontPopupWidthKey = "text/fontPopupWidth";
+
+int popupMouseGlobalX(QMouseEvent* event)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return qRound(event->globalPosition().x());
+#else
+    return event->globalX();
+#endif
+}
+
+int popupMouseLocalX(QMouseEvent* event)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return qRound(event->position().x());
+#else
+    return event->pos().x();
+#endif
+}
+} // namespace
 
 TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     : QWidget(parent)
@@ -69,7 +97,16 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_fontFamily->setToolTip(tr("Font family"));
     m_fontFamily->setAccessibleName(tr("Font family"));
     m_fontFamily->installEventFilter(this);
+    // The combo itself stays narrow to fit the floating bar (see
+    // reflowControls), but Qt sizes the drop-down popup from this view's
+    // sizeHint. Give the popup a starting minimum width so long family names
+    // ("PingFang SC", "Helvetica Neue", ...) are not elided; the exact width is
+    // re-applied on Show from the saved override or the widest local family.
+    m_fontFamily->view()->setMinimumWidth(300);
     m_fontFamily->view()->installEventFilter(this);
+    // The viewport (not the view) receives mouse events inside the drop-down,
+    // so the resize grip is handled there.
+    m_fontFamily->view()->viewport()->installEventFilter(this);
     // QFontComboBox is editable, so keystrokes land on its internal line edit
     // rather than the combo. Without this the bar's Escape and Ctrl+Enter
     // contract silently stops working while the user types a font name.
@@ -138,6 +175,62 @@ TextBoxFormatBar::TextBoxFormatBar(QWidget* parent)
     m_border->setAccessibleName(tr("Show border"));
     m_border->installEventFilter(this);
     m_secondaryRow->addWidget(m_border);
+
+    // ---- Style presets row (Auto / Fixed + three full presets) -------------
+    // Auto and Fixed are two explicit, exclusive buttons: clicking either one
+    // always selects that mode. The old single toggle plus "preset click ->
+    // Fixed" rule meant every preset click forced Fixed and Auto never stuck.
+    // A preset click only saves a style into its slot; it never changes mode.
+    m_presetRow = new QHBoxLayout();
+    m_presetRow->setContentsMargins(0, 0, 0, 0);
+    m_presetRow->setSpacing(4);
+    m_rootLayout->addLayout(m_presetRow);
+
+    m_styleModeGroup = new QButtonGroup(this);
+    m_styleModeGroup->setExclusive(true);
+    auto makeModeButton = [this](const QString& label, const QString& tip,
+                                 int id) {
+        auto* button = new QToolButton(this);
+        button->setText(label);
+        button->setToolTip(tip);
+        button->setAccessibleName(tip);
+        button->setCheckable(true);
+        button->setMinimumHeight(30);
+        button->installEventFilter(this);
+        m_styleModeGroup->addButton(button, id);
+        m_presetRow->addWidget(button);
+        return button;
+    };
+    m_modeAutoButton = makeModeButton(
+        tr("Auto"),
+        tr("Auto: new text boxes follow the style last used in this bar."), 0);
+    m_modeFixedButton = makeModeButton(
+        tr("Fixed"),
+        tr("Fixed: new text boxes always use the selected style preset."), 1);
+    connect(m_styleModeGroup, QOverload<int>::of(&QButtonGroup::idClicked),
+            this, [this](int id) {
+        TextBoxObject::setTextStyleMode(
+            id == 1 ? TextBoxObject::TextStyleMode::Fixed
+                    : TextBoxObject::TextStyleMode::Auto);
+        updatePresetControls();
+    });
+
+    m_presetGroup = new QButtonGroup(this);
+    m_presetGroup->setExclusive(true);
+    for (int i = 0; i < TextBoxObject::kStylePresetCount; ++i) {
+        auto* button = new QToolButton(this);
+        button->setText(QString::number(i + 1));
+        button->setCheckable(true);
+        button->setFixedSize(30, 30);
+        button->setToolTip(tr("Style preset %1 (click to save current style)").arg(i + 1));
+        button->setAccessibleName(tr("Style preset %1").arg(i + 1));
+        button->installEventFilter(this);
+        m_presetGroup->addButton(button, i);
+        m_presetRow->addWidget(button);
+    }
+    connect(m_presetGroup, QOverload<int>::of(&QButtonGroup::idClicked),
+            this, &TextBoxFormatBar::onPresetClicked);
+    updatePresetControls();
 
     QWidget::setTabOrder(m_fontSize, m_fontFamily);
     QWidget::setTabOrder(m_fontFamily, m_alignLeft);
@@ -361,6 +454,7 @@ void TextBoxFormatBar::setValues(const TextBoxState& state)
     m_baselineStyle.showBorder = state.showBorder;
     m_fontChoiceActivated = false;
     m_syncing = false;
+    updatePresetControls();
 }
 
 void TextBoxFormatBar::setDarkMode(bool darkMode)
@@ -431,6 +525,9 @@ bool TextBoxFormatBar::eventFilter(QObject* watched, QEvent* event)
     if (watched == m_fontFamily->view()) {
         if (event->type() == QEvent::Show) {
             m_fontChoiceActivated = false;
+            // Qt finalises the popup geometry after show(); defer so our
+            // saved-or-auto width wins over the initial sizeHint.
+            QTimer::singleShot(0, this, [this]() { applyFontPopupWidth(); });
         } else if (event->type() == QEvent::Hide && !m_closingPopups
                    && m_interactionActive) {
             // Keyboard browsing previews each font it passes over, so a popup
@@ -441,6 +538,53 @@ bool TextBoxFormatBar::eventFilter(QObject* watched, QEvent* event)
             QTimer::singleShot(0, this, [this]() {
                 finishInteraction(m_fontChoiceActivated);
             });
+        }
+    }
+
+    // Resize the popup by dragging a grip strip on the LEFT of the vertical
+    // scroll bar. The scroll bar owns the rightmost edge, so we deliberately
+    // place the grip just inside it. Global x is used throughout: resizing the
+    // popup mid-drag changes the viewport's local coordinate system, which is
+    // exactly what made the earlier local-x implementation fail.
+    if (watched == m_fontFamily->view()->viewport()
+        && (event->type() == QEvent::MouseButtonPress
+            || event->type() == QEvent::MouseMove
+            || event->type() == QEvent::MouseButtonRelease)) {
+        auto* mouse = static_cast<QMouseEvent*>(event);
+        QWidget* popup = m_fontFamily->view()->window();
+        const int globalX = popupMouseGlobalX(mouse);
+
+        // Grip width in viewport-local coordinates: the last gripPx pixels
+        // before the scroll bar. When there is no visible scroll bar the
+        // viewport reaches the popup's right edge, so the grip sits there.
+        const int gripPx = fontPopupGripPx();
+        if (event->type() == QEvent::MouseButtonPress) {
+            if (mouse->button() == Qt::LeftButton && popup) {
+                const int localX = popupMouseLocalX(mouse);
+                const QWidget* vp = m_fontFamily->view()->viewport();
+                if (localX >= vp->width() - gripPx) {
+                    m_fontPopupResizing = true;
+                    m_fontPopupDragStartGlobalX = globalX;
+                    m_fontPopupDragStartWidth = popup->width();
+                    return true;
+                }
+            }
+        } else if (event->type() == QEvent::MouseMove
+                   && m_fontPopupResizing) {
+            if (popup) {
+                const int width = fontPopupWidthFromDrag(
+                    m_fontPopupDragStartWidth,
+                    globalX - m_fontPopupDragStartGlobalX);
+                popup->setMinimumWidth(width);
+                popup->resize(width, popup->height());
+            }
+            return true;
+        } else if (event->type() == QEvent::MouseButtonRelease
+                   && m_fontPopupResizing) {
+            m_fontPopupResizing = false;
+            if (popup)
+                saveFontPopupWidth(popup->width());
+            return true;
         }
     }
     if (event->type() == QEvent::KeyPress) {
@@ -658,4 +802,99 @@ void TextBoxFormatBar::updateSwatches()
 {
     m_fontColor->setColor(m_currentFontColor);
     m_backgroundColor->setColor(m_currentBackgroundColor);
+}
+
+TextBoxObject::DefaultTextStyle TextBoxFormatBar::currentStyleFromControls() const
+{
+    TextBoxObject::DefaultTextStyle style;
+    style.fontSize = m_fontSize ? m_fontSize->value() : TextBoxObject::DEFAULT_BASE_FONT_SIZE;
+    style.fontFamily = m_fontFamily ? m_fontFamily->currentFont().family().trimmed() : QString();
+    style.fontColor = m_currentFontColor;
+    style.backgroundColor = m_currentBackgroundColor;
+    style.backgroundOpacity = m_backgroundOpacity ? m_backgroundOpacity->value() : 160;
+    style.showBorder = m_border ? m_border->isChecked() : true;
+    return style;
+}
+
+void TextBoxFormatBar::onPresetClicked(int index)
+{
+    if (index < 0 || index >= TextBoxObject::kStylePresetCount)
+        return;
+    // Save the bar's current style into this slot and select it, but never
+    // override the user's Auto/Fixed choice: the old "preset click -> Fixed"
+    // rule made every slot click end in Fixed, so Auto could not stick.
+    const TextBoxObject::DefaultTextStyle style = currentStyleFromControls();
+    TextBoxObject::saveStylePreset(index, style);
+    TextBoxObject::setActiveStylePresetIndex(index);
+    if (TextBoxObject::textStyleMode() == TextBoxObject::TextStyleMode::Auto) {
+        // Auto follows the last-used style; mirror the chosen preset there so
+        // the click has a visible effect without switching modes.
+        TextBoxObject::saveDefaultStyle(style);
+    }
+    updatePresetControls();
+}
+
+void TextBoxFormatBar::updatePresetControls()
+{
+    if (!m_styleModeGroup || !m_presetGroup)
+        return;
+    const bool fixed = TextBoxObject::textStyleMode()
+        == TextBoxObject::TextStyleMode::Fixed;
+    QSignalBlocker modeBlock(m_styleModeGroup);
+    if (auto* button = m_styleModeGroup->button(fixed ? 1 : 0))
+        button->setChecked(true);
+
+    QSignalBlocker groupBlock(m_presetGroup);
+    const int active = TextBoxObject::activeStylePresetIndex();
+    if (auto* button = m_presetGroup->button(active))
+        button->setChecked(true);
+}
+
+int TextBoxFormatBar::clampFontPopupWidth(int width)
+{
+    return qBound(kFontPopupWidthMin, width, kFontPopupWidthMax);
+}
+
+int TextBoxFormatBar::fontPopupWidthFromDrag(int startWidth, int deltaX)
+{
+    return clampFontPopupWidth(startWidth + deltaX);
+}
+
+int TextBoxFormatBar::loadFontPopupWidth()
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    const int saved = settings.value(QLatin1String(kFontPopupWidthKey), 0).toInt();
+    // 0 means "auto"; only clamp a real override so it cannot collapse or
+    // span the screen.
+    return saved > 0 ? clampFontPopupWidth(saved) : 0;
+}
+
+void TextBoxFormatBar::saveFontPopupWidth(int width)
+{
+    QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
+    settings.setValue(QLatin1String(kFontPopupWidthKey),
+                      width > 0 ? clampFontPopupWidth(width) : 0);
+    settings.sync();
+}
+
+void TextBoxFormatBar::applyFontPopupWidth()
+{
+    if (!m_fontFamily || !m_fontFamily->view())
+        return;
+    QWidget* popup = m_fontFamily->view()->window();
+    if (!popup || popup == this)
+        return;
+
+    int width = loadFontPopupWidth();
+    if (width <= 0) {
+        // Auto: fit the widest family name on this platform plus room for the
+        // scroll bar and the resize grip.
+        QFontMetrics metrics(m_fontFamily->font());
+        int widest = 0;
+        for (int i = 0; i < m_fontFamily->count(); ++i)
+            widest = qMax(widest, metrics.horizontalAdvance(m_fontFamily->itemText(i)));
+        width = clampFontPopupWidth(widest + 2 * fontPopupGripPx() + 24);
+    }
+    popup->setMinimumWidth(width);
+    popup->resize(width, popup->height());
 }

@@ -42,10 +42,14 @@
 #include <cmath>       // For std::floor in renderEdgelessThumbnail
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QLayout>
 #include <QScreen>
 #include <QApplication>
 #ifdef Q_OS_WIN
 #include <windows.h>  // For MSG struct in nativeEvent (theme change detection)
+#endif
+#ifdef Q_OS_IOS
+#include "ios/IOSPencilInteraction.h"
 #endif
 #include <QGuiApplication>
 #include <QTabletEvent>   // Stylus side-button (barrel button) detection in eventFilter
@@ -161,6 +165,7 @@ static QFileDialog::Options bundleDialogOptions()
 #include "ui/dialogs/DocumentSettingsDialog.h"  // Per-document override panel
 #include "ui/sync/WebDavSettingsDialog.h"
 #include "sync/WebDavSyncManager.h"
+#include "sync/CloudPdfFetcher.h"
 #include "ui/dialogs/CopyPagesToDocDialog.h"  // Plan D1: cross-document page copy
 // #include "LauncherWindow.h" // Phase 3.1: Disconnected - LauncherWindow will be re-linked later
 
@@ -311,6 +316,8 @@ MainWindow::MainWindow(QWidget *parent)
     // rather than needing a reconnect on every active-viewport change.
     connect(m_splitViewManager, &SplitViewManager::reviewPdfSourcesRequested,
             this, &MainWindow::showPdfSourcesDialog);
+    connect(m_splitViewManager, &SplitViewManager::downloadMissingPdfFromCloudRequested,
+            this, &MainWindow::downloadMissingPdfsFromCloud);
     // The search bar anchors to the active pane's top-right corner, so anything
     // that moves that corner has to move the bar with it.
     connect(m_splitViewManager, &SplitViewManager::activePaneChanged,
@@ -490,6 +497,11 @@ MainWindow::MainWindow(QWidget *parent)
         if (QWidget* tbc = m_splitViewManager ? m_splitViewManager->tabBarContainer() : nullptr) {
             tbc->setVisible(total >= 2);
         }
+#ifdef Q_OS_IOS
+        // v50: hiding/showing the tab bar changes the central layout height;
+        // let Qt settle it so no black gap or shifted touch area remains.
+        scheduleIosLayoutRefresh();
+#endif
     });
 
     // ML-1 FIX: Connect tabCloseRequested to clean up Document when tab closes
@@ -1176,6 +1188,9 @@ void MainWindow::setupUi() {
         if (m_splitViewManager && m_splitViewManager->tabBarContainer()) {
             QWidget* tbc = m_splitViewManager->tabBarContainer();
             tbc->setVisible(!tbc->isVisible());
+#ifdef Q_OS_IOS
+            scheduleIosLayoutRefresh();
+#endif
         }
     });
     connect(m_navigationBar, &NavigationBar::fullscreenToggled, this, [this]() {
@@ -1232,6 +1247,11 @@ void MainWindow::setupUi() {
                 m_toolOverrideViewport = nullptr;
             vp->setCurrentTool(tool);
         }
+    });
+    // v52: Zoom Window is a per-viewport mode toggle, not a ToolType.
+    connect(m_toolbar, &Toolbar::zoomWindowToggled, this, [this](bool enabled) {
+        if (DocumentViewport* vp = currentViewport())
+            vp->setZoomWindowVisible(enabled);
     });
     connect(m_toolbar, &Toolbar::objectInsertModeSelected, this,
             [this](DocumentViewport::ObjectInsertMode mode) {
@@ -1426,6 +1446,22 @@ void MainWindow::setupUi() {
     // ShortcutManager QAction handler that runs before the first focusInEvent
     // can still resolve activeMainWindow() to a valid pointer.
     s_activeMainWindow = this;
+
+#ifdef Q_OS_IOS
+    // v51: install BOTH the Qt callback and the UIKit interaction here.
+    // v50 only attached the interaction in MainWindow's constructor while
+    // the callback stayed in Main.cpp's cold-start registration, so the
+    // Launcher / InboxWatcher path counted taps but had no handler to switch
+    // tools. Installing the callback on every MainWindow construction makes
+    // all entry paths work; it is idempotent and routes via activeMainWindow().
+    IOSPencilInteraction::install([](int action) {
+        QMetaObject::invokeMethod(qApp, [action]() {
+            MainWindow* w = MainWindow::activeMainWindow();
+            if (!w) w = MainWindow::findExistingMainWindow();
+            if (w) w->handlePencilTap(action);
+        }, Qt::QueuedConnection);
+    });
+#endif
 }
 
 // ============================================================================
@@ -1594,12 +1630,16 @@ void MainWindow::wireQActionDispatchers()
         }
     });
     wire("edit.copy", [](MainWindow* w){
+        // On Windows a QToolButton (Auto/Fixed or a style preset) keeps focus
+        // after a click. Only consume the shortcut when an editable text
+        // control in the bar actually has focus; otherwise fall through to the
+        // canvas so copy/paste keeps working after clicking a bar button.
         if (auto* vp = w->currentViewport();
             vp && (vp->textBoxFormatBarHasFocus() || vp->linkObjectBarHasFocus())) {
-            if (auto* edit = qobject_cast<QLineEdit*>(
-                    QApplication::focusWidget()))
+            if (QLineEdit* edit = focusedEditableLineEdit()) {
                 edit->copy();
-            return;
+                return;
+            }
         }
         if (auto* vp = w->currentViewport();
             vp && vp->inlineTextEditorHasFocus()) {
@@ -1625,10 +1665,10 @@ void MainWindow::wireQActionDispatchers()
     wire("edit.cut", [](MainWindow* w){
         if (auto* vp = w->currentViewport()) {
             if ((vp->textBoxFormatBarHasFocus() || vp->linkObjectBarHasFocus())) {
-                if (auto* edit = qobject_cast<QLineEdit*>(
-                        QApplication::focusWidget()))
+                if (QLineEdit* edit = focusedEditableLineEdit()) {
                     edit->cut();
-                return;
+                    return;
+                }
             }
             if (vp->inlineTextEditorHasFocus()) {
                 if (auto* edit = qobject_cast<QPlainTextEdit*>(
@@ -1642,11 +1682,13 @@ void MainWindow::wireQActionDispatchers()
     });
     wire("edit.paste", [](MainWindow* w){
         if (auto* vp = w->currentViewport()) {
+            // Do not swallow Ctrl+V when the bar has focus on a button rather
+            // than a text field - see the edit.copy comment above.
             if ((vp->textBoxFormatBarHasFocus() || vp->linkObjectBarHasFocus())) {
-                if (auto* edit = qobject_cast<QLineEdit*>(
-                        QApplication::focusWidget()))
+                if (QLineEdit* edit = focusedEditableLineEdit()) {
                     edit->paste();
-                return;
+                    return;
+                }
             }
             if (vp->inlineTextEditorHasFocus()) {
                 if (auto* edit = qobject_cast<QPlainTextEdit*>(
@@ -2291,6 +2333,24 @@ void MainWindow::setupManagedShortcuts()
     }
 #endif
 
+    // ===== v40/v43 experiment: pan+zoom render path A/B toggle (Ctrl+Alt+P) =====
+    // Diagnostic only: swaps drag panning and pinch/Ctrl+wheel zoom between
+    // the normal re-composite path (default) and the legacy cached-frame fast
+    // path. The perf HUD (F10) shows both modes for on-the-fly comparison.
+    {
+        auto* panPath = new QShortcut(QKeySequence("Ctrl+Alt+P"), this);
+        panPath->setContext(Qt::ApplicationShortcut);
+        m_panPathShortcut = panPath;
+        connect(panPath, &QShortcut::activated, this, [this]() {
+            const bool nowFull = !DocumentViewport::panUsesFullRender();
+            DocumentViewport::setPanUsesFullRender(nowFull);
+            DocumentViewport::setZoomUsesFullRender(nowFull);
+            if (m_debugOverlay) {
+                m_debugOverlay->update();
+            }
+        });
+    }
+
     // ===== Pan tool (H, hold-to-activate) =====
     //
     // tool.pan is the only registry id that's NOT wired via wireQActionDispatchers:
@@ -2578,6 +2638,29 @@ void MainWindow::connectViewportScrollSignals(DocumentViewport* viewport) {
     // CR-2B: Connect tool/mode signals for keyboard shortcut sync
     // When tool is changed via keyboard shortcuts or programmatically,
     // update the toolbar button and subtoolbar to match
+    // v52: keep the toolbar Zoom Window button in sync with this viewport.
+    connect(viewport, &DocumentViewport::zoomWindowVisibilityChanged,
+            this, [this](bool visible) {
+        if (m_toolbar) m_toolbar->setZoomWindowChecked(visible);
+    });
+    if (m_toolbar) m_toolbar->setZoomWindowChecked(viewport->isZoomWindowVisible());
+
+    // v52: optional "revert to the previous tool after this eraser pass".
+    // Only armed by the Pencil double-tap path; manual eraser selection keeps
+    // normal continuous erasing.
+    QPointer<DocumentViewport> eraseVp = viewport;
+    connect(viewport, &DocumentViewport::eraserStrokeFinished, this, [this, eraseVp]() {
+        QSettings settings("SpeedyNote", "App");
+        const bool enabled = settings.value("eraser/autoRevertAfterDoubleTap", false).toBool();
+        DocumentViewport* vp = eraseVp.data();
+        if (!vp) return;
+        ToolType target = ToolType::Pen;
+        if (PencilTapLogic::applyEraserRevert(m_eraserRevertState, enabled,
+                                              vp->currentTool(), target)) {
+            vp->setCurrentTool(target);
+        }
+    });
+
     m_toolChangedConn = connect(viewport, &DocumentViewport::toolChanged, this, [this](ToolType tool) {
         // Update toolbar to show correct button selected
         if (m_toolbar) {
@@ -3337,14 +3420,119 @@ void MainWindow::updatePdfSourceUi(DocumentViewport* viewport)
             : tr("PDF Sources..."));
     }
 
+    // Offer "Download from Cloud" when cloud sync is configured and at least
+    // one missing source is indexed in the notebook's sync.json mapping. The
+    // actual server-side check happens when the button is pressed; a source
+    // whose PDF never reached the server is reported there.
+    bool cloudDownloadAvailable = false;
+    if (repairCount > 0 && !doc->bundlePath().isEmpty()
+        && Sync::WebDavSyncManager::instance()->isConfigured()) {
+        const Sync::NotebookSyncManifest manifest =
+            Sync::NotebookSyncManifest::load(doc->bundlePath());
+        for (const PdfSourceHealth& source : health) {
+            if (!source.requiresRepair()) continue;
+            const PdfSource* raw = doc->pdfSourceById(source.sourceId);
+            if (!raw) continue;
+            if (!Sync::cloudPdfManifestKey(manifest, raw->id, raw->primary).isEmpty()) {
+                cloudDownloadAvailable = true;
+                break;
+            }
+        }
+    }
+
     if (repairCount > 0) {
         viewport->showPdfSourceWarning(
             repairCount, affectedPages,
             repairCount == 1 ? singleName : QString(),
-            signatureParts.join(QLatin1Char('|')));
+            signatureParts.join(QLatin1Char('|')),
+            cloudDownloadAvailable);
     } else {
         viewport->hidePdfSourceWarning();
     }
+}
+
+void MainWindow::downloadMissingPdfsFromCloud(DocumentViewport* viewport)
+{
+    if (!viewport || !viewport->document()) return;
+    Document* doc = viewport->document();
+    const QPointer<DocumentViewport> viewportGuard(viewport);
+    const QString bundlePath = doc->bundlePath();
+    if (bundlePath.isEmpty()) return;
+
+    Sync::WebDavSyncManager* manager = Sync::WebDavSyncManager::instance();
+    if (!manager || !manager->isConfigured()) {
+        QMessageBox::information(this, tr("Download from Cloud"),
+            tr("Cloud sync is not configured. Set up WebDAV sync first, then try again."));
+        return;
+    }
+
+    auto* fetcher = new Sync::CloudPdfFetcher(this);
+    if (!fetcher->start(bundlePath)) {
+        const QString error = fetcher->error();
+        fetcher->deleteLater();
+        QMessageBox::warning(this, tr("Download from Cloud"),
+            error.isEmpty() ? tr("Could not start the cloud PDF download.") : error);
+        return;
+    }
+
+    connect(fetcher, &Sync::CloudPdfFetcher::finished, this,
+            [this, viewportGuard, doc, fetcher](bool ok, const QMap<QString, QString>& paths,
+                                                const QString& message) {
+        Q_UNUSED(ok)
+        fetcher->deleteLater();
+        if (!viewportGuard || viewportGuard->document() != doc) return;
+
+        // Same pre-change teardown the sources dialog performs: cached search
+        // state refers to page geometry and providers that are about to change.
+        if (m_searchEngine) {
+            m_searchEngine->cancelAndWait();
+            m_searchEngine->clearCache();
+        }
+        if (m_searchScanDebounce) m_searchScanDebounce->stop();
+        if (m_searchMarkerRefresh) m_searchMarkerRefresh->stop();
+        m_searchResultsByPage.clear();
+        m_searchTotalMatches = 0;
+        if (m_searchState) m_searchState->resetMatch();
+        viewportGuard->clearSearchMatches();
+        if (m_splitViewManager) {
+            m_splitViewManager->clearScrollBarSearchMarkers(viewportGuard);
+        }
+
+        const Sync::NotebookSyncManifest manifest =
+            Sync::NotebookSyncManifest::load(doc->bundlePath());
+        const QVector<PdfSourceHealth> health = doc->pdfSourceHealthSnapshot();
+        int linked = 0;
+        for (const PdfSourceHealth& item : health) {
+            if (!item.requiresRepair()) continue;
+            const PdfSource* raw = doc->pdfSourceById(item.sourceId);
+            if (!raw) continue;
+            const QString key =
+                Sync::cloudPdfManifestKey(manifest, raw->id, raw->primary);
+            const QString localPath = paths.value(key);
+            if (localPath.isEmpty() || !QFileInfo::exists(localPath)) continue;
+            // The sync manifest maps this source to the content-addressed PDF,
+            // so the bytes are authoritative even if the fingerprint drifted.
+            if (doc->locateSource(item.sourceId, localPath, true)) {
+                ++linked;
+            }
+        }
+
+        if (linked > 0) {
+            viewportGuard->notifyPdfChanged();
+            updateOutlinePanelForDocument(doc);
+            if (m_pagePanel) m_pagePanel->invalidateAllThumbnails();
+            updatePdfSourceUi(viewportGuard);
+        }
+
+        if (linked == 0) {
+            QMessageBox::warning(this, tr("Download from Cloud"),
+                message.isEmpty() ? tr("No cloud copy of the missing PDF(s) was found.")
+                                  : message);
+        } else if (!message.isEmpty()) {
+            QMessageBox::information(this, tr("Download from Cloud"),
+                tr("Restored %1 PDF source(s) from the cloud.\n%2").arg(linked).arg(message));
+        }
+    });
 }
 
 void MainWindow::showPdfSourcesDialog(DocumentViewport* viewport)
@@ -5133,6 +5321,12 @@ void MainWindow::changeEvent(QEvent *event) {
     // internally, so this won't recurse into toggleFullscreen().
     if (event->type() == QEvent::WindowStateChange && m_navigationBar) {
         m_navigationBar->setFullscreenChecked(isFullScreen());
+#ifdef Q_OS_IOS
+        // v50: Qt's iOS root view can settle a frame late after a fullscreen
+        // transition, leaving the bar half-hidden and a black strip at the
+        // bottom with misaligned touch coordinates.
+        scheduleIosLayoutRefresh();
+#endif
 #if defined(Q_OS_MACOS)
         // Native fullscreen recreates the window's backing surface. On some
         // Intel Macs the first frame after the transition is never drawn, so
@@ -5168,6 +5362,28 @@ void MainWindow::switchToTabIndex(int index) {
 }
 
 
+void MainWindow::scheduleIosLayoutRefresh()
+{
+#ifdef Q_OS_IOS
+    QPointer<MainWindow> guard(this);
+    QTimer::singleShot(150, this, [guard]() {
+        MainWindow* w = guard.data();
+        if (!w || !w->isVisible()) return;
+        if (QWidget* central = w->centralWidget()) {
+            if (QLayout* layout = central->layout()) {
+                layout->invalidate();
+                layout->activate();
+            }
+        }
+        w->updateGeometry();
+        QApplication::processEvents();
+        w->updateActionBarPosition();
+        if (DocumentViewport* vp = w->currentViewport()) vp->update();
+        w->update();
+    });
+#endif
+}
+
 void MainWindow::toggleFullscreen() {
     bool goingFullscreen = !isFullScreen();
     if (goingFullscreen) {
@@ -5176,8 +5392,13 @@ void MainWindow::toggleFullscreen() {
         showNormal();
     }
     if (m_navigationBar) {
-        m_navigationBar->setFullscreenChecked(goingFullscreen);
+        // v50: reflect the actual window state rather than the requested one;
+        // if iOS rejects or delays the transition the button won't drift.
+        m_navigationBar->setFullscreenChecked(isFullScreen());
     }
+#ifdef Q_OS_IOS
+    scheduleIosLayoutRefresh();
+#endif
 }
 
 void MainWindow::showJumpToPageDialog() {
@@ -5803,7 +6024,8 @@ void MainWindow::loadUserSettings() {
 
     // Load stylus side-button mappings (all platforms)
     loadStylusButtonSettings();
-    
+    loadPencilTapSettings();
+
     // Load theme settings
     loadThemeSettings();
 }
@@ -6092,6 +6314,63 @@ void MainWindow::handleStylusTabletButtons(Qt::MouseButtons buttons,
 
     processButton(true, aPressEdge, aReleaseEdge);
     processButton(false, bPressEdge, bReleaseEdge);
+}
+
+// ==================== Apple Pencil double-tap ====================
+
+void MainWindow::loadPencilTapSettings() {
+    QSettings settings("SpeedyNote", "App");
+    const int raw = settings.value(
+        "pencilTap/mode",
+        static_cast<int>(PencilTapLogic::Mode::FollowSystem)).toInt();
+    m_pencilTapMode = (raw >= 0 && raw <= 2)
+        ? static_cast<PencilTapLogic::Mode>(raw)
+        : PencilTapLogic::Mode::FollowSystem;
+}
+
+void MainWindow::savePencilTapSettings() {
+    QSettings settings("SpeedyNote", "App");
+    settings.setValue("pencilTap/mode", static_cast<int>(m_pencilTapMode));
+    settings.sync();
+}
+
+void MainWindow::setPencilTapMode(int mode) {
+    if (mode < 0 || mode > 2) return;
+    m_pencilTapMode = static_cast<PencilTapLogic::Mode>(mode);
+    savePencilTapSettings();
+}
+
+void MainWindow::handlePencilTap(int systemAction) {
+    DocumentViewport* vp = currentViewport();
+    if (!vp) return;
+
+    // A Hold/Toggle side-button mapping must not cancel the double-tap switch.
+    if (m_stylusButtonAActive) revertStylusButtonMapping(m_stylusButtonAQt);
+    if (m_stylusButtonBActive) revertStylusButtonMapping(m_stylusButtonBQt);
+
+    const auto action = PencilTapLogic::actionFromRaw(systemAction);
+    const ToolType before = vp->currentTool();
+    ToolType target = before;
+    const bool applied = PencilTapLogic::applyTap(
+        m_pencilTapState, before, action, m_pencilTapMode, target);
+#ifdef Q_OS_IOS
+    qDebug() << "[PencilTap] systemAction=" << systemAction
+             << "action=" << static_cast<int>(action)
+             << "mode=" << static_cast<int>(m_pencilTapMode)
+             << "current=" << static_cast<int>(before)
+             << "target=" << static_cast<int>(target)
+             << "applied=" << applied;
+#endif
+    if (!applied) return;
+
+    // v52: arm one-shot eraser revert only when the double-tap itself turned
+    // on the eraser; any other tool change disarms it.
+    if (target == ToolType::Eraser && before != ToolType::Eraser)
+        PencilTapLogic::armEraserRevert(m_eraserRevertState, before);
+    else if (target != ToolType::Eraser)
+        PencilTapLogic::disarmEraserRevert(m_eraserRevertState);
+
+    vp->setCurrentTool(target);
 }
 
 void MainWindow::wheelEvent(QWheelEvent *event) {
@@ -9060,6 +9339,7 @@ void MainWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
 #ifdef Q_OS_IOS
     QTimer::singleShot(0, []{ IOSPlatformHelper::disableEditMenuOverlay(); });
+    scheduleIosLayoutRefresh();
 #endif
 }
 

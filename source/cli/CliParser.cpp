@@ -468,7 +468,7 @@ void showHelp(const QCommandLineParser& parser, Command cmd)
 void showVersion()
 {
     QTextStream out(stdout);
-    out << "SpeedyNote " << APP_VERSION << "\n";
+    out << "SpeedyNote " << APP_VERSION << APP_BUILD << "\n";
 }
 
 // =============================================================================

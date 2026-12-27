@@ -37,6 +37,35 @@ void MissingPdfBanner::setupUi()
     m_messageLabel->setStyleSheet("color: #5a3d00; font-weight: 500;");
     m_messageLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     
+    // Download from cloud button (shown only when the notebook has synced
+    // PDF mappings that can restore a missing source).
+    m_cloudButton = new QPushButton(tr("Download from Cloud"), this);
+    m_cloudButton->setObjectName(QStringLiteral("cloudDownloadButton"));
+    m_cloudButton->setCursor(Qt::PointingHandCursor);
+    m_cloudButton->setStyleSheet(R"(
+        QPushButton {
+            background: #1f6feb;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            padding: 4px 12px;
+            font-weight: bold;
+            font-size: 11px;
+        }
+        QPushButton:hover {
+            background: #388bfd;
+        }
+        QPushButton:pressed {
+            background: #0d419d;
+        }
+        QPushButton:disabled {
+            background: #9db8d9;
+        }
+    )");
+    m_cloudButton->hide();
+    connect(m_cloudButton, &QPushButton::clicked,
+            this, &MissingPdfBanner::downloadFromCloudClicked);
+
     // Review sources button
     m_locateButton = new QPushButton(tr("Review Sources..."), this);
     m_locateButton->setCursor(Qt::PointingHandCursor);
@@ -87,8 +116,16 @@ void MissingPdfBanner::setupUi()
     layout->addWidget(m_iconLabel);
     layout->addWidget(m_messageLabel);
     layout->addStretch();
+    layout->addWidget(m_cloudButton);
     layout->addWidget(m_locateButton);
     layout->addWidget(m_dismissButton);
+}
+
+void MissingPdfBanner::setCloudDownloadAvailable(bool available)
+{
+    if (!m_cloudButton) return;
+    m_cloudButton->setVisible(available);
+    m_cloudButton->setEnabled(available);
 }
 
 void MissingPdfBanner::setSummary(int sourceCount, int affectedPages, const QString& singleSourceName)

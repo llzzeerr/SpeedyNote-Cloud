@@ -1,14 +1,14 @@
 #pragma once
 
 // ============================================================================
-// LauncherListModeTests - regression tests for the List button / notebook list
+// LauncherListModeTests - regression tests for the notebook list view
 // ============================================================================
-// Reproduces the "must click List twice before notebooks show" bug: a persisted
-// list_mode=true used to leave the button checked while the QListView stayed an
-// empty icon grid, because the startup path never relaid out the view. These
-// tests construct a real Launcher offscreen with an isolated QSettings store
-// and assert that button state, delegate mode, view mode and the sort header
-// are always in sync — at startup and after a single toggle.
+// Notebooks are permanently shown as file-manager rows: the thumbnail grid and
+// its List toggle are retired. These tests construct a real Launcher offscreen
+// with an isolated QSettings store and assert that, regardless of any legacy
+// persisted list_mode/text_only keys, the button stays hidden, the delegate is
+// in row mode, the view is a non-wrapping ListMode and the sort header is in
+// sync. Also covers the section-header hit targets in the compact rows.
 // ============================================================================
 
 #include "Launcher.h"
@@ -129,26 +129,25 @@ inline bool testPersistedListModeShowsImmediately()
 
     NotebookCardDelegate* delegate = findCardDelegate(launcher);
     bool ok = true;
-    ok &= check(button->isChecked(),
-                QStringLiteral("persisted list_mode=true should check the List button"));
+    ok &= check(!button->isVisible(),
+                QStringLiteral("the retired List toggle must stay hidden"));
     ok &= check(view->viewMode() == QListView::ListMode,
-                QStringLiteral("persisted list_mode=true must put the view in ListMode on "
-                               "first paint (no second click)"));
+                QStringLiteral("rows are the only view, regardless of persisted list_mode"));
     ok &= check(!view->isWrapping(),
-                QStringLiteral("list mode must not wrap"));
+                QStringLiteral("rows must not wrap like the old grid"));
     ok &= check(view->flow() == QListView::TopToBottom,
-                QStringLiteral("list mode flow must be TopToBottom"));
+                QStringLiteral("row flow must be TopToBottom"));
     ok &= check(delegate != nullptr && delegate->isRowMode(),
-                QStringLiteral("List mode must use compact rows, never thumbnail cards"));
+                QStringLiteral("only compact rows, never thumbnail cards"));
     if (delegate) {
         ok &= check(delegate->sizeHint(QStyleOptionViewItem(), QModelIndex()).height()
                         == NotebookCardDelegate::ROW_HEIGHT,
-                    QStringLiteral("List rows must stay one compact row high (no preview)"));
+                    QStringLiteral("rows stay one compact row high (no preview)"));
     }
     return ok;
 }
 
-inline bool testSingleToggleSwitchesBothWays()
+inline bool testRowsArePermanent()
 {
     QTemporaryDir dir;
     if (!dir.isValid()) {
@@ -156,48 +155,44 @@ inline bool testSingleToggleSwitchesBothWays()
     }
     isolateSettings(dir);
     {
+        // Even a persisted "grid" preference must be ignored: the grid is gone.
         QSettings settings(QStringLiteral("SpeedyNote"), QStringLiteral("App"));
         settings.setValue(QStringLiteral("launcher/list_mode"), false);
+        settings.setValue(QStringLiteral("launcher/text_only"), true);
         settings.sync();
     }
 
     Launcher launcher;
     QToolButton* button = findListButton(launcher);
     QListView* view = findTimelineList(launcher);
-    if (!check(button != nullptr, QStringLiteral("List button not found")) ||
+    if (!check(button != nullptr, QStringLiteral("List button object not found")) ||
         !check(view != nullptr, QStringLiteral("TimelineList not found"))) {
         return false;
     }
 
     bool ok = true;
-    ok &= check(!button->isChecked(), QStringLiteral("default view should not check List"));
-    ok &= check(view->viewMode() == QListView::IconMode,
-                QStringLiteral("default view should be the icon grid"));
-
-    // One click is enough to enter list mode.
-    button->click();
-    ok &= check(button->isChecked(), QStringLiteral("one click checks List"));
+    ok &= check(!button->isVisible(),
+                QStringLiteral("the List toggle must be hidden, not just unchecked"));
     ok &= check(view->viewMode() == QListView::ListMode,
-                QStringLiteral("one click must enter ListMode (not require a second)"));
+                QStringLiteral("startup must be rows even with list_mode=false persisted"));
 
     NotebookCardDelegate* delegate = findCardDelegate(launcher);
     auto* timeline = qobject_cast<TimelineListView*>(view);
     ok &= check(delegate != nullptr && delegate->isRowMode(),
-                QStringLiteral("one click must switch the delegate to compact rows"));
+                QStringLiteral("delegate must use compact rows"));
     ok &= check(timeline != nullptr && timeline->isRowMode(),
-                QStringLiteral("list mode must disable the card-only 3-dot hit zone"));
+                QStringLiteral("the card-only 3-dot hit zone must stay disabled"));
     ok &= check(delegate != nullptr && !delegate->isTextOnly(),
-                QStringLiteral("rows omit thumbnails via row mode; textOnly stays a grid option"));
+                QStringLiteral("textOnly is retired; rows omit thumbnails via row mode"));
 
-    // And one click is enough to leave it again.
-    button->click();
-    ok &= check(!button->isChecked(), QStringLiteral("second click unchecks List"));
-    ok &= check(view->viewMode() == QListView::IconMode,
-                QStringLiteral("unchecking List must return to the icon grid"));
-    ok &= check(delegate != nullptr && !delegate->isRowMode(),
-                QStringLiteral("unchecking List must restore thumbnail cards"));
-    ok &= check(timeline != nullptr && !timeline->isRowMode(),
-                QStringLiteral("grid mode must restore the card 3-dot hit zone"));
+    // A programmatic toggle (old callers / tests) can never bring back the grid.
+    button->setChecked(false);
+    ok &= check(view->viewMode() == QListView::ListMode,
+                QStringLiteral("unchecking the hidden toggle must not restore the grid"));
+    ok &= check(button->isChecked(),
+                QStringLiteral("the toggle snaps back to checked (rows are permanent)"));
+    ok &= check(view->viewMode() == QListView::ListMode,
+                QStringLiteral("rows remain after any toggle attempt"));
     return ok;
 }
 
@@ -218,7 +213,7 @@ inline bool runAllTests()
 
     run(testHeaderClickTargetsMatchPaintedButtons());
     run(testPersistedListModeShowsImmediately());
-    run(testSingleToggleSwitchesBothWays());
+    run(testRowsArePermanent());
 
     qDebug() << "=== Results:" << passed << "passed," << failed << "failed ===";
     return failed == 0;

@@ -1,6 +1,8 @@
 #include "PdfSourcesDialog.h"
 
 #include "../../core/Document.h"
+#include "../../sync/CloudPdfFetcher.h"
+#include "../../sync/WebDavSyncManager.h"
 
 #include <QApplication>
 #include <QDesktopServices>
@@ -93,10 +95,12 @@ PdfSourcesDialog::PdfSourcesDialog(Document* document, QWidget* parent)
     mainLayout->addWidget(m_sources, 1);
 
     auto* actionLayout = new QHBoxLayout();
+    m_cloudButton = new QPushButton(tr("Download from Cloud"), this);
     m_locateButton = new QPushButton(tr("Locate..."), this);
     m_retryButton = new QPushButton(tr("Retry"), this);
     m_showFolderButton = new QPushButton(tr("Show in Folder"), this);
     m_locateFolderButton = new QPushButton(tr("Locate Folder..."), this);
+    actionLayout->addWidget(m_cloudButton);
     actionLayout->addWidget(m_locateButton);
     actionLayout->addWidget(m_retryButton);
     actionLayout->addWidget(m_showFolderButton);
@@ -123,6 +127,8 @@ PdfSourcesDialog::PdfSourcesDialog(Document* document, QWidget* parent)
             this, &PdfSourcesDialog::showSelectedSourceInFolder);
     connect(m_locateFolderButton, &QPushButton::clicked,
             this, &PdfSourcesDialog::locateSourcesInFolder);
+    connect(m_cloudButton, &QPushButton::clicked,
+            this, &PdfSourcesDialog::downloadMissingPdfsFromCloud);
 
     refreshRows();
 }
@@ -188,6 +194,87 @@ void PdfSourcesDialog::updateButtonStates()
     m_locateButton->setEnabled(selected);
     m_retryButton->setEnabled(needsRepair);
     m_showFolderButton->setEnabled(!activePath.isEmpty());
+
+    // Cloud restore needs configured WebDAV sync and a sync.json mapping for
+    // at least one currently missing source.
+    bool cloudAvailable = false;
+    if (m_cloudButton && m_document) {
+        Sync::WebDavSyncManager* manager = Sync::WebDavSyncManager::instance();
+        const bool configured = manager && manager->isConfigured();
+        m_cloudButton->setVisible(configured);
+        if (configured && !m_document->bundlePath().isEmpty()) {
+            const Sync::NotebookSyncManifest manifest =
+                Sync::NotebookSyncManifest::load(m_document->bundlePath());
+            const QVector<PdfSourceHealth> health = m_document->pdfSourceHealthSnapshot();
+            for (const PdfSourceHealth& item : health) {
+                if (!item.requiresRepair()) continue;
+                const PdfSource* raw = m_document->pdfSourceById(item.sourceId);
+                if (raw && !Sync::cloudPdfManifestKey(manifest, raw->id, raw->primary).isEmpty()) {
+                    cloudAvailable = true;
+                    break;
+                }
+            }
+        }
+        m_cloudButton->setEnabled(cloudAvailable && !m_downloading);
+    }
+}
+
+void PdfSourcesDialog::downloadMissingPdfsFromCloud()
+{
+    if (!m_document || m_downloading) return;
+    Sync::WebDavSyncManager* manager = Sync::WebDavSyncManager::instance();
+    if (!manager || !manager->isConfigured()) return;
+    const QString bundlePath = m_document->bundlePath();
+    if (bundlePath.isEmpty()) return;
+
+    auto* fetcher = new Sync::CloudPdfFetcher(this);
+    if (!fetcher->start(bundlePath)) {
+        const QString error = fetcher->error();
+        fetcher->deleteLater();
+        QMessageBox::warning(this, tr("Download from Cloud"),
+            error.isEmpty() ? tr("Could not start the cloud PDF download.") : error);
+        return;
+    }
+
+    m_downloading = true;
+    m_cloudButton->setEnabled(false);
+    QPointer<PdfSourcesDialog> guard(this);
+    connect(fetcher, &Sync::CloudPdfFetcher::finished, this,
+            [guard, fetcher](bool ok, const QMap<QString, QString>& paths,
+                             const QString& message) {
+        Q_UNUSED(ok)
+        fetcher->deleteLater();
+        if (!guard || !guard->m_document) return;
+        Document* document = guard->m_document;
+
+        const Sync::NotebookSyncManifest manifest =
+            Sync::NotebookSyncManifest::load(document->bundlePath());
+        const QVector<PdfSourceHealth> health = document->pdfSourceHealthSnapshot();
+        emit guard->sourcesAboutToChange();
+        int linked = 0;
+        for (const PdfSourceHealth& item : health) {
+            if (!item.requiresRepair()) continue;
+            const PdfSource* raw = document->pdfSourceById(item.sourceId);
+            if (!raw) continue;
+            const QString key = Sync::cloudPdfManifestKey(manifest, raw->id, raw->primary);
+            const QString localPath = paths.value(key);
+            if (localPath.isEmpty() || !QFileInfo::exists(localPath)) continue;
+            if (document->locateSource(item.sourceId, localPath, true)) {
+                ++linked;
+            }
+        }
+        guard->m_downloading = false;
+        guard->refreshRows();
+        emit guard->sourcesChanged();
+        if (linked > 0) {
+            QMessageBox::information(guard, tr("Download from Cloud"),
+                tr("Restored %1 PDF source(s) from the cloud.").arg(linked));
+        } else {
+            QMessageBox::warning(guard, tr("Download from Cloud"),
+                message.isEmpty() ? tr("No cloud copy of the missing PDF(s) was found.")
+                                  : message);
+        }
+    });
 }
 
 QString PdfSourcesDialog::choosePdfFile(const QString& startPath)

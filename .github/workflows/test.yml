@@ -1,0 +1,177 @@
+name: SpeedyNote Unit Tests
+
+# Offscreen unit tests via `speedynote --test-*`. Test code is compiled in
+# only when ENABLE_DEBUG_OUTPUT=ON, so these jobs build a Debug tree rather
+# than reusing the Release release-build workflows.
+#
+# Linux runs the core viewport suite on every push (no macOS runner queue).
+# macOS runs the full set including format-bar / font-combobox suites, which
+# depend on a full system font stack the Linux offscreen container lacks;
+# trigger it manually with workflow_dispatch.
+on:
+  push:
+    branches:
+      - 'feat/**'
+      - 'fix/**'
+      - 'merge-to-main'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: 6.9.3
+  MUPDF_VERSION: 1.24.10
+  HOMEBREW_NO_AUTO_UPDATE: 1
+
+jobs:
+  # Fast, queue-free validation of core logic on Linux. The viewport-unit
+  # suite covers the Apple Pencil double-tap logic and the zoom-gesture PDF DPI
+  # budget, and does not need the macOS system font stack.
+  unit-tests-linux:
+    name: Offscreen unit tests (Linux, core)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            qt6-base-dev libqt6svg6-dev \
+            libmupdf-dev libmujs-dev \
+            libasound2-dev libfreetype-dev libharfbuzz-dev \
+            libjpeg-dev libopenjp2-7-dev libjbig2dec0-dev libgumbo-dev
+
+      - name: Configure (tests enabled)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-tests \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_DEBUG_OUTPUT=ON
+
+      - name: Build
+        run: cmake --build build-tests --parallel "$(nproc)"
+
+      - name: Run viewport unit tests
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -eu
+          BIN=build-tests/speedynote
+          "$BIN" --test-viewport-unit | tee /tmp/viewport-tests.log
+          grep -E 'testPencilTapLogic|testLaserTabletPointerEvent|testZoomWindowLogic|testZoomWindowPaintNoReentry|testZoomWindowPageRegionRender|testZoomGestureDpiBudget|testPdfBannerCloudButton|testPdfWarningState|=== Results' /tmp/viewport-tests.log
+
+      # In-process WebDAV test server; covers the on-demand cloud PDF restore
+      # path without needing a macOS runner (the full suite also runs there).
+      - name: Run WebDAV sync integration tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          BIN=build-tests/speedynote
+          "$BIN" --test-sync-integration 2>&1 | tee /tmp/sync-integration.log
+          grep -E 'All sync integration tests PASSED|Some sync integration tests FAILED|FAIL:' /tmp/sync-integration.log
+
+      - name: Run notebook library unit tests
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          BIN=build-tests/speedynote
+          "$BIN" --test-notebooklibrary | tee /tmp/notebooklibrary-tests.log
+          grep -E 'stale app container paths|All NotebookLibrary tests PASSED|FAIL' /tmp/notebooklibrary-tests.log || true
+
+  # Full macOS suite (incl. font-dependent format-bar / font-combobox tests).
+  # Run manually via workflow_dispatch to avoid the crowded macOS runner queue
+  # on every feature-branch push.
+  unit-tests:
+    name: Offscreen unit tests (macOS, full)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          cache: true
+          cache-key-prefix: qt-macos-tests-${{ env.QT_VERSION }}
+
+      - name: Setup Qt environment
+        run: |
+          set -euo pipefail
+          echo "SPEEDYNOTE_QT_PREFIX=${QT_ROOT_DIR}" >> $GITHUB_ENV
+          echo "${QT_ROOT_DIR}/bin" >> $GITHUB_PATH
+
+      - name: Record toolchain identity
+        id: toolchain
+        run: |
+          set -euo pipefail
+          XCODE_RAW=$(xcodebuild -version)
+          XCODE_LINE=${XCODE_RAW%%$'\n'*}
+          echo "xcode=${XCODE_LINE##* }" >> "$GITHUB_OUTPUT"
+
+      - name: Restore MuPDF cache
+        id: cache-mupdf
+        uses: actions/cache@v4
+        with:
+          path: macos/mupdf-build
+          key: macos-mupdf-${{ env.MUPDF_VERSION }}-tests-xcode${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('macos/build-mupdf.sh') }}
+
+      - name: Build MuPDF (skipped on cache hit)
+        if: steps.cache-mupdf.outputs.cache-hit != 'true'
+        run: ./macos/build-mupdf.sh
+
+      - name: Configure (tests enabled)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-tests \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_DEBUG_OUTPUT=ON \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
+
+      - name: Build
+        run: cmake --build build-tests --parallel "$(sysctl -n hw.ncpu)"
+
+      - name: Run offscreen unit tests
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -eu
+          BIN=build-tests/speedynote
+          SUITES="sync notebooklibrary sync-integration actionbars textboxobject linkobject launcher-list-mode viewport-unit page document"
+          failed=0
+          for suite in $SUITES; do
+            echo "==================== $suite ===================="
+            if ! "$BIN" --test-"$suite"; then
+              echo "::error::Test suite '$suite' failed"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::One or more unit-test suites failed"
+            exit 1
+          fi
+          echo "All unit-test suites passed"

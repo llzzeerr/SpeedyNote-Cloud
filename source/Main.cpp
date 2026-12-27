@@ -44,6 +44,7 @@
 #ifdef Q_OS_IOS
 #include "ios/IOSPlatformHelper.h"
 #include "ios/IOSTouchTracker.h"
+#include "ios/IOSPencilInteraction.h"
 #endif
 
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
@@ -1305,6 +1306,17 @@ int main(int argc, char* argv[])
             toolSettings.value("tools/eraserUndoGrouping", 0).toInt() == 1
                 ? DocumentViewport::EraserUndoGrouping::PerStroke
                 : DocumentViewport::EraserUndoGrouping::PerGesture);
+
+        // Laser pointer (temporary presentation ink) preferences.
+        {
+            DocumentViewport::LaserConfig laser;
+            laser.mode = toolSettings.value("laser/mode", QString("trail")).toString() == "dot" ? 1 : 0;
+            laser.colorIndex = qBound(0, toolSettings.value("laser/colorIndex", 0).toInt(), 3);
+            laser.width = qBound(2, toolSettings.value("laser/width", 6).toInt(), 18);
+            laser.fadeSeconds = qBound(0, toolSettings.value("laser/fadeSeconds", 3).toInt(), 15);
+            laser.clearOnNextStroke = toolSettings.value("laser/clearOnNextStroke", true).toBool();
+            DocumentViewport::setLaserConfig(laser);
+        }
     }
 
     // ========== Initialize System Notifications ==========
@@ -1495,7 +1507,13 @@ int main(int argc, char* argv[])
         fileOpenFilter.setMainWindow(w);
 #elif defined(Q_OS_IOS)
         inboxWatcher.setMainWindow(w);
-        QTimer::singleShot(0, []{ IOSPlatformHelper::disableEditMenuOverlay(); });
+        QTimer::singleShot(0, []{
+            IOSPlatformHelper::disableEditMenuOverlay();
+            // v51: the tap callback is now installed by MainWindow's
+            // constructor so every entry path (Launcher, InboxWatcher and
+            // cold start) has a handler; here we only ensure attachment.
+            IOSPencilInteraction::install();
+        });
 #endif
         (void)w;
     };

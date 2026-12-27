@@ -14,8 +14,37 @@
 #include <QMouseEvent>
 #include <QPalette>
 #include <QPainter>
+#include <QPixmap>
+#include <QIcon>
+#include <QColor>
 #include <QResizeEvent>
+#include <QSignalBlocker>
 #include <QtMath>
+
+namespace {
+// v56: two explicit variants: full blue when the Zoom Window is open, muted
+// grey when it is closed. Previously the same saturated blue pixmap was used
+// for both states, so after closing the window the icon could still read as
+// "active" if a hover/pressed backdrop lingered.
+QPixmap zoomWindowPixmap(bool active)
+{
+    QPixmap pix(24, 24);
+    pix.fill(Qt::transparent);
+    QPainter p(&pix);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QColor ink = active ? QColor(0x30, 0x76, 0xe0)
+                              : QColor(0x7f, 0x87, 0x94, 170);
+    p.setPen(QPen(ink, 1.6));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(QRectF(3, 3, 18, 8));
+    p.setBrush(QColor(ink.red(), ink.green(), ink.blue(), active ? 60 : 28));
+    p.drawRect(QRectF(3, 14, 18, 7));
+    p.setPen(QPen(ink, 1.2));
+    p.drawLine(QPointF(12, 11), QPointF(12, 14));
+    p.end();
+    return pix;
+}
+} // namespace
 
 Toolbar::Toolbar(QWidget *parent)
     : QWidget(parent)
@@ -148,6 +177,39 @@ void Toolbar::setupUi()
     m_toolGroup->addButton(m_panButton);
     mainLayout->addWidget(m_panButton);
 
+    // --- Laser (no subtoolbar, self-drawn icon) ---
+    // Drawn in code rather than shipped as a PNG: avoids adding two resources
+    // (light/dark) to every platform bundle for a single small glyph.
+    m_laserButton = new ToolButton(this);
+    {
+        QPixmap pix(24, 24);
+        pix.fill(Qt::transparent);
+        QPainter p(&pix);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xd9, 0x30, 0x25, 90));
+        p.drawEllipse(QPointF(12, 12), 10, 10);
+        p.setBrush(QColor(0xd9, 0x30, 0x25, 200));
+        p.drawEllipse(QPointF(12, 12), 6.5, 6.5);
+        p.setBrush(QColor(0xff, 0xff, 0xff, 230));
+        p.drawEllipse(QPointF(12, 12), 2.5, 2.5);
+        p.end();
+        m_laserButton->setIcon(QIcon(pix));
+        m_laserButton->setIconSize(QSize(24, 24));
+    }
+    m_laserButton->setToolTip(tr("Laser Pointer (temporary, not saved)"));
+    m_toolGroup->addButton(m_laserButton);
+    mainLayout->addWidget(m_laserButton);
+
+    // --- Zoom Window (v52, self-drawn icon beside Laser) ---
+    // Magnified bottom handwriting panel: ink maps back into a Zoom Box on
+    // the page, with auto-advance / return-height line wrapping.
+    m_zoomWindowButton = new ToggleButton(this);
+    m_zoomWindowButton->setIcon(QIcon(zoomWindowPixmap(false)));
+    m_zoomWindowButton->setIconSize(QSize(24, 24));
+    m_zoomWindowButton->setToolTip(tr("Zoom Window (magnified handwriting)"));
+    mainLayout->addWidget(m_zoomWindowButton);
+
     // Real widgets rather than addSpacing(): a QSpacerItem cannot be hidden,
     // so the gaps would survive on page 1 as a hole where this group was.
     QWidget* undoGap = createGapWidget(16);
@@ -174,7 +236,7 @@ void Toolbar::setupUi()
     mainLayout->addWidget(m_touchGestureButton);
 
     m_page2Widgets = {
-        m_ocrExpandable, m_panButton, undoGap,
+        m_ocrExpandable, m_panButton, m_laserButton, m_zoomWindowButton, undoGap,
         m_undoButton, m_redoButton, touchGap, m_touchGestureButton
     };
 
@@ -243,6 +305,15 @@ void Toolbar::connectSignals()
     connect(m_panButton, &QPushButton::clicked, this, [this]() {
         expandToolButton(ToolType::Pan);
         emit toolSelected(ToolType::Pan);
+    });
+    connect(m_laserButton, &QPushButton::clicked, this, [this]() {
+        expandToolButton(ToolType::Laser);
+        emit toolSelected(ToolType::Laser);
+    });
+    connect(m_zoomWindowButton, &ToggleButton::toggled, this,
+            [this](bool enabled) {
+        refreshZoomWindowButton(enabled);
+        emit zoomWindowToggled(enabled);
     });
 
     connect(m_straightLineButton, &ToggleButton::toggled,
@@ -356,6 +427,9 @@ void Toolbar::setCurrentTool(ToolType tool)
     } else if (tool == ToolType::Pan) {
         m_panButton->setChecked(true);
         selected = m_panButton;
+    } else if (tool == ToolType::Laser) {
+        m_laserButton->setChecked(true);
+        selected = m_laserButton;
     }
 
     m_toolGroup->blockSignals(false);
@@ -404,6 +478,28 @@ void Toolbar::setTouchGestureMode(int mode)
     m_touchGestureButton->setState(mode);
 }
 
+void Toolbar::refreshZoomWindowButton(bool active)
+{
+    if (!m_zoomWindowButton) return;
+    m_zoomWindowButton->setDown(false);
+    m_zoomWindowButton->setAttribute(Qt::WA_UnderMouse, false);
+    m_zoomWindowButton->setIcon(QIcon(zoomWindowPixmap(active)));
+    m_zoomWindowButton->setIconSize(QSize(24, 24));
+    if (QStyle* st = m_zoomWindowButton->style()) {
+        st->unpolish(m_zoomWindowButton);
+        st->polish(m_zoomWindowButton);
+    }
+    m_zoomWindowButton->update();
+}
+
+void Toolbar::setZoomWindowChecked(bool checked)
+{
+    if (!m_zoomWindowButton) return;
+    const QSignalBlocker blocker(m_zoomWindowButton);
+    m_zoomWindowButton->setChecked(checked);
+    refreshZoomWindowButton(checked);
+}
+
 void Toolbar::updateTheme(bool darkMode)
 {
     m_darkMode = darkMode;
@@ -439,6 +535,11 @@ void Toolbar::updateTheme(bool darkMode)
     m_objectLinkButton->setDarkMode(darkMode);
     m_objectTextButton->setDarkMode(darkMode);
     m_panButton->setDarkMode(darkMode);
+    m_laserButton->setDarkMode(darkMode);
+    if (m_zoomWindowButton) {
+        m_zoomWindowButton->setDarkMode(darkMode);
+        refreshZoomWindowButton(m_zoomWindowButton->isChecked());
+    }
     m_undoButton->setDarkMode(darkMode);
     m_redoButton->setDarkMode(darkMode);
     m_touchGestureButton->setDarkMode(darkMode);

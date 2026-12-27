@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'  # Trigger on version tags (e.g. v1.6.1)
+      - 'nightly-*'  # pre-release (nightly) channel
   workflow_dispatch:  # Allow manual trigger
 
 # Required for release uploads
@@ -247,6 +248,27 @@ jobs:
       - name: Package .ipa (TrollStore)
         run: ./ios/build-ipa.sh
 
+      # Sideloadly / iOS version comparisons read CFBundleShortVersionString as
+      # a version. A non-numeric suffix like "1.6.3-nightly-..." sorts BELOW
+      # plain "1.6.3", so the updater treats it as a downgrade and reinstalls
+      # fresh, wiping the app container (notebooks + PDFs). Keep the plist
+      # numeric; the download filename and in-app About carry the build label.
+      - name: Verify Info.plist versions are numeric
+        run: |
+          set -euo pipefail
+          PLIST="ios/build-device/Release-iphoneos/speedynote.app/Info.plist"
+          SHORT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${PLIST}")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "${PLIST}")
+          echo "CFBundleShortVersionString=${SHORT} CFBundleVersion=${BUILD}"
+          if ! [[ "${SHORT}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::CFBundleShortVersionString '${SHORT}' must be numeric x.y.z (version label goes in filename/About only)"
+            exit 1
+          fi
+          if ! [[ "${BUILD}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::CFBundleVersion '${BUILD}' must be numeric"
+            exit 1
+          fi
+
       - name: Package .deb (rootless, Sileo)
         run: ./ios/build-deb.sh
 
@@ -320,6 +342,11 @@ jobs:
           SUFFIX=""
           if [[ "${GITHUB_REF_NAME}" == v${VERSION}* ]]; then
             SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"
+          elif [[ "${GITHUB_REF_NAME}" == nightly-* ]]; then
+            # Nightly tags carry no base version: name the artifact with the
+            # full tag (e.g. -nightly-20261227-4) so every platform's download
+            # is distinguishable from stable (which keeps its short -vNN).
+            SUFFIX="-${GITHUB_REF_NAME}"
           fi
           [[ -n "$SUFFIX" ]] || exit 0
           shopt -s nullglob
@@ -331,6 +358,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ startsWith(github.ref_name, 'nightly-') }}
           files: |
             ios/dist/SpeedyNote_*.ipa
             ios/dist/SpeedyNote_*_iphoneos-arm64.deb

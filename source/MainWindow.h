@@ -40,6 +40,7 @@
 #include "ui/TabManager.h"
 #include "core/DocumentManager.h"
 #include "core/ToolType.h"
+#include "core/PencilTapLogic.h"
 
 // Toolbar extraction includes
 #include "ui/NavigationBar.h"
@@ -160,6 +161,13 @@ public:
     void setStylusButtonAQt(Qt::MouseButton button);
     Qt::MouseButton getStylusButtonBQt() const { return m_stylusButtonBQt; }
     void setStylusButtonBQt(Qt::MouseButton button);
+
+    // Apple Pencil double-tap (iPadOS 12.1+). `systemAction` is a raw
+    // UIPencilPreferredAction int reported by UIKit; PencilTapLogic::actionFromRaw
+    // maps it to a tool-switching action.
+    int getPencilTapMode() const { return static_cast<int>(m_pencilTapMode); }
+    void setPencilTapMode(int mode);
+    void handlePencilTap(int systemAction);
 
     // Scroll-bar placement settings (Plan SB4); delegate to SplitViewManager.
     // Page-axis (vertical) bar: false = left edge, true = right edge.
@@ -437,6 +445,8 @@ private slots:
     void updatePagePanelForViewport(DocumentViewport* viewport);  // Page Panel: Task 5.1: Update PagePanel
     void notifyPageStructureChanged(Document* doc, int currentPage = -1);  // Helper: Update PagePanel after page add/remove
     void showPdfSourcesDialog(DocumentViewport* viewport);
+    /// Fetch missing PDF sources of the viewport's notebook from WebDAV.
+    void downloadMissingPdfsFromCloud(DocumentViewport* viewport);
     void updatePdfSourceUi(DocumentViewport* viewport);
     void showExportDialog();
     void applySubToolbarValuesToViewport(ToolType tool);  // Phase D: Apply subtoolbar presets to viewport (via signals)
@@ -893,6 +903,7 @@ private:
     // Action Bar setup and positioning
     void setupActionBars();            // Create and connect action bars
     void updateActionBarPosition();    // Update position on viewport resize
+    void scheduleIosLayoutRefresh();   // v50: self-heal delayed iOS layout after fullscreen/safe-area changes
     void setupPagePanelActionBar();    // Page Panel: Task 5.3: Create and connect PagePanelActionBar
     void updatePagePanelActionBarVisibility();  // Page Panel: Task 5.4: Update visibility based on tab and document
     
@@ -967,6 +978,10 @@ private:
     // setupManagedShortcuts() also installs an unnamed Cmd+K alternate for
     // Settings on macOS (parent-owned by `this`, no separate handle needed).
     QShortcut* m_escapeShortcut = nullptr;
+    // v40 experiment: Ctrl+Alt+P toggles pan render path (full re-composite vs
+    // legacy cached-frame fast path) for A/B benchmarking. Hand-rolled like
+    // Escape because it is a diagnostic toggle with no registry/menu entry.
+    QShortcut* m_panPathShortcut = nullptr;
     void setupManagedShortcuts();  // Wires every registry QAction to this window plus the two non-registry cases above.
 
     // MAC.3: One-time, app-wide wiring of QAction triggered() signals to their
@@ -1020,6 +1035,13 @@ private:
     // Viewport a Hold/Toggle mapping was applied to, so the revert reaches the
     // same pane even in split view. QPointer so a closed tab cannot dangle.
     QPointer<DocumentViewport> m_stylusButtonMappedViewport;
+
+    // Apple Pencil double-tap settings and toggle state.
+    PencilTapLogic::Mode m_pencilTapMode = PencilTapLogic::Mode::FollowSystem;
+    PencilTapLogic::State m_pencilTapState;
+    PencilTapLogic::EraserRevertState m_eraserRevertState;
+    void loadPencilTapSettings();
+    void savePencilTapSettings();
 };
 
 #endif // MAINWINDOW_H

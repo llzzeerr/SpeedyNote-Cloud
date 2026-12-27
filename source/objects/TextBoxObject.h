@@ -85,6 +85,28 @@ public:
     static DefaultTextStyle loadDefaultStyle();
     static void saveDefaultStyle(const DefaultTextStyle& style);
 
+    /**
+     * @brief How new text boxes pick their style.
+     *
+     * Auto   - follow the style last used in the format bar (the historical
+     *          behaviour; convenient if you keep tweaking per note).
+     * Fixed  - always use the active style preset, so routine edits to a box
+     *          can never drift the style of boxes you create afterwards.
+     */
+    enum class TextStyleMode { Auto = 0, Fixed = 1 };
+    static constexpr int kStylePresetCount = 3;
+
+    static TextStyleMode textStyleMode();
+    static void setTextStyleMode(TextStyleMode mode);
+    static int activeStylePresetIndex();
+    static void setActiveStylePresetIndex(int index);
+
+    /// Load / save one of the three full style presets (index 0..2).
+    /// An out-of-range index is clamped. Presets start empty (invalid colours,
+    /// default size) and are only written when the user edits them.
+    static DefaultTextStyle loadStylePreset(int index);
+    static void saveStylePreset(int index, const DefaultTextStyle& style);
+
     /// An explicit, stable default font chosen by the user. Unlike the
     /// "last used style" remembered by saveDefaultStyle(), this is only ever
     /// written from a dedicated settings action, so routine format-bar edits

@@ -1218,3 +1218,1056 @@ manifest：publish-latest-json run 50062650279 自动把 public/main 的
 - 旧版 1.6.3 备份到 ~/Downloads/SpeedyNote-old-backup-1.6.3.app（未删除）。
 - 新版（98M，x86_64，adhoc 签名、无 quarantine）安装到 /Applications/SpeedyNote.app。
 - 启动验证通过（open -a 后进程正常运行，随后结束测试进程）。DMG 已卸载。
+
+### 2026-12-19 新批次：rows 永久化 / 字体三预设 / 文字智能切换 / WebDAV 进度（进行中）
+```
+用户新要求：
+1. 始终保持 notebooks 为文件管理器 rows，移除 thumbnail grid 视图。
+2. 字体在“自动保存上次样式”与“始终使用固定样式”之间切换，像钢笔/记号笔一样
+   提供三个可编辑状态；入口希望在上侧大 “A”。
+3. 文字工具落在已有文本框内时自动进入编辑，不强制先切模式；堆叠仍可用
+   右键 / Ctrl+左键手动新建。
+4. Apple Pencil 压感：调查后确认 Pen 已用 tablet pressure，Marker 固定 pressure，
+   无需新增实现。
+5. WebDAV 页面关心过程/网速：给小 JSON 文件补阶段文字与字节进度；性能影响可忽略。
+6. 窄宽度 UI 挡住 PDF：用户说问题不大、可手动拖，暂记 TODO。
+7. 测试只走 GitHub Actions，不用用户本地电脑跑。
+
+已完成（分支 feat/ui-font-and-text-modes，相对 public/main 领先 5 提交）：
+- 2194afc：notebooks rows 永久化；隐藏 List 切换按钮；清理 launcher/list_mode 与
+  launcher/text_only；LauncherListModeTests 改为断言 rows 恒定。
+- 6643f38：文字工具智能切换；DocumentViewport::textPressEditsExistingBox() +
+  handlePointerPress_ObjectSelect() 分支；Ctrl/右键保留新建；新增单测。
+- 7a7fc5b：TextBoxObject 样式模式 Auto/Fixed + 三套完整预设（字体/字号/字色/
+  背景/透明度/边框）数据层与测试。
+- c9f82d2：TextBoxFormatBar 第三行 Auto/Fixed + 1/2/3 预设按钮；点击预设保存当前
+  格式栏样式并切到 Fixed；修正 saveDefaultStyle 的 QSettings key prefix。
+- 877f3d1：测试隔离新分组 keys；WebDAV folders.json 下载/上传接字节进度，
+  byteProgress 显示百分比 + KB 字节数。
+- .github/workflows/test.yml：macOS runner + offscreen 跑 10 套核心 suite；
+  用户明确要求后，所有测试只在 GitHub Actions 验证。
+
+CI 状态：
+- run 50443855445（7a7fc5b）：viewport-unit 55 passed / 0 failed；textboxobject 因
+  Auto key prefix bug 失败。
+- run 50445107484（877f3d1）：textboxobject 已修好；viewport-unit 54 passed / 1 failed：
+  testInlineTextBoxEditing — "tool change did not commit active edit"。
+- 目前尚未发版；继续排查中，修复后只通过 GitHub Actions 验证。
+- 诊断 runs：50446074669 / 50446652876（仅加测试输出，不改产品逻辑）：
+  - 第一次：stillEditing=0 textCommitted=0 undoTopType=11，文本里没有 " tool"。
+  - 第二次：editStarted=1 stillEditing=0 editorBefore/editorAfter 完全相同，
+    editorKeptTool=0 —— inline editor 的插入被同步回滚，不是 setCurrentTool 没提交。
+  - 根因：同一测试前面为了验证“页面溢出拒绝”把文本框放到页底；后面的“工具切换提交”
+    子用例继续用这个位置，新增文字触发 reflow 时被溢出保护回滚，才误报提交失败。
+  - 修复：工具切换子用例开始前把文本框移回安全位置 (40,40)；保留详细失败输出便于
+    以后定位。此修复只改测试，不改产品代码。
+- CI run 50447276500（2dc474c）：success；10 套 suite 全过，viewport-unit
+  55 passed / 0 failed，testInlineTextBoxEditing PASSED。
+- 按用户长期要求，发布 v1.6.3-v34（tag 沿用 v1.6.3-vN 递增格式）。
+
+【发布：v1.6.3-v34 已完成】
+Tag：v1.6.3-v34（打在 9d16c26，分支 feat/ui-font-and-text-modes）。
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v34
+标题：v1.6.3-v34 — 固定行视图 + 字体三预设 + 文字智能切换 + WebDAV 进度
+CI：
+- 单测 run 50447276500 success（macOS offscreen，10 套 suite 全过；viewport-unit 55/0）。
+- 五平台构建全部 conclusion=success：Windows 50447944478 / Android 50447944491 /
+  macOS 50447944501 / iPadOS 50447944521 / Linux 50447944528。
+资产：11 个齐全；release body 已写入全部 11 个 SHA-256。
+manifest：publish-latest-json run 50448961550 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v34、assets=11；docs/latest.json 已指向 v34。
+注意：本次未合并到 public/main（用户本轮未要求）；feature 分支与 tag 均已推送。
+```
+
+【本机下载安装 v34 —— 2026-12-19 13:49】
+用户要求"为我更新 mac 的 speedynote"。本机 Intel Mac（x86_64 / macOS 15.7.9）。
+- 从 v1.6.3-v34 release 下载 SpeedyNote_v1.6.3-v34_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 本地计算与 release 记录完全一致：
+  350aed6e90ea286c90c04326ef108fa23311aeab0ac4e69677113a7658a36a4e。
+- 下载包无 quarantine 属性（gh 命令行下载），安装后无需去系统设置放行。
+- 旧版 v33 备份到 ~/Downloads/SpeedyNote-old-backup-v33.app（98M，未删除）。
+- 用 /usr/bin/trash 将 /Applications/SpeedyNote.app 旧版移入废纸篓（可恢复），
+  再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过：open -a 后进程 PID 25830（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
+  注意进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+
+### 字体下拉弹窗宽度修复（2026-12-19 下午，进行中）
+用户反馈：在字体选择控件里切换字体时，字体名称显示不全、宽度不足。
+- 定位：TextBoxFormatBar 的字体下拉框控件被 setMinimumWidth/setMaximumWidth 限死
+  （普通 114~190px，紧凑 76~112px）；Qt 的 QComboBox 弹窗宽度跟随控件与 view 的
+  sizeHint，长字体名（如 PingFang SC / Helvetica Neue）被省略号截断。与文字渲染无关。
+- 修复：只把 m_fontFamily->view()->setMinimumWidth(300) 撑开弹窗视图，闭合控件仍保持
+  窄宽以维持浮动栏布局；reflowControls 不会重置该视图宽度。
+- 回归测试：testTextBoxFormattingBar 内断言弹窗 view minimumWidth >= 260，且 resize 到
+  紧凑布局再 reflow 后仍 >= 260。
+- 用户要求测试只走 GitHub Actions，不用本地电脑跑。改完推送后由 CI 验证。
+
+【字体下拉弹窗宽度修复 + 发布 v35 —— 2026-12-19 下午，已完成】
+- 修复提交 57bfa5d（分支 feat/ui-font-and-text-modes）：
+  TextBoxFormatBar 构造时 m_fontFamily->view()->setMinimumWidth(300)，只撑开弹窗视图，
+  闭合控件仍保持窄宽；reflowControls 不重置该视图宽度。
+  回归测试：testTextBoxFormattingBar 断言弹窗 minWidth >= 260，且 resize 到 600 宽
+  再 reflow 后仍 >= 260。
+- CI：单测 run 50452808176 success（10 套 suite 全过，viewport-unit 55 passed / 0 failed，
+  testTextBoxFormattingBar PASSED）。严格只用 GitHub Actions，未在用户本地跑测试。
+- 发布 v1.6.3-v35（tag 打在 57bfa5d）：
+  Release https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v35
+  标题：v1.6.3-v35 — 字体下拉弹窗宽度修复
+  五平台构建全部 success：Windows 50453487714 / Android 50453487756 /
+  macOS 50453487791 / iPadOS 50453487868 / Linux 50453487754。
+  资产 11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
+  manifest：publish-latest-json run 50454426425 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v35、assets=11；docs/latest.json 指向 v35。
+- 注意：本机当前安装的是 v34，v35 尚未安装到本机（用户本轮只要求查原因/修复，未要求装）。
+- 本轮仍未合并到 public/main（用户未要求）；分支与 tag 均已推送到 fork。
+
+【本机下载安装 v35 —— 2026-12-19 14:58】
+用户要求"把本机更新到 v35"。本机 Intel Mac（x86_64）。
+- 从 v1.6.3-v35 release 下载 SpeedyNote_v1.6.3-v35_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 本地计算与 release 记录完全一致：
+  f9e21710ef7f527a07554c81d7e991099f5817bb663fc3d54fe7164f1ef755dd。
+- 下载包无 quarantine 属性（gh 命令行下载），安装后无需去系统设置放行。
+- 旧版 v34 备份到 ~/Downloads/SpeedyNote-old-backup-v34.app（98M，未删除）。
+- 用 /usr/bin/trash 将 /Applications/SpeedyNote.app 旧版移入废纸篓（可恢复），
+  再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过：open -a 后进程 PID 39013（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
+  进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+
+### 字体弹窗宽度改为可手动拖动（2026-12-19 下午，进行中）
+用户反馈 v35 固定 300px 仍显示不全，要求改成可手动调整宽度。
+- 新方案（TextBoxFormatBar）：
+  - 弹窗 Show 时 applyFontPopupWidth()：默认按 QFontMetrics 遍历所有字体名取最大宽度
+    + padding 自动撑开；若 QSettings 有保存值则用它。
+  - 弹窗 viewport 右边缘 14px 内左键拖动调整宽度，松手保存到 QSettings
+    key text/fontPopupWidth；下次打开沿用。clamp 220~1400。
+  - 新增可测试纯函数 clampFontPopupWidth / fontPopupWidthFromDrag /
+    loadFontPopupWidth / saveFontPopupWidth（static）。
+  - 测试隔离列表加入 text/fontPopupWidth；testTextBoxFormattingBar 断言 clamp、drag、
+    持久化往返，并加 ScopedCleanDefaultTextStyle 隔离。
+- 用户要求：GitHub Actions 跑测试 → 发版 → 再更新本机。未在用户本地跑测试。
+- CI run 50459418886（20b8c56）：viewport-unit 54/1，失败
+  "font popup auto width did not persist"。原因：saveFontPopupWidth(0) 被 clamp 成 220，
+  读回不是 0。修复：save 时 0 保持为 0（表示 auto），只有正覆盖值才 clamp。
+- CI run 50459854891（63bdc06）：success；10 套 suite 全过，viewport-unit 55/0，
+  testTextBoxFormattingBar PASSED。严格只用 GitHub Actions，未在用户本地跑测试。
+- 按用户要求发版 v1.6.3-v36（tag 打在 63bdc06）。
+
+【发布：v1.6.3-v36 已完成】
+Tag：v1.6.3-v36（打在 63bdc06，分支 feat/ui-font-and-text-modes）。
+Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v36
+标题：v1.6.3-v36 — 字体下拉弹窗宽度可拖动调整
+CI：单测 run 50459854891 success（10 套 suite 全过，viewport-unit 55/0）；
+  五平台构建全部 success：Windows 50460488576 / Android 50460488574 /
+  macOS 50460488597 / iPadOS 50460488570 / Linux 50460488532。
+资产：11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
+manifest：publish-latest-json run 50461501091 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v36、assets=11；docs/latest.json 指向 v36。
+
+【本机下载安装 v36 —— 2026-12-19 16:40】
+用户要求"github action 再更新我的电脑的"。本机 Intel Mac（x86_64）。
+- 更新前检测到 SpeedyNote 正在运行（PID 42578），经用户确认无未保存内容后结束进程。
+- 从 v1.6.3-v36 release 下载 SpeedyNote_v1.6.3-v36_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 本地计算与 release 记录完全一致：
+  401ddef40d1bdf88023794ea39fa9df902ee8d67a22fa474a68e083c69ea2139。
+- 下载包无 quarantine 属性（gh 命令行下载），安装后无需去系统设置放行。
+- 旧版 v35 备份到 ~/Downloads/SpeedyNote-old-backup-v35.app（98M，未删除）。
+- 用 /usr/bin/trash 将 /Applications/SpeedyNote.app 旧版移入废纸篓（可恢复），
+  再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过：open -a 后进程 PID 58361（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
+  进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+
+【回退 v36 拖动宽度改动 —— 2026-12-19 16:42】
+- 用户反馈：v36 的"拖动下拉列表右边缘调整宽度"实际拖动无效，要求回退本次改动。
+- 用户猜测原因：slider（滚动条）挡住了最右侧。代码分析确认属实：拖动 grip 判定的是
+  viewport 最右 14px（x >= vp->width()-kFontPopupGripPx），但字体列表很长时右侧出现
+  垂直滚动条（约 15-17px）盖住这条区域，鼠标事件被滚动条消费，到不了安装过滤器的
+  viewport，press 分支永不触发，故拖动无效。
+- 处理：将 TextBoxFormatBar.h/.cpp 与 DocumentViewportTests.h 回退到 v1.6.3-v35 状态，
+  恢复固定 300px 弹窗宽度（setMinimumWidth(300)），移除全部拖动/持久化逻辑。
+  进度.txt 保留历史，仅追加本条回退记录。
+- CI run 50466729094（35c5712）：success；10 套 suite 全过，viewport-unit 55/0，
+  testTextBoxFormattingBar PASSED。严格只用 GitHub Actions，未在用户本地跑测试。
+- 按用户约定发版 v1.6.3-v37（tag 打在 35c5712）。
+
+【发布：v1.6.3-v37 已完成】
+Tag：v1.6.3-v37（35c5712）。Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v37
+标题：v1.6.3-v37 — 回退字体弹窗拖动宽度
+CI：单测 run 50466729094 success（10 套 suite 全过，viewport-unit 55/0）；
+  五平台构建全部 success：iPadOS 50467080866 / Android 50467080800 /
+  Linux 50467080776 / Windows 50467080769 / macOS 50467080762。
+资产：11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
+manifest：publish-latest-json run 50468217048 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v37、assets=11；docs/latest.json 指向 v37。
+
+【本机下载安装 v37 —— 2026-12-19 17:02】
+本机 Intel Mac（x86_64），更新前无运行中的 SpeedyNote 进程。
+- 从 v1.6.3-v37 release 下载 SpeedyNote_v1.6.3-v37_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 与 release 记录完全一致：
+  49db4a8951d6d5f3c35886feded82b697d7c96658367cac008236964be4276f0。
+- 下载包无 quarantine 属性（gh 命令行下载），安装后无需系统设置放行。
+- 旧版 v36 备份到 ~/Downloads/SpeedyNote-old-backup-v36.app（98M，未删除）。
+- 用 /usr/bin/trash 将 /Applications/SpeedyNote.app 旧版移入废纸篓（可恢复），
+  再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过：open -a 后进程 PID 62757（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
+  进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+- 本机现已回到 v35 的固定 300px 弹窗行为（字体名可完整显示，无拖动交互）。
+
+【完整 slider 支持 + 宽度可拖动 + 首次输入预热 —— 2026-12-19 17:17】
+用户要求：1) 做完整的 slider（滚动条）支持 + 宽度可拖动；2) 查明"首次输入文本
+时格式栏出现慢、第 2/3 次快"的原因再改；3) GitHub Actions → release → 更新本机。
+- 根因 1（拖动无效）：v36 把 grip 判在 viewport 最右 14px，但字体列表长时右侧
+  垂直滚动条正好占据最右边缘，鼠标事件被滚动条吃掉；且拖动中 popup 尺寸变化会
+  让基于局部坐标的 delta 错乱。
+- 根因 2（首次输入慢）：TextBoxFormatBar 与 InlineTextBoxEditor 都是懒创建，
+  第一次输入文本时同步 new。其中 TextBoxFormatBar 构造里的 QFontComboBox 要枚举
+  整个平台字体库，是主要耗时；后续复用已创建对象所以快。
+- 修复 1（TextBoxFormatBar.h/.cpp）：字体弹窗 Show 时按"保存值 or auto-fit 最长
+  字体名"应用宽度（220~1400px）；拖动 grip 移到滚动条左侧 14px，改用全局坐标
+  计算 delta（resize 中坐标稳定）；松手保存宽度，0=auto。clamp/drag/持久化抽成
+  静态纯函数便于单测。view 与 viewport 都装事件过滤器。
+- 修复 2（DocumentViewport.h/.cpp）：构造末尾用 QTimer::singleShot(0) 在首个空闲
+  事件轮回调用 prewarmTextBoxControls()，提前创建（隐藏的）格式栏与内联编辑器；
+  抽出 ensureInlineTextBoxEditor() 供预热与 startInlineTextEdit 复用。首次输入不再
+  承担字体枚举开销，但不延迟构造函数本身。
+- 测试：testTextBoxFormattingBar 加 clamp/drag/持久化往返断言；ScopedClean 隔离
+  text/fontPopupWidth。
+- CI run 50470271785（21e986c）：success；10 套 suite 全过，viewport-unit 55/0，
+  testTextBoxFormattingBar PASSED。严格只用 GitHub Actions，未在用户本地跑测试。
+- 按用户约定发版 v1.6.3-v38（tag 打在 21e986c）。
+
+【发布：v1.6.3-v38 已完成】
+Tag：v1.6.3-v38（21e986c）。Release：https://github.com/llzzeerr/SpeedyNote-Cloud/releases/tag/v1.6.3-v38
+标题：v1.6.3-v38 — 弹窗宽度可拖动(兼容滚动条) + 首次输入预热
+CI：单测 run 50470271785 success（10 套 suite 全过，viewport-unit 55/0）；
+  五平台构建全部 success：iPadOS 50470589002 / Windows 50470588980 /
+  Linux 50470588979 / macOS 50470588914 / Android 50470588737。
+资产：11 个齐全；release body 写入全部 11 个 SHA-256，核对 11/11 匹配。
+manifest：publish-latest-json run 50471594399 success；GitHub API 实测
+  releases/latest tag=v1.6.3-v38、assets=11；docs/latest.json 指向 v38。
+
+【本机下载安装 v38 —— 2026-12-19 17:38】
+本机 Intel Mac（x86_64），更新前无运行中的 SpeedyNote 进程。
+- 从 v1.6.3-v38 release 下载 SpeedyNote_v1.6.3-v38_macOS_x86_64.dmg（55M）到 ~/Downloads。
+- SHA-256 与 release 记录完全一致：
+  9f689e7c1d46333fa259f9d08974bc70a844dd0954bb386ac172a05451745146。
+- 下载包无 quarantine 属性（gh 命令行下载），安装后无需系统设置放行。
+- 旧版 v37 备份到 ~/Downloads/SpeedyNote-old-backup-v37.app（98M，未删除）。
+- 用 /usr/bin/trash 将 /Applications/SpeedyNote.app 旧版移入废纸篓（可恢复），
+  再把 DMG 内 x86_64 新版（98M）安装到 /Applications/SpeedyNote.app。
+- 启动验证通过：open -a 后进程 PID 70035（/Applications/SpeedyNote.app/Contents/MacOS/speedynote，
+  进程名小写）正常运行，验证后已结束测试进程。DMG 已卸载。
+- 本机现为 v38：字体弹窗宽度可拖（滚动条左侧 grip + 全局坐标），首次输入已预热。
+
+【修复：跨设备改名后 iPad 端显示旧名字 —— 2026-12-19 20:40】
+用户反馈：本地（Mac）改了笔记名字，iPad 打开仍是旧名字，sync 之后笔记内容同步了，
+但 iPad 上的笔记名字没有改。
+- 根因：同步按 documentId 走，改名的 document.json 被下载进 iPad 上仍以旧名字命名的
+  bundle 目录（Update 分支，不重命名目录）。文件内容确实更新了，但 NotebookLibrary
+  内存里的 NotebookInfo::name 缓存（以及 notebook_library.json 里持久化的 name）从未
+  被刷新。Launcher 列表的 displayName() 优先返回这个缓存的 name，所以显示旧名字。
+- 修复 1（NotebookLibrary.h/.cpp）：新增 refreshNotebookName(bundlePath)，从磁盘的
+  document.json 读取 name，变化时更新缓存并 markDirty()（发出 libraryChanged 让列表
+  reload + 防抖写回 notebook_library.json）。仅改 name 与 lastModified，保留星标、
+  文件夹、访问历史等 library-only 元数据。
+- 修复 2（WebDavSyncEngine.cpp Update 分支）：downloads 含 document.json 时，在传输
+  完成回调里调用 refreshNotebookName(bundlePath)。downloads 列表按值捕获传入内层 lambda。
+- 测试（SyncIntegrationTests.h）：新增 testRenamedTitlePropagatesToLibrary()：模拟 iPad
+  已有旧名笔记本，另一设备改名上传，本端同步后断言 document.json 与 library 显示名都
+  更新为新名。注册进 runAllTests()。
+- 严格只用 GitHub Actions 跑测试，未在用户本地跑测试。
+- CI run 50488677282（b3b40e2）Build 失败：最外层 runSteps(collections, ...) 的 lambda
+  捕获列表漏了 downloads，内层两处引用它导致编译错误（cannot be implicitly captured）。
+  已在最外层 lambda 捕获列表补上 downloads。未在本地跑测试，重新推送让 CI 重建。
+
+【发布与本机更新 v1.6.3-v39 —— 2026-12-19 21:35】
+- CI run 50489240470 success（10 套 suite 全过，含新增 testRenamedTitlePropagatesToLibrary）。
+- 五平台构建全部 success，11 个资产齐全；tag v1.6.3-v39 已推送 fork public。
+- release body 起初为空，已手工补写：问题/根因/修复/验证 + 11 资产 SHA-256 表格。
+  GitHub API 的 assets[].digest 直接给出 sha256，无需下载 600MB 资产计算（比之前 gh release download 全量下载快得多）。
+- publish-latest-json.yml 因 release edited 事件自动触发（run 50492549556 success），
+  public/main 的 docs/latest.json 已自动更新到 v39。
+- 本机（Intel x86_64）更新：gh release download 只下 x86_64 dmg（58,162,022 字节），
+  SHA-256 d88a83027c6aedf9904c2b84718477e7556690ba8e4ca5b3b7bbc7e3f766bfc0 与 API digest 一致。
+  旧版备份到 /Applications/SpeedyNote-v38-backup.app，新版覆盖 /Applications/SpeedyNote.app，
+  open -a 启动验证成功（PID 796 运行中）。
+
+【方案 A 实验：拖动 pan 走正常渲染全量合成路径 —— 2026-12-19 22:25】
+背景：用户对比发现滚轮/触控板滑动丝滑无懒加载，鼠标斜向拖动却明显懒加载（松开才加载）。
+- 根因：两条路径不同。滚轮走 wheelEvent→scrollBy→setPanOffset（正常逐帧合成，相邻页靠
+  preloadPdfCache 提前渲染）；鼠标拖动走 beginPanGesture→抓 cachedFrame 快照→updatePanGesture
+  只平移快照并 paintEvent 快路径直接 return（3273 行），拖动期间根本不渲染 PDF，松开才
+  endPanGesture 真正渲染。斜向露出大面积背景，观感最明显。
+- 方案 A（本次实现）：拖动复用滚动的 setPanOffset 正常路径。加静态开关 s_panUsesFullRender
+  （默认 true）：
+  · beginPanGesture：full-render 时直接 return，不进入 cachedFrame 手势状态；
+  · updatePanGesture：full-render 时 setPanOffset(m_panOffset+delta)，每帧真实平移+正常合成；
+  · endPanGesture：full-render 时 no-op（scroll settle timer 已安排 preload）。
+  Zoom 快路径完全不受影响。
+- A/B 对比：Ctrl+Alt+P 运行时切换 full-render / legacy 快路径；F10 perf HUD 第一行显示
+  "Drag: FULL-RENDER (v40)" 或 "fast-path (legacy)"，Pan/Compose 行显示 fps/paint ms 便于对比。
+- 性能量化：ViewportPerfMonitor 已内置，full-render 拖动的帧归入 Compose bucket（全屏合成），
+  快路径帧归入 PanZoom bucket。用户可在同一文档上按 Ctrl+Alt+P 对比两种模式的 fps/耗时。
+- 测试：新增 testPanRenderPath()（full-render 立即改真实 offset 且不进手势态；legacy 中途不改
+  offset、松开才应用），注册进 runUnitTests()。严格只用 GitHub Actions 跑测试。
+
+【发布 v1.6.3-v40 —— 2026-12-19 22:45】
+- CI run 50498438225 success（10 套 suite 全过，viewport-unit 56/0，含新增 testPanRenderPath）。
+- 五平台构建全部 success，11 资产齐全；tag v1.6.3-v40 已推送 fork public。
+- release body 已补写（背景/改动/A-B 用法/验证 + 11 资产 SHA-256，用 GitHub API assets[].digest）。
+- publish-latest-json.yml run 50500164040 success，public/main 的 docs/latest.json 已指向 v40。
+- 本机更新待办：代理 127.0.0.1:55312 此刻不稳定（CONNECT 502 / 直连超时），v40 x86_64 DMG
+  下载停在 233KB（预期 58,168,739 字节）。等代理恢复后继续：下载→校验 SHA-256
+  37a1f3838322e88dc7dde9eee166637795848f4dfcdca9e9959ee10c224aaab4→备份 v39→安装→启动验证。
+
+【本机更新到 v40 完成 —— 2026-12-19 23:12】
+- 代理恢复（127.0.0.1:55312，约 86KB/s），断点续传下载 v40 x86_64 DMG：
+  58,168,739 字节，SHA-256 37a1f3838322e88dc7dde9eee166637795848f4dfcdca9e9959ee10c224aaab4
+  与 GitHub API digest 完全一致。
+- 旧版 v39 备份到 /Applications/SpeedyNote-v39-backup.app；新版覆盖 /Applications/SpeedyNote.app，
+  去 quarantine，架构 x86_64 正确；open -a 启动验证成功（PID 20041 运行中）。
+- 之前因代理 502 卡住的进度 commit（2d8df8a）已推送 public 成功。
+- 本机现为 v40。A/B 对比用法：F10 开性能 HUD，Ctrl+Alt+P 切 full-render / legacy 快路径。
+
+【新增功能：激光笔 Laser Pointer —— 2026-12-20 00:10】
+用户审核通过设计稿（/Users/apple/WorkBuddy/2026-12-16-23-39-04/SpeedyNote-激光笔设计稿.html）后实现。
+定位：演示用临时标注笔，不进文档/撤销栈/导出；视觉为三层光柱（白心/红主体/渐淡红晕）。
+- 新增 source/ui/panels/LaserOverlay.h/.cpp（加入 CMakeLists APP_SOURCES）：
+  · 独立透明覆盖层 widget，WA_TransparentForMouseEvents + WA_TranslucentBackground，
+    每帧 CompositionMode_Clear 清屏避免残影；自带 QTimer 淡出。
+  · 三层光柱：halo 宽×2.4 alpha0.16 + red body alpha0.96 + white core 宽×0.34；
+    点模式用径向渐变（中心白→红→透明）。
+  · 纯静态函数便于单测：clampWidth(2-18)、normalizeFadeMs(0/1/3/15)、
+    colorForIndex/colorIndex、modeKey/modeFromKey、beamAlpha（线性淡出）、
+    loadConfigFromSettings/saveConfigToSettings（QSettings laser/*）。
+  · beginStroke/moveStroke/endStroke/clearAll 生命周期。
+- ToolType 新增 Laser（枚举末位）。
+- DocumentViewport：
+  · handlePointerEvent 顶部拦截 Laser，走 overlay（viewport 坐标），不碰任何文档/绘制状态。
+  · event() 的 touch 分支：Laser 下单指绘制、双指交给 touchHandler 缩放/平移。
+  · setCurrentTool 离开 Laser、currentPageChanged、onApplicationStateChanged 失活/挂起 → 立即清除。
+  · resizeEvent 同步 overlay 几何；ensureLaserOverlay/clearLaserOverlay；
+    pointerOverViewportWidget 排除透明 overlay（否则拖动每帧被误判为子控件）。
+  · 新增静态 LaserConfig（mode/colorIndex/width/fadeSeconds/clearOnNextStroke），全局共享。
+- Toolbar：第二页加 Laser 按钮（QPixmap 自绘红点图标，不新增 PNG 资源），无子工具栏；
+  connectSignals/setCurrentTool/updateTheme/page2Widgets 全部接线；不设全局快捷键（跨平台）。
+- ControlPanelDialog：Tools 加“Laser pointer”分组 5 项（模式/颜色/粗细/消失/下一笔清除），
+  applyChanges 持久化并 setLaserConfig。DebugOverlay toolName 加 Laser。
+- Main.cpp 启动从 QSettings 加载 laser 配置。
+- 测试：DocumentViewportTests.h 加 testLaserPointerLogic（clamp/映射/淡出/QSettings 往返），
+  注册进 runUnitTests()。严格只用 GitHub Actions 跑测试。
+- CI run 50507932579（c50d32a）Build 失败：嵌套 struct LaserConfig 带默认成员初始化器，
+  不能在宿主类 DocumentViewport 定义体内用 `static inline LaserConfig s_laserConfig = LaserConfig()`
+  实例化（宿主类不完整）。改为类内只声明 `static LaserConfig s_laserConfig;`，
+  在 DocumentViewport.cpp 顶部类外定义。未在本地跑测试，重新推送让 CI 重建。
+- CI run 50508129359（5d4f538）Build 失败：Qt 6.9 的 QElapsedTimer::msecsSinceReference()
+  不是静态函数，不能这样调用。改用 QDateTime::currentMSecsSinceEpoch()（3 处）。
+
+【发布与本机更新 v1.6.3-v41 —— 2026-12-20 00:24】
+- CI run 50508563928 success（10 套 suite 全过，viewport-unit 57/0，含新增 testLaserPointerLogic）。
+- 五平台构建全部 success，11 资产齐全；tag v1.6.3-v41 已推送 fork public。
+- release body 已补写（功能/可选项/实现要点/验证 + 11 资产 SHA-256，用 GitHub API assets[].digest）。
+- publish-latest-json.yml run 50510333235 success，public/main 的 docs/latest.json 指向 v41。
+- 本机 Intel x86_64 更新：代理恢复且变快（~680KB/s），DMG 16 秒下完 58,178,502 字节，
+  SHA-256 f43ecff0c72b503f203663d62ebb996f9e509ffd193712fd6bc99650f53e06d5 与 API digest 一致。
+  关闭旧进程 → 备份 v40 到 /Applications/SpeedyNote-v40-backup.app → 覆盖安装 → 去 quarantine，
+  架构 x86_64 正确；open -a 启动验证成功（PID 35636 运行中）。本机现为 v41。
+
+【激光笔两个 bug 修复 + 发布/本机更新 v1.6.3-v42 —— 2026-12-20 21:20】
+用户反馈（本机 v41）：① 用激光笔写字时 PDF 页面和已有手写笔迹消失，等激光笔淡出后才重新显示；
+② 控制面板里“Clear previous trail when a new stroke starts”按钮按下无效果。
+- 根因①：LaserOverlay 是 DocumentViewport 的 translucent 子 widget，paintEvent 里用
+  CompositionMode_Clear 清自身 backing store；在 macOS 上该 clear 穿透到父 viewport 的
+  backing store，把已绘制的 PDF/笔迹擦成透明，overlay 隐藏后 viewport 重绘才恢复。
+- 修复①：LaserOverlay 改为“隐藏的纯状态容器”（不再设 WA_TranslucentBackground/NoSystemBackground，
+  永不 setVisible），paintEvent 改为 paintBeams(QPainter&) 由 viewport 用自己的 painter 调用；
+  DocumentViewport::paintEvent 在 QPainter 创建后放一个 RAII guard（LaserInkGuard），
+  覆盖所有 fast-path 提前返回路径，把激光笔绘制在刚画好的 PDF/笔迹之上（SourceOver）。
+  beam 数据变化通过 repaintNeeded 信号请求 viewport update()。
+- 根因②：ControlPanelDialog 运行时调 setLaserConfig() 只更新静态 s_laserConfig，
+  但 m_laserOverlay 的 m_config 只在 create（ensureLaserOverlay）时拷贝一次，之后陈旧；
+  故 clearOnNextStroke（以及 mode/color/width/fade）改动要重启才生效。
+- 修复②：DocumentViewport 新增 syncLaserOverlayConfig()，在鼠标/触控笔的 Press 分支、
+  触摸 TouchBegin 分支于 beginStroke 前调用，每次新笔画都用最新静态配置，改动即时生效。
+- 测试：DocumentViewportTests.h 新增 testLaserDoesNotEraseBackingStore（断言 overlay 不再持有
+  translucent/opaque backing store、保持隐藏、生命周期信号正常）与 testLaserClearOnNextStroke
+  （beamCount 精确验证：开=新笔画清旧 trail 保持 1 条、关=保留变 2 条）；LaserOverlay 加 beamCount() 只读访问器。
+- CI：两次 push 到 feat/ui-font-and-text-modes 的 test.yml 均 success（run 50626519994、50627308562），
+  最新 59 passed / 0 failed。严格遵守：不在本地跑测试，只用 GitHub Actions。
+- 发布 v1.6.3-v42：提交 3b66a86（修复①）+ bf8bdb1（修复②），tag v1.6.3-v42 推送 fork public，
+  五平台构建全部 success（Android 50627907073 / macOS 50627907051 / Linux 50627907007 /
+  iPadOS 50627907006 / Windows 50627906982），11 资产齐全。
+- release body 已补写（两个 bug 说明 + 11 资产 SHA-256，取 GitHub API assets[].digest）。
+- publish-latest-json.yml 未随 release 自动触发，手动 workflow_dispatch（run 50628849724）success，
+  public/main 的 docs/latest.json 已指向 v42（11 资产）。
+- 本机 Intel x86_64 更新：gh release download 下 x86_64 dmg（55MB），
+  SHA-256 de27f85821cb822ca447f18c16f72fe2ad92ff425633b07d23c472be104766cb 与 API digest 一致。
+  备份 v41 到 /Applications/SpeedyNote-v41-backup.app → 覆盖安装 → 去 quarantine → killall 旧进程后
+  重新 open -a 启动，新 PID 68759 运行中。本机现为 v42。
+
+【三个体验问题修复 + 发布/本机更新 v1.6.3-v43 —— 2026-12-21 深夜】
+用户反馈（本机 v42）：① 双指放缩仍是懒加载；② 粘贴文字时文本框宽度固定；
+③ 文本框的 Auto/Fixed 无论点 1/2/3 还是点 Auto/Fixed，最后总是 Fixed。
+- 根因①：TouchGestureHandler pinch 调 beginZoomGesture/updateZoomGesture，
+  走 cached-frame 快路径（抓 viewport 快照缩放，松手才重渲染 PDF/笔迹）。
+  与 v40 修过的鼠标拖动 pan 是同一类懒加载问题，只是 zoom 路径尚未改。
+- 修复①：新增 DocumentViewport::s_zoomUsesFullRender（默认 true）及
+  setZoomUsesFullRender/zoomUsesFullRender 静态开关（与 pan 对称）。
+  beginZoomGesture 在 full-render 下直接 return 不抓快照；updateZoomGesture
+  直接按 setZoomLevel(m_zoomLevel * scaleFactor) + setPanOffset()
+  保持缩放中心下文档点不动，每帧真实全量合成；endZoomGesture 只做
+  updatePdfCacheCapacity/preloadPdfCache/checkAutoLayout 收尾。
+  Ctrl+Alt+P A/B 同时切 pan/zoom，F10 HUD 增加 Zoom 行显示路径。
+- 根因②：pasteTextAtPointer 把 start==end 传给 proposedTextBoxCreationRect，
+  因此所有粘贴都套用固定的 DEFAULT_CREATION_WIDTH=220。
+- 修复②：新增 DocumentViewport::pastedTextWidth(text, style, maxWidth)，用
+  TextBoxObject::resolveFont + QFontMetricsF 测最长行加 CONTENT_PADDING，
+  钳制在 [MINIMUM_WIDTH=40, 页宽]；pasteTextAtPointer 直接用该宽度创建。
+- 根因③：TextBoxFormatBar 的 1/2/3 预设点击固定调 setTextStyleMode(Fixed)，
+  单个 Auto/Fixed 切换按钮切回 Auto 后下一次预设点击又强制 Fixed。
+- 修复③：改为两个独立互斥的 Auto / Fixed 按钮（idClicked 显式设模式），
+  预设点击只保存样式并选中槽位，不再改模式；Auto 下同步 saveDefaultStyle
+  让预设点击立即生效。配合 updatePresetControls 的信号阻塞刷新勾选态。
+- 测试：DocumentViewportTests.h 新增 testZoomRenderPath、testPastedTextWidth，
+  扩展 testTextBoxFormattingBar 验证 Auto/Fixed 与预设点击互不干扰。
+  严格遵守：只在 GitHub Actions 跑测试，不在本地跑。
+- CI：50824899053 初次排队 15 分钟后被取消（无日志），rerun 后 success，
+  61 passed / 0 failed（含全部新测试）。
+- 发布 v1.6.3-v43：提交 645dd65，tag v1.6.3-v43 推送 public fork；
+  五平台构建全部 success（macOS 50830887192 / Linux 50830887001 /
+  Windows 50830886853 / Android 50830886850 / iPadOS 50830886808），
+  11 资产齐全；release body 写入问题/根因/修复/验证 + 11 资产 SHA-256
+  （取 GitHub API assets[].digest）。
+- publish-latest-json.yml 随 release edited 自动触发（run 50833016897 success），
+  public/main 的 docs/latest.json 指向 v43（11 资产）。
+- 本机 Intel x86_64 更新：gh release download 下 x86_64 dmg（58,176,239 字节），
+  SHA-256 45cc970368c5836601518ac9d2d05652d2280f8a053cc22d9e187d3075d8fdb7
+  与 API digest 一致。备份 v42 到 /Applications/SpeedyNote-v42-backup.app →
+  覆盖安装 → 去 quarantine → killall 后 open -a 启动，新 PID 73301 运行中。
+  本机现为 v43。
+
+【v43 回归修复 + 发布/本机更新 v1.6.3-v44 —— 2026-12-22】
+用户反馈（含 Windows 实测）：① Windows 双指缩放仍是懒加载；② 切到 v43 后粘贴外部
+文本无效（但可复制 SpeedyNote 文本到外部粘贴）；③ 因上述原因 Auto/Fixed 未测，
+暂时切回 v42。
+- 根因①：v43 full-render 缩放在保持缩放中心时调用 setPanOffset()，Qt6 下会无条件
+  把 m_scrollActive 置 true；renderPage() 见 isScrolling() 只查 PDF 缓存不渲染，
+  而 setZoomLevel() 每次缩放都因 DPI 变化清空缓存 → 缩放全程 PDF 空白、松手才出。
+- 修复①：full-render 缩放应用缩放与平移后清掉 scroll gate，每帧真实渲染当前 DPI
+  的 PDF；补齐 EndNativeGesture 收尾（checkAutoLayout 等）。
+  扩展 testZoomRenderPath 断言缩放期间 isScrolling() 为 false。
+- 根因②（两个叠加）：(a) MainWindow 的 edit.copy/cut/paste 在格式栏有焦点时只认
+  QLineEdit，其余直接 return 吞掉快捷键；Windows 点击 Auto/Fixed 或 1/2/3 后
+  QToolButton 保留焦点，Ctrl+V 被吞（复制走另一条路径故仍正常）。
+  (b) copySelection() 的 1 秒「自身回显保护」会把紧随其后的外部复制一并忽略，
+  粘贴出旧的内部剪贴板内容。
+- 修复②：(a) 与 undo/redo 一致，仅焦点真正落在可编辑文本控件内才消费快捷键，
+  其余落到画布 handlePasteAction()。(b) 只忽略与自身回显指纹一致的剪贴板变化，
+  不同外部复制立即放行。另给 pastedTextWidth() 加 CRLF（Windows 剪贴板）处理与
+  非有限宽度兜底。
+- 测试：扩展 testZoomRenderPath、testPastedTextWidth、testUniversalPasteArbitration。
+  严格遵守：只在 GitHub Actions 跑测试，不在本地跑。
+- CI：单元测试 run 51062481839 初次排队超时，rerun 后 success，61 passed / 0 failed。
+- 发布 v1.6.3-v44：提交 92ad3cc，tag v1.6.3-v44 推送 public fork。
+  Windows / Linux / Android / iPadOS 全部 success；macOS run 51067872217 的 arm64
+  job 第 3 次尝试 success（157703577797），x86_64 排队超时被取消，但 x86_64 DMG
+  在上一轮已成功产出上传；随后单独重跑 x86_64 job 使其重新排队。11 资产齐全。
+  release body 写入根因/修复/验证 + 11 资产 SHA-256（取 GitHub API digest）。
+- publish-latest-json.yml 随 release edited 自动触发（run 51078013271 success），
+  public/main 的 docs/latest.json 指向 v44（11 资产）。
+- 本机 Intel x86_64 更新：gh release download 下 x86_64 dmg（58,151,746 字节），
+  SHA-256 eaa14bdcaea1d315f8924dd4aaa2870cf93749236fc28e75a803bcabf03b6d5d
+  与 API digest 一致。覆盖安装 → 去 quarantine → open -a 启动，PID 7976 运行中。
+  v42 备份仍在 /Applications/SpeedyNote-v42-backup.app。本机现为 v44。
+
+【v45–v47 补记】
+v45：Apple Pencil Pro 挤压切换橡皮（iPadOS）；v46：macOS x86_64 改 Intel runner 原生构建，
+避免排队；v47：高倍缩放 PDF 不空白（safeRenderScale 像素预算、fz_rect 跨版本兼容、
+手势期 DPI 阶梯量化 + 松手升级、缓存按 (source,page,dpi) 保留不清空）+ Intel 图标
+librsvg 跳过。上述标签与发布已在此前完成，仅补记。
+
+【v48 双指缩放深度优化：异步 PDF 升级 + 手势内容快照 —— 2026-12-25】
+用户反馈：本地 macOS 触控板双指缩放仍很卡。用 dev bench harness（DocumentViewport.cpp
+末尾，SPEEDYNOTE_ZOOM_BENCH=1；脚本按 1.02× 步进驱动 updateZoomGesture：1.0→3.0 松手→
+1.0 松手，往返两遍；每步 repaint 计时。A=默认窗口 692×392 第43页，B=1900×1058 第43页，
+C=1900×1058 第26页(31 笔迹 + 34 文本框)）定位两处根因：
+- 根因①（尖峰）：renderPage() 每帧同步做 MuPDF 整页光栅（50–300ms/次）。v47 基线：
+  A paint max 213ms / B max 658ms / C max 195ms，松手首帧 292–710ms。
+- 根因②（持续开销）：无 PDF 尖峰后 C 页每帧仍 27–65ms——笔迹走 Direct tier 每帧按新
+  zoom 重描（5.5→23ms），34 个 TextBoxObject 每帧 QTextDocument::drawContents 重栅格化
+  （15–26ms）。
+- 修复①（异步 PDF 升级）：新增 insertPdfCacheEntry()（精确去重；每页只保留一个新 DPI +
+  一个最近低 DPI 回退，平局取高 DPI；满时淘汰距当前页最远者）、requestAsyncPdfRender()
+  （QtConcurrent worker 用线程独立 PdfProvider 渲染，暗色反相也在 worker 做，主线程只
+  QPixmap::fromImage；以 m_documentGeneration / m_pdfCacheEpoch 丢弃过期结果；m_pendingAsyncPdf
+  合并重复请求）、renderPage() PDF 分支改为：精确 DPI 命中直接用；否则画任意 DPI 缓存帧
+  （缩放显示、不空白）且低于目标 DPI 时发起异步升级；只有完全无缓存才同步渲染。
+  doAsyncPdfPreload 跳过已在 pending 的请求。
+- 修复②（手势内容快照）：新增 m_gestureSnapshots（QHash<int,GestureContentSnapshot>，
+  最多 4 页；setDocument / endZoomGesture / onScrollSettled 兜底时清空）。手势期间
+  renderPage() 跳过对象与图层循环，只平滑缩放 blit 一张 page-local 透明快照：首个手势
+  帧按正常渲染完全相同的顺序与排除规则（m_skipSelectedObjectRendering、inline edit
+  suppressed、lasso 选中笔迹排除）用 renderDirectClipped / renderObjectsWithAffinity
+  合成笔迹+对象；快照 scale = min(当前 zoom, 4096/页面最大边)，单页物理像素封顶，不超
+  ~64MB。PDF 背景仍由缓存帧实时绘制。endZoomGesture() 丢弃快照并整帧重绘清晰版。
+- 基准（本机 Intel i9-9880H；注：基准进程 dpr=1.0，Retina 逻辑分辨率下的物理像素量与本
+  基准相近）：
+  A：in-cold avg 26.2→2.0ms，max 41→26ms，over16ms 52→1（仅手势首帧建快照）；
+  B：in-cold avg 45.0→5.7ms，max 73.9→38.4ms，over16ms 56→1；
+  C：in-cold avg 30.4→6.6ms，p50 30.1→6.4ms，over16ms 56→1，笔迹耗时归 0；
+     settle@3x paint 324→21ms，sharpenWait 355ms（后台升级，不阻塞界面）。
+  三组 PDF 同步渲染 pdfRender=0；松手后 sharpPaint 4–12ms；out 反向同样每帧 2–8ms。
+  手势中每帧耗时只剩 PDF 缓存帧 blit（0.7–1.5ms）+ 快照 blit（2–3ms）。
+- 像素校验：SPEEDYNOTE_ZOOM_BENCH_VERIFY=1 在 settled zoom 起手势（快照 1:1 blit）与正常
+  渲染 grab 对比：1900×1058 中 differing 80,324 / big(>16) 31,935 / maxDiff 180，来自
+  ceil(pixmap) 的 <1px 重采样与字形抗锯齿边缘；肉眼对比两图一致，笔迹/文本框/叠放顺序无
+  误，空白页无遗漏。
+- 测试：新增 testAsyncPdfCacheEntryRetention、testGestureContentSnapshot（空页 hasInk=false；
+  加笔迹后快照含不透明像素且 ≤4096px；二次调用复用 cacheKey；6× zoom 仍封顶；
+  updateZoomGesture 后有快照、endZoomGesture 后清空）。本地不跑单测，交由 GitHub Actions。
+
+【v48 发布完成】
+CI：Unit Tests 66 passed / 0 failed；Windows / Linux / Android / macOS x86_64 / iPadOS 全部 success
+（iPadOS 首次因 macOS arm64 runner 排队超时被取消，重跑 8m46s 通过）。release v1.6.3-v48 已含 11 个资产
+并写入说明（含各资产 SHA-256），Publish download manifest 已更新 docs/latest.json 指向 v1.6.3-v48。
+本机 macOS x86_64：已用 release 的 dmg 干净安装到 /Applications/SpeedyNote.app（二进制 SHA-256
+c03b457b...aab371e1 与 dmg 内一致），旧版备份在 /tmp/SpeedyNote_prev.app，安装后已重启应用。
+
+【v49 Apple Pencil 双击切橡皮，移除 Apple Pencil Pro 挤压 —— 2026-12-25】
+背景：用户 iPad 为 iPad Air 5（2022），官方笔是 Apple Pencil 第 2 代，没有挤压（挤压仅
+Apple Pencil Pro / iPadOS 17.5+ 才有），第 2 代可用的是笔身双击（Double Tap）。
+- 新增 source/core/PencilTapLogic.h（替换并删除 PencilSqueezeLogic.h）：命名空间
+  PencilTapLogic，Action{Ignore=0,SwitchEraser=1,SwitchPrevious=2}、
+  Mode{FollowSystem,ForceEraser,Disabled}、State{previousTool}、applyTap()（语义与原
+  applySqueeze 相同：当前非橡皮→记住并切橡皮，当前是橡皮→切回记住的工具；
+  SwitchPrevious 互换；Disabled 不变），新增 actionFromRaw(int)：把 UIKit
+  UIPencilPreferredAction 原始值映射为 Action（1→SwitchEraser，2→SwitchPrevious，其余
+  Ignore/调色板/快捷键/未知一律 Ignore，因为应用没有系统调色板）。
+- source/ios/IOSPencilInteraction.h/.mm 重写为双击桥：
+  · 同时实现 iPadOS 17.5+ 的 pencilInteraction:didReceiveTap:（UIPencilInteractionTap，
+    离散手势无 phase，回调一次）和 iPadOS 12.1–17.4 的 legacy
+    pencilInteractionDidTap:（UIKit 头文件注明两者都实现时 17.5+ 只调新方法，不会双触发）。
+  · 移除了 didReceiveSqueeze / preferredSqueezeAction 及全部 squeeze 代码。
+  · 创建交互改用 [[UIPencilInteraction alloc] init] + delegate 属性（-initWithDelegate:
+    是 17.5+，普通 init 在 12.1+ 可用），避免 iPadOS 16/17.0–17.4 上调用不存在选择器。
+  · preferredTapAction 映射 0/1/2 传出；install() 仍是 keyWindow 20 次重试、换 keyWindow
+    时重新挂载。
+- MainWindow：m_pencilSqueezeMode/State → m_pencilTapMode/State，
+  load/save/set/handlePencilSqueeze → ...PencilTap；设置键 pencilTap/mode（默认
+  FollowSystem）；handlePencilTap 用 actionFromRaw + applyTap，挤压期结束时仍先撤销
+  按住生效的侧键映射；Main.cpp 回调改调用 handlePencilTap。
+- ControlPanelDialog（仅 Q_OS_IOS）：触控笔页「Apple Pencil Squeeze」改为
+  「Apple Pencil Double-Tap」，三选项不变（跟随 iPadOS 设置 / 总是切橡皮 / 关闭），
+  说明文案改为需要 Apple Pencil 2 代及以后、iPadOS 12.1+，并注明其他系统动作会被忽略。
+- 单测：testPencilSqueezeLogic → testPencilTapLogic（含 actionFromRaw 0/1/2/3/4/5/6/-1/99
+  映射断言）；.github/workflows/test.yml 的注释与 grep 同步改名。
+- 本地未做任何编译（用户要求本轮只用 GitHub Actions 验证）：先推分支跑 Linux 单测，
+  再 workflow_dispatch build-ios.yml / build-darwin.yml 做 iPadOS 与 macOS 编译校验，
+  全绿后再打 tag v1.6.3-v49 发版。
+
+【v49 发布完成】
+CI：Linux 单测 66 passed / 0 failed（testPencilTapLogic PASSED）；分支预校验 iPadOS、macOS arm64/x86_64 均 success
+（按用户要求本轮本地零编译）。tag v1.6.3-v49 五平台：Linux / Windows / iPadOS / macOS success，Android 首次
+「Upload to Release」遇 GitHub 上传瞬时错误（APK 已编译成功）重跑失败任务后 success；预校验 iPadOS 的
+workflow_dispatch 首次因 macOS arm64 runner 排队未分配到机器，重跑后 success。
+release v1.6.3-v49 已含 11 个资产并写入说明（含各资产 SHA-256），Publish download manifest 已把
+docs/latest.json 更新为 v1.6.3-v49。
+本机 macOS 应用未替换：尝试正常退出 /Applications/SpeedyNote.app 时系统返回“用户已取消”(-128)，
+进程仍在运行，未强行结束以免丢失未保存内容；v49 对 macOS 桌面无功能改动（仅 iPadOS 双击逻辑与
+设置项），如需更新手动退出后装 SpeedyNote_v1.6.3-v49_macOS_x86_64.dmg 即可。
+
+【v50 开发：Apple Pencil 双击挂载加固 + 激光笔 Apple Pencil 修复 + iOS 布局/输入自愈】
+用户确认设备 iPad Air 5 (2022) + Apple Pencil A2051（2 代），GoodNotes 双击切橡皮正常，说明硬件与
+系统设置无问题；问题出在 SpeedyNote 的 UIPencilInteraction 集成。本轮全程只用 GitHub Actions
+验证，本地零编译。
+
+1. 双击挂载加固（主要根因）：v49 只在 Main.cpp 冷启动 MainWindow 时调用一次
+   IOSPencilInteraction::install()，若从 Launcher 打开笔记本或 Qt 重建窗口，交互从未挂载或已脱离。
+   - IOSPencilInteraction::install(callback = nullptr)：可只触发挂载；全局回调改为经
+     MainWindow::activeMainWindow() 路由，不再捕获冷启动时的单个 QPointer。
+   - MainWindow 构造末尾（setupUi 结束）也调用 install()，覆盖 Launcher -> Notebook 路径。
+   - 优先挂到 keyWindow.rootViewController.view（Apple HIG 推荐 view 而非 UIWindow），
+     找不到时回退 keyWindow；窗口变化时先 removeInteraction 再重挂。
+   - 注册 UIApplicationDidBecomeActiveNotification 观察器，应用每次激活重检挂载；
+     找不到窗口时按 100ms 间隔重试最多 30 次。
+   - 新增 diagnosticSummary()：挂载状态/目标、系统双击动作、收到双击次数与最近时间；
+     触控笔设置页新增「Double-Tap Diagnostics」分组与 Refresh 按钮，可在 iPad 上自查。
+2. 激光笔用 Apple Pencil 只出一个点（确认 bug）：handlePointerEvent() 的 Laser 分支绕过
+   handlePointerPress()，m_pointerActive 一直为 false；tabletEvent() 的 hover 分支把每次带
+   LeftButton 的 TabletMove 都合成新 Press，导致反复 beginStroke() 只剩一个点。
+   - 新增纯函数 DocumentViewport::laserTabletPointerEvent() 与成员 m_laserStylusDown，
+     在进入 hover 分支前单独处理激光 tablet 序列（一次 Press、多次 Move、一次 Release，
+     兼容缺失 Press/Release 的驱动）；离开 Laser 工具与 showEvent 时清零。
+   - 单测 testLaserTabletPointerEvent 覆盖正常序列、悬停、缺失 Press/Release 与重复 Release。
+3. 偶发蓝色栏半隐藏 + 写字无反应 + 底部黑块：
+   - MainWindow 新增 scheduleIosLayoutRefresh()（iOS），在全屏切换、WindowStateChange、
+     showEvent、标签栏显隐后延迟 150ms 强制 centralWidget 布局失效/激活、updateGeometry、
+     processEvents、updateActionBarPosition 与重绘；全屏按钮状态改为反映 isFullScreen() 实际值。
+   - ControlPanelDialog::done() 的 150ms 延迟关闭标志由进程级 static 改为每实例成员
+     m_deferringClose，避免对话框在延迟期内被销毁后污染后续实例。
+   - DocumentViewport::showEvent 清理 m_touchSequenceOnChild / m_laserTouchActive /
+     m_laserStylusDown，避免隐藏期间丢失 TouchEnd 导致输入状态卡住。
+
+【v50 发布完成】
+CI：Linux 单测 67 passed / 0 failed（testLaserTabletPointerEvent PASSED）；分支预校验 iPadOS、macOS arm64/x86_64 均 success
+（按用户要求本轮本地零编译）。tag v1.6.3-v50 五平台：Linux / Windows / iPadOS / macOS / Android 全部一次 success，
+无失败重跑。release v1.6.3-v50 已写入完整说明与 11 个资产的 SHA-256；Publish download manifest 已将
+docs/latest.json 更新为 v1.6.3-v50（main 提交 d531918）。
+本机 macOS 应用未替换（v49 时正常退出 /Applications/SpeedyNote.app 返回 -128，未强杀；v50 主要修复 iPadOS，
+如需更新桌面版可手动退出后安装 SpeedyNote_v1.6.3-v50_macOS_x86_64.dmg）。
+
+【v51 开发：双击诊断显示 taps received 但不切橡皮】
+用户反馈 v50 的 Double-Tap Diagnostics 里 last: just now、taps received 增长，但双击侧键不切橡皮；其他问题已好。
+根因：v50 在 MainWindow 构造里调用 IOSPencilInteraction::install() 只挂载交互，Qt 回调仍只在 Main.cpp 冷启动路径
+（registerMainWindowWithPlatform）注册；从 Launcher 或 InboxWatcher 打开笔记本时 s_pencilTapCallback 为空，
+forwardTap() 计数并输出日志后无处投递。
+修复：
+- MainWindow 构造（Q_OS_IOS）改为 install(lambda) 同时注册回调与挂载交互；回调中 activeMainWindow() 为空时回退
+  findExistingMainWindow()，经 QMetaObject::invokeMethod 投递主线程。Main.cpp 的冷启动路径改为 install() 仅挂载。
+- IOSPencilInteraction 新增转发计数与回调状态：诊断面板显示 Qt callback: installed (forwarded/last) 或 MISSING，
+  并在系统动作非 SwitchEraser/SwitchPrevious 时给出「改系统设置或选 Always switch eraser」提示；无回调时输出告警日志。
+- MainWindow::handlePencilTap 增加 [PencilTap] 调试日志（systemAction/action/mode/current/target/applied）。
+- 仍按用户要求：本地零编译，仅用 GitHub Actions 验证。
+
+【v51 发布完成】
+CI：单测 67 passed / 0 failed；iPadOS 预校验 workflow_dispatch success（产物 SpeedyNote-1.6.3-iPadOS 可供提前安装）。
+tag v1.6.3-v51 五平台：Linux / Windows / iPadOS / macOS / Android 全部一次 success，无失败重跑。
+release v1.6.3-v51 已写入完整说明与 11 资产 SHA-256；Publish download manifest 已将 docs/latest.json 更新为 v1.6.3-v51。
+
+【v51 后全量只读核对清单（用户要求：核对完成前不改代码、不跑 Actions；本轮仅记录）】
+已确认无需改：
+- 工作区干净，本地分支 = public/feat/ui-font-and-text-modes (71885ea)，tag v1.6.3-v51 指向 89deb3b；
+  docs/latest.json、release 说明、11 资产 SHA-256 与版本注入 APP_VERSION=1.6.3 / APP_BUILD=v51 全部一致。
+- CI 实跑断言 67 passed / 0 failed，testPencilTapLogic、testLaserTabletPointerEvent 均 PASSED；五平台构建全绿。
+- Apple Pencil Pro squeeze 代码已清理干净（仅剩 Qt 容器 squeeze() 与进度.txt 历史记录）；iPad 双击切橡皮实测生效。
+
+待确认/建议修改（低优先级，按序）：
+1. PencilTapLogic::State::previousTool 初值为 Pen：系统双击设为「切换上一个工具」且当前是 Pen 时首次双击无变化。
+2. IOSPencilInteraction.mm:283 诊断提示硬编码英文 "Always switch eraser"，与中文界面「总是切橡皮」不一致。
+3. IOSPencilInteraction::diagnosticSummary() 每次调用都 attachToCurrentWindow()，诊断函数有重挂副作用。
+4. laserTabletPointerEvent() 未处理重复 TabletPress（stylusDown 已 true 时仍返回 Press），单测未覆盖该边界。
+5. MainWindow 构造每次都重设全局 s_pencilTapCallback（幂等但冗余）。
+6. 本机 macOS 应用仍为 1.6.3（无 v51 后缀，约 v48），当前 SpeedyNote 进程未运行，可无风险替换 v51 DMG（待用户确认）。
+7. 分屏/多窗格下双击作用于 currentViewport()（活动窗格），非活动窗格书写可能切错工具（待实测）。
+8. 上游 origin 仍为 alpha-liu-01/SpeedyNote，发布均在 fork public，未向上游提 PR。
+9. 长期工程改进：MainWindow.cpp (10480 行) / DocumentViewport.cpp (22508 行) 过大；缺渲染像素回归测试；
+   缺架构文档；macOS 全量单测与 iPadOS 预校验需手动 workflow_dispatch。
+
+【新发现待修：iPadOS 激光笔手指也会触发，与手写/其他笔行为不一致】
+现象：选中激光笔工具后，单指触摸画页面会画出激光临时墨迹，而不是像其他笔工具那样拖动页面。
+根因（只读定位）：
+- DocumentViewport.cpp:5650-5683 的 QTouchEvent 分支写明 "a single finger paints temporary ink"，
+  在 m_currentTool == Laser 时把单指触摸直接 accept 并调用 m_laserOverlay->beginStroke/moveStroke/endStroke，
+  抢在 m_touchHandler->handleTouchEvent(touchEvent) 之前拦截，导致单指平移手势失效。
+- 其他工具中单指触摸交给 TouchGestureHandler 做平移/缩放，Apple Pencil 走 tabletEvent 绘制；
+  iPadOS 上 Apple Pencil 被 Qt 映射为 tablet event（v50 修复后激光笔正常），手指则是 QTouchEvent，
+  所以激光笔的手指分支与其他笔工具行为不一致。
+- 另外 handlePointerEvent() 的 Laser 分支不区分 pe.source，触摸合成的鼠标事件也可能触发激光笔迹。
+拟修方案（待用户确认后再做）：
+- 在 QTouchEvent 单指激光分支对 Q_OS_IOS 跳过（或改为仅接受 Pencil 类型触摸），让单指触摸回归
+  TouchGestureHandler 的平移手势，双指仍保留捏合缩放；
+- 在 iOS 上让 handlePointerEvent() 的 Laser 分支忽略 PointerEvent::Mouse（触摸合成鼠标），
+  仅 Apple Pencil 的 tablet 序列画激光；桌面端鼠标激光保持可用。
+本轮未改代码、未触发任何 GitHub Actions。
+
+【续排清单（第二轮只读核对 + 新功能需求，仍未改代码、未跑 Actions）】
+10. 激光笔设置说明与新反馈冲突：ControlPanelDialog.cpp:1306-1310 的 laserHint 明确写着
+    "One finger draws; two fingers still pan and zoom."，即手指画激光是原有设计；若按用户反馈改成
+    仅 Apple Pencil 触发，必须同步更新这段说明文案，否则设置页与行为矛盾。
+11. 诊断面板整体英文未本地化：IOSPencilInteraction.mm:249-286 全为 QStringLiteral 英文
+    （Attached / Switch Eraser / just now / Hint 等），第 2 项只是其中一句；需定调是整体 tr() 还是
+    保留英文诊断（开发者诊断面板）。
+12. IOSPencilInteraction::preferredTapAction() 声明并实现后无任何调用方，属死接口，可删可留。
+13. 新功能需求（用户提出，待确认范围）：橡皮擦可选「本次擦除结束自动回退到之前工具」，实现双击擦一下
+    即自动回笔继续写。已确认现有 "One step per erase pass / One step per stroke" 是撤销粒度
+    （ControlPanelDialog.cpp:1325-1330），不是工具回退，这正是用户此前觉得「没反应」的原因。
+    拟在 ControlPanelDialog 加开关，hook 点为 handlePointerRelease() 的 commitEraserGesture() 之后
+    与 finalizeEraserLasso() 之后，排除硬件橡皮笔尾；作用范围待用户选「仅双击切入的橡皮（推荐）」
+    或「所有橡皮」。
+14. v48 异步 PDF 渲染 + 手势快照只读复核：generation/epoch 守卫、watcher 取消、缓存容量 6 淘汰均完整，
+    未发现正确性问题；双指缩放卡顿自 v48 后未再反馈，列观察项。
+15. 侧键映射与双击叠加：handlePencilTap() 会先撤销激活中的 Hold/Toggle 侧键映射再切工具；若同时开启
+    侧键切换橡皮与双击，可能有叠加切换，建议实测（A2051 二代笔无侧键，不影响当前设备）。
+16. CI 稳定性：历史上 iPadOS arm64 runner 排队超时、Android 上传瞬时错误各出现过一次，可考虑失败自动重跑。
+17. 设置键迁移残留：v49 将 pencilSqueeze/mode 改为 pencilTap/mode，旧键保留在 QSettings 但不生效，
+    无功能影响，可选清理。
+
+========================================================================
+v52（2026-12-26）：Zoom Window 缩放窗口 + 清单 bug 修复（仅 Linux Actions 验证，本地零编译）
+========================================================================
+用户确认「修改+做」，并明确 bug 与大改均只用不紧张的 Linux Actions 验证，
+暂不跑五平台发布。本轮只改代码与单测，不触发 macOS/iPadOS CI。
+
+A. 新增 GoodNotes「缩放窗口 / Zoom Window」功能：
+   - source/core/ZoomWindowLogic.h：纯几何与自动前进逻辑（页面↔窗口坐标双向映射、
+     放大倍率、letterbox 渲染区、蓝色触发区、Auto Advance 推进与 Return Height 换行、
+     手动换行、缩放框手柄调整与页面边界约束）。
+   - source/ui/panels/ZoomWindowPanel.h/.cpp：底部放大书写面板；通过 viewport.grab()
+     把页面 Zoom Box 对应区域放大显示（自动覆盖 PDF/模板/笔迹/对象），
+     顶栏提供 Auto / Height / Line / X 控制，笔迹按 1/magnification 缩放线宽后
+     经 DocumentViewport::forwardZoomWindowPointerEvent() 走正常笔迹/撤销/保存管线。
+   - DocumentViewport：页面 Zoom Box 与两个调整手柄（对角缩放、高度缩放、框内移动）绘制与命中；
+     resizeEvent 同步面板几何；蓝色前进区高亮。
+   - Toolbar：第二页 Laser 旁新增独立 Zoom Window 切换按钮（自绘图标），与 MainWindow 双向同步；
+     属 per-viewport 模式开关，不侵入 ToolType / PencilTapLogic。
+   - CMakeLists.txt 注册 ZoomWindowPanel.cpp；test.yml 增加 testZoomWindowLogic 断言。
+
+B. 清单 bug 修复：
+   1. PencilTapLogic::State 默认 previousTool=Eraser + hasPrevious，修复首次「切换上一个工具」无效。
+   2. IOSPencilInteraction 诊断提示去掉与中文界面冲突的按钮名；diagnosticSummary() 改为纯只读；
+      install() 全局回调只注册一次。
+   3. laserTabletPointerEvent() 重复 TabletPress 降级为 Move，避免激光笔重启笔划。
+   4. iPadOS 激光笔单指触摸不再画激光，回归 TouchGestureHandler 平移/缩放；
+      handlePointerEvent() 的 Laser 分支在 iOS 上仅接受 Stylus 源；同步设置页说明。
+   5. 新增可选「双击切入橡皮后，本次擦除结束自动回退之前工具」（默认关闭，
+     QSettings eraser/autoRevertAfterDoubleTap；hook 于 commitEraserGesture /
+     finalizeEraserLasso 之后，排除硬件橡皮笔尾），纯逻辑 PencilTapLogic::EraserRevertState。
+
+C. 单测：testPencilTapLogic 扩展（首次 SwitchPrevious + EraserRevertState）、
+   testLaserTabletPointerEvent 扩展（重复 Press）、新增 testZoomWindowLogic。
+   验证方式：GitHub Actions Linux offscreen 单测 + 全项目编译，本地零编译。
+
+D. Linux Actions 验证结果：
+   - unit-tests-linux 最终 green（run 51936448986，commit d4992f2）：Build ✓，
+     Run viewport unit tests ✓，testPencilTapLogic / testLaserTabletPointerEvent /
+     testZoomWindowLogic 均 PASSED，Result: 68 passed, 0 failed。
+   - 期间修复 4 个纯编译问题（relative include ×2、QWidget 无 virtual touchEvent、
+     QTabletEvent::eraser() 改为 SN_IS_ERASER_TABLET 宏）。
+   - 本轮未触发 macOS / iPadOS / 五平台构建，也未打 tag；iOS 侧改动仅文案与
+     handlePointerEvent 的 Stylus 过滤、IOSPencilInteraction 逻辑，随后续发布再跑全平台。
+
+================================================================================
+v53：Zoom Window 交互重构（按 v53 审阅原型 r2 实施；本地零编译，纯 GitHub Actions）
+================================================================================
+
+1. 纯逻辑 ZoomWindowLogic.h 重构（r2 规则）：
+   - 映射框取消页边距：0 边距，可贴页面四边（整页可映射）；最小宽 52% 页宽。
+   - 默认框：86% 页宽、约 18.3% 页高按实际行距取整（最少 4 行，1056 页 / 32 行距
+     = 6 行 = 192）、水平居中、顶边 32.3% 页高。
+   - 换行步进 = 当前 Zoom Box 的完整高度（新窗从旧框下缘开始，不与上一屏重叠），
+     回到 x = 0；页底放不下完整下一屏时保持原位并提示，不越界不丢笔。
+   - 高度缩放吸附整行（lineStep 来自 page->lineSpacing），最小 1 行；8 个手柄
+     位掩码（W/E/N/S）缩放 + 内区移动，全部钳制在 [0, page] 防止退化/越界闪退。
+   - Auto Advance：暂停时不高亮；Move 时按 60% 触发线高亮蓝色区；抬笔后若终点
+     在蓝区，右侧余量 >12% 宽则右移到终点位于新框 58% 处，否则整框换行；页底
+     不移动并回报 atPageBottom。
+   - boxFractions/applyBoxFractions 保存/恢复（归一化页比例）；panelFraction
+     钳制 30%–60%，默认 50%。
+
+2. ZoomWindowPanel：
+   - 顶边新增 14px 拖动握条（手指/鼠标/笔均可），实时改底窗高度 30%–60%，
+     记住上次高度；默认 50%。
+   - 顶栏只保留 Auto、换行图标、恢复默认框图标、关闭；移除 Height / Line 文字
+     按钮和 Return Height 设置。
+   - iPadOS：Apple Pencil 在底窗书写（同时接受 Mouse 源兜底 Qt 平板转鼠标）；
+     手指仍可点顶栏按钮/拖握条；仅 Touch 源不在 iOS 书写。
+   - 书写实时刷新底窗；极限换行/页底时底部提示 pill。
+
+3. DocumentViewport：
+   - 修复 v52 底窗写不了字的根因：转发事件原先落入 handlePointerPress 的 Zoom
+     Box 命中测试（点永远在框内 → 变成移动框）。新增 m_forwardingZoomWindowEvent
+     跳过页面手势拦截，直达正常笔迹管线（撤销/保存/导出不变）。
+   - Zoom Window 打开时页面只允许操作 Zoom Box：Pointer（Apple Pencil/鼠标）在
+     框内=移动、8 手柄=缩放、框外=完全无反应；激光笔分支同样拦截。单指触摸在
+     页面也只拖/缩放 Zoom Box（框外吞掉），双指仍交手势处理器。
+   - 8 手柄命中（26px 触摸目标）与白色手柄绘制；拖动结束/自动前进/换行/重置/
+     关闭时持久化几何与底窗高度。
+   - 自动前进改为抬笔后判定；蓝色区域在 Move 时高亮；新增 resetBox。
+   - 打开时恢复上次缩放框与底窗高度，没有记录则用 r2 默认值。
+
+4. 单测：testZoomWindowLogic 重写覆盖默认几何、四边贴边、60% 蓝区边界、
+   自动前进（右移 58% / 整框换行零重叠 / 宽框直接换行）、页底保持、8 手柄缩放
+   与行吸附、最小宽高、钳制、保存恢复、重置、底窗高度钳制。
+   验证：仅 GitHub Actions（Linux 单测 + 后续跨平台）。本地零编译。
+
+E. v53 Actions 验证结果（commit 836ed95，本地零编译）：
+   - Push 触发的 SpeedyNote Unit Tests（run 51948005220, Linux offscreen）green：
+     Build ✓、Run viewport unit tests ✓，testPencilTapLogic /
+     testLaserTabletPointerEvent / testZoomWindowLogic 均 PASSED，
+     Result: 68 passed, 0 failed。
+   - 期间修复 2 个单测/逻辑问题：测试窗口 640×360 比默认框窄导致倍率 <1（改 900×420）、
+     贴页边时行吸附把北侧手柄从 0 弹回 8pt（吸附在边界不再回退，保证四边可贴边）。
+   - Build SpeedyNote iPadOS（run 51948583748）首次因 macOS arm64 runner 排队超时
+     cancelled，重跑 attempt 2 success：Compile / Package / Entitlements 审计 / 上传
+     全部通过，产物 SpeedyNote-1.6.3-iPadOS（约 80 MB，分支预校验 artifact）。
+   - 尚未打 v1.6.3-v53 tag、未做五平台发布；v52 保持用户指定的跳过后状态（不补说明/manifest）。
+
+F. v53 iPad 点击 Zoom Window 按钮闪退修复（commit d1fcdc3，本地零编译）：
+   - 现象：用户把 v53 预校验 IPA 装到 iPad（SideStore），点工具栏 Zoom Window 按钮
+     立即闪退。首次尝试发 tag 的推送在中断中未到远端（ls-remote 为空），本地 tag
+     已删除，发布未触发。
+   - 根因：ZoomWindowPanel 是 DocumentViewport 的子控件，paintEvent 里又调用
+     m_viewport->grab(zoomBoxRect)；QWidget::grab() 会连同子控件一起渲染，屏幕上的
+     Zoom Box 与底部面板重叠时再次进入面板 paintEvent → 无限递归 → 栈溢出闪退。
+   - 修复（source/ui/panels/ZoomWindowPanel.cpp）：改为 m_viewport->render() 到
+     自建 QPixmap，仅传 DrawWindowBackground | IgnoreMask（不含 DrawChildren），
+     只渲染画布、排除所有子控件；按 dpr 分配像素尺寸并用逻辑尺寸作源矩形绘制。
+   - 回归用例 testZoomWindowPaintNoReentry（DocumentViewportTests.h + test.yml 断言）：
+     构造 900×600 viewport，打开 Zoom Window，确认 Zoom Box 与面板重叠后分别
+     panel->grab() 与 viewport->grab()；修复前会递归崩溃，修复后通过。
+   - 验证：run 51954126971（06e08a6 首次编译因 QSizeF(QRect) 不存在失败，amend 为
+     d1fcdc3）Linux 离屏单测 green：69 passed, 0 failed，新用例 PASSED。
+   - 触发 iPadOS 预校验 run 51954627389（dispatch, d1fcdc3）重新出 IPA 待用户验证。
+
+G. v54（commit 70fc3a4，Linux 单测 70 passed / 0 failed，run 51961869065）：
+   - 用户实测 v53 预校验版反馈：单指拖框拖一下停、手指不能滚页、底窗字迹与
+     落笔位置错位、滚到底只显示放大区一部分、默认框 A4/A5/A6 都太大。
+   - 默认框按 PDF 页宽分档（96dpi 逻辑 px：A4 793→55% 宽 4 行；A5 560→65%
+     3 行；A6 397→78% 2 行），行数按页高 11.5% 取整钳 2..4 行。
+   - 面板内容区从 Y=44（握条 14 + 标题 30）开始：ZoomWindowLogic 新增
+     contentRect/kWindowContentTop，magnification/renderedBox 基于内容区，
+     映射与显示统一，不再被标题栏压住顶部。
+   - 底窗快照改为 ZoomWindowPanel::renderViewportRegion：自建 QImage、
+     painter.scale(dpr) 显式 2x 渲染、children-free render，再按显式像素
+     矩形贴图；修复高 DPR pixmap 源矩形导致只贴局部/错位。新增
+     testZoomWindowSnapshotDprScaled。
+   - 单指触摸不再拖 Zoom Box：移除 touchEvent 中 v53 拦截块，手指恢复
+     TouchGestureHandler 滚动/捏合；Pencil/鼠标仍拖框与 8 手柄缩放；删去
+     m_zoomBoxTouchDragging（第二触点导致拖一下就断的根因）。
+   - 新增 retargetZoomWindowToCurrentPage：滚动换页时按旧框归一化比例在
+     新页重定位并重算行高，保留 autoAdvance；updateCurrentPageIndex 里调用并
+     刷新面板（滚动时底窗同步刷新）。
+   - 待用户复测 v54 预校验 IPA（run 51962365469, 70fc3a4）；"工具栏映射小图标
+     残留"未复现定位，待截图；通过后再打 tag 五平台发布。
+
+H. v54 直接发布（按用户要求改用 release 区分稳定/nightly，不再等预校验）：
+   - 取消排队中的 iPadOS 预校验 run 51962365469；直接给 224cde3 打 v1.6.3-v54 tag。
+   - 五平台构建全部 success：macOS run 51963677824、iPadOS 51963677891、Linux
+     51963677752、Windows 51963677802、Android 51963677852。
+   - release v1.6.3-v54 已有 11 资产（含 SHA-256 见 release 说明）；已写入说明。
+   - Publish download manifest（run 51966329449）更新 main 的 docs/latest.json 到
+     v1.6.3-v54（11 资产）。
+   - 工作流调整（feat 分支）：五个 build-*.yml 的 tag 触发新增 `nightly-*`，并在
+     release 上传时对 nightly-* 设 prerelease=true（不进 GitHub latest / 下载页默认
+     稳定版）；稳定版继续用 `v1.6.3-vNN`。`nightly-YYMMDD` 仅作不稳定渠道。
+   - 系统日志：/Users/apple/WorkBuddy/2026-12-25-09-20-31/.workbuddy/memory/2026-12-26.md。
+
+I. v55 Zoom Window 重构（commit 90902c6，本地零编译；用户批准审阅稿并把默认框定为宽 23%/高 12%）：
+   - 底窗不再截图/裁剪 viewport，改为 `DocumentViewport::renderPageRegionImage(pageIndex, pageRect, pxSize)`
+     直接按页面坐标渲染 Zoom Box 同一矩形（RenderTier::Direct，m_regionRenderActive 期间不驱逐缓存、
+     不画选区/搜索高亮/页边框，叠加当前未提交笔画），修复偏移与底窗只见局部。
+   - 手指滚页与 Pencil 拖框分离：Zoom Window 可见时单指触摸走直连平移（beginPanGesture/updatePanGesture，
+     YAxisOnly 时 X 归零），双指交给 TouchGestureHandler；handlePointerPress 的 Zoom Box 命中仅允许
+     Stylus 或真实 Mouse（iOS 上要求 IOSTouchTracker::getNativeTouchCount()==0）。
+   - 默认框改为页面分数 23%×12%（与 lineStep 无关，最小 20%×6%），去掉行距吸附与大小档位；
+     控制面板 Tools 页新增 Zoom Window 组可改默认宽高（QSettings zoomWindow/defaultWidthFraction|
+     defaultHeightFraction，宽 10–90%、高 4–60%），重置按钮读取最新默认值；跨页跟随保留默认比例。
+   - 底窗顶栏只显示 “Zoom Window  Nx”，去掉 “N lines”。
+   - 单测：Linux run 51973029077 = 70 passed / 0 failed，含 testZoomWindowPageRegionRender（新增，
+     取代 testZoomWindowSnapshotDprScaled）、testZoomWindowLogic、testZoomWindowPaintNoReentry。
+   - iPadOS 预校验构建 run 51973555209 success，artifact SpeedyNote-1.6.3-iPadOS（80,221,770 bytes），
+     待用户在 iPad SideStore 实测确认后再决定是否打 v1.6.3-v55 tag 发布五平台。
+   - 仍未定位：工具栏 Zoom Window 映射按钮残影（等用户截图/复现）；Mac 本机 App 仍是旧版待更新。
+
+J. v56 Zoom Window 手势统一 + Nightly 渠道与双版本下载网页（2026-12-27）：
+   - 代码 commit d0401cb（含文档同步 8d822f8），本地零编译，全部走 GitHub Actions。
+   - 双指缩放恢复：DocumentViewport 自有 ZoomTouchMode 状态机（handleZoomWindowTouch）接管
+     Zoom Window 可见时的页面触摸：单指框内拖框/手柄缩放（5px 起步）、框外平移+惯性（16ms 定时器、
+     0.92 摩擦）、第二指转页面捏合（10% 激活、0.7% 死区、0.6/0.4 平滑）、三指取消并 Swallow、
+     TouchCancel/隐藏/失活/关窗全部清理状态。
+   - 笔宽统一页面单位：删除 m_zoomWindowWidthScale 及 1/mag 缩放（底窗与直接写粗细一致）。
+   - 底窗 ZoomWindowPanel：内容区单指拖动（ContentPan）、双指捏合缩放映射框（Pinch，调用
+     ZoomWindowLogic::scaledBoxAround，10% 激活、0.65/0.35 平滑）、握条/标题栏手指可用、三指取消；
+     改框走 viewport->setZoomWindowState 同步页面映射框与重绘，结束 commitZoomWindowGeometry 保存。
+   - Apple Pencil：Zoom Window 可见时，Pencil 在框内/手柄拖框缩放，框外拖动页面（m_zoomStylusPanActive，
+     updatePanGesture，YAxisOnly 时 X 归零）；真实鼠标同样支持。
+   - 掌托防误触：Stylus 接触期间 m_stylusContactActive=true，页面与底窗吞掉手指直到该序列全部抬起；
+     iOS IOSTouchTracker 只统计 UITouchTypeDirect 手指（不再把 Pencil 算作第二指），新增
+     getNativeTouchPosition(0/1) 供单/双指位置回退。
+   - 激光笔进底窗：LaserOverlay::paintBeamsMapped 映射到页面坐标，renderPageRegionImage 按 1/zoomLevel
+     宽度绘制，底窗同步刷新。
+   - 工具栏 Zoom Window 图标两态显式 pixmap（激活蓝色不透明 / 未激活灰色 alpha170+填充28）+
+     refreshZoomWindowButton（setDown(false)、清 WA_UnderMouse、unpolish/polish、update），
+     ToolbarButton 遇合成 MouseButtonRelease 清 pressed/hover；修暗态残留。
+   - 单测：新增 scaledBoxAround 断言（2x 等比、锚点不动、1x 平移、100x 钳到 20%×6%）；修复 scale
+     上限 100 的 `< 100.0` 判断导致 100x 退回 1x。Linux 单测 run 51981028228 = 70 passed / 0 failed；
+     首次 run 51979979746 编译失败（hideEvent 插入破坏 if 括号）与 run 51980483596 1 failed 均已修。
+   - Nightly release：tag `nightly-20261227`（指向 d0401cb），五个 build-*.yml 全部 success
+     （macOS 51981539136、iPadOS 51981539061、Linux 51981539099、Windows 51981539105、Android 51981539095），
+     prerelease=true、11 个资产（含 SpeedyNote_1.6.3.ipa 46,248,022 bytes、iphoneos deb、mac arm64/x86_64 dmg、
+     android arm32/arm64 apk、win amd64/arm64 exe、linux amd64/arm64 deb + x86_64 rpm）；GitHub latest 仍是
+     稳定版 v1.6.3-v54。
+   - 下载网页 `https://llzzeerr.github.io/SpeedyNote-Cloud/`（main/docs，commit 67aa32c 等）：
+     重做为稳定版 + Nightly 双卡片，自动识别平台/架构给主下载按钮 + 列出各平台安装包（推荐高亮），
+     读取同源 latest.json / nightly.json（回退 GitHub API）。
+   - 清单工作流 publish-latest-json.yml：同时生成 docs/latest.json（最新非 prerelease）与
+     docs/nightly.json（最新 nightly-* prerelease），格式 {tag,publishedAt,assets:[{name,size}]}；
+     因构建用 GITHUB_TOKEN 创建 release 不会触发 release 事件，新增 workflow_run（五个 build 完成即刷新）
+     + 每 15 分钟 schedule + workflow_dispatch；已实测 main 16cd7d9 的 nightly.json 为 11 资产，
+     Pages 线上两清单均可访问。
+   - 待用户实测：Nightly IPA 安装后双指缩放/底窗拖捏/Pencil 拖页/激光笔/工具栏图标两态；Mac 本机 App 更新待确认。
+
+K. v57 Zoom Window 定位按钮 + Pencil 点按置框 + 掌托拒独自愈 + 工具栏单点修复（2026-12-27）：
+   - 代码 commit 9c9ba4e（本地零编译，全部走 GitHub Actions）。Linux 单测 run 51989291790 = 70 passed / 0 failed。
+   - 问题1 定位按钮：底窗顶栏左侧新增 "定位 Pn"（ZoomWindowPanel::locateLabel/locateRect/Button::Locate，
+     signal locateRequested → DocumentViewport::zoomWindowLocate）；点击滚动页面让映射框居中于底窗上方未遮挡
+     区域（优先停惯性/取消手势、钳制 pan、把 m_currentPageIndex 固定到映射页，不改框位置/大小/Auto）。
+   - 问题2 手指偶发全失效（Pencil 仍可用）：掌托拒绝自愈。IOSTouchTracker 新增 getNativeStylusCount()
+     （按 UITouchTypeStylus 自身 Began/Moved/Stationary↔Ended/Cancelled 相位维护，不被手指事件缺失误清）与
+     isInstalled()；DocumentViewport::isStylusContactActive() 在 iOS 发现 native stylus=0 时自动
+     notifyStylusContactEnded() 清标志/拖页/拖框状态；新 Pencil Press 先清上一轮残留拖页/拖框；底窗收到无配对
+     Press 的 Stylus Release 转发 notifyStylusContactEnded；Swallow 退出改用本控件自身点数 pts.isEmpty()
+     （不再依赖含 toolbar/底窗手指的全局 native 计数），并允许 Swallow 下新 TouchBegin 在"全屏仅此一指"时
+     自恢复；页面与底窗的 TouchEnd 分支同样改按 pts 判断结束，避免卡在 PagePan/Pinch/ContentPan。
+   - 问题3 iPadOS 工具栏手指单击无反应：根因 v56 ToolbarButton::event 在合成 MouseButtonRelease 中先
+     setDown(false) 再调基类，QAbstractButton::mouseReleaseEvent 见 !d->down 直接 return 导致 clicked 不发。
+     v57 改为先 QPushButton::event(event) 让 clicked 正常发射，再清 setDown/WA_UnderMouse/update。
+   - 问题4 Pencil 点按未映射处移动映射框：框外且不在 13pt 手柄热区的 Pencil/真实鼠标 Press 进入 tap 候选
+     （m_zoomPencilTapPending，8pt 阈值、500ms 时限）；移动超阈值才开始 beginPanGesture 拖页（从按点补偿，
+     不丢位移）；期间松手则 placeZoomBoxAtTap：同页用 centeredBoxAt 以点击点为中心保留现有框尺寸并钳制页内；
+     跨页用同页面分数尺寸切到点击页并居中（更新 lineStep/autoAdvance，保存几何）；Laser 工具下 Zoom Window
+     可见时 Pencil 也走 Zoom Window 操作分支（页面不画激光）；ZoomWindowLogic 新增 centeredBoxWithSize /
+     centeredBoxAt（纯逻辑）；testZoomWindowLogic 增补居中/边缘钳制/最小尺寸/跨页比例断言。
+   - Nightly release：tag `nightly-20261227-2`（指向 9c9ba4e），prerelease=true、11 资产齐全
+     （SpeedyNote_1.6.3.ipa 46,252,401 bytes、mac arm64/x86_64 dmg、Win amd64/arm64 exe、Linux deb/rpm、
+     Android apk）；首次 macOS arm64 任务 15 分钟无 runner 被 cancel，gh run rerun --failed 后 3m53s success；
+     GitHub latest 仍为稳定版 v1.6.3-v54。网页 nightly.json 已自动刷新为 nightly-20261227-2 / 11 资产。
+   - 待用户 iPad 实测：工具栏手指单点、定位 Pn 跳转、Pencil 点按置框/拖页、Pencil 拖页后手指恢复。
+
+L. v58 笔记库容器路径重定位修复（2026-12-27）：
+   - 现象：iPad 用 Sideloadly 安装每个新 IPA 后，启动器列表为空，笔记文件仍在，必须手动点一次 Sync 才重新出现。
+   - 根因：iOS 更新/重装会给应用分配新的沙盒容器 UUID，数据随容器迁移但 notebook_library.json 中
+     保存的 bundlePath 绝对路径仍是旧容器前缀；NotebookLibrary::load() 校验 QFileInfo(path).exists()
+     失败把所有条目当 stale 丢弃并回写空列表（星标/文件夹分组也一起丢），Sync 扫描当前 notebooks 目录
+     relocate/adopt 后才恢复。Sync 侧原本已有 relocateStaleBundlePath，但库加载路径未使用。
+   - 修复：NotebookLibrary::relocateBundlePath(storedPath, expectedDocumentId) 统一重定位（/Documents/、
+     /Library/Application Support/、/App/notebooks/ 标记映射 + 逐级后缀匹配 AppData/Documents 根，
+     候选必须含 document.json 且 notebook_id 与库记录一致）；load() 先重定位再判 stale，保留星标/文件夹/
+     时间戳，relocatedCount>0 立即 save() 回写新路径；WebDavSyncEngine::relocateStaleBundlePath 改为委托
+     该函数；新增 NotebookLibraryTests::testRelocatesStaleContainerPaths；Linux test.yml 新增
+     --test-notebooklibrary 步骤，run 52041366855 = viewport 70 passed/0 failed + NotebookLibrary 全 PASSED。
+   - commit 403d71c，Nightly tag `nightly-20261227-3`（待五平台构建完成确认资产与网页 nightly.json 刷新）。
+
+M. v59 长激光轨迹性能 + Zoom Window 触摸目标残留/全局 native 计数修复（2026-12-27）：
+   - 现象1：激光笔一笔画很长时明显卡顿掉帧。原因：Beam::points 每次指针事件无条件 append，
+     整条轨迹在淡出期（1/3/15s 或 0 永不淡出）保留全部点；每帧 paintBeamsMapped 用 std::function
+     逐点 map 拷贝到新 QVector，再 3 层抗锯齿 drawPolyline（halo w*2.4/body w/core），
+     每个 moveStroke emit repaintNeeded → viewport 全量 update（Zoom Window 可见时 panel 也 update），
+     成本随轨迹长度 O(N) 增长，120Hz 触摸下长划必掉帧。
+   - 修复1：LaserOverlay 新增 kMaxTrailPoints=1500 / kMinTrailDist=0.75 / kMaxMinTrailDist=8.0；
+     appendTrailPoint 丢弃距上一点 <minDist 或重复的样本（不触发重绘），超过上限隔点抽稀（保留首点与
+     最新点）并把采样阈值翻倍直至 8px，Beam 记录 minSampleDist（beginStroke 重置）；绘制核心模板化
+     paintBeamsCore（identity 路径无 std::function 开销、复用 pts 缓冲、BeamView 轻量视图）。
+   - 现象2（Nightly #3 / v58 仍复现）：启动并关闭 Zoom Window 等操作后，手指在页面上滑一下后失效，
+     此时 Apple Pencil 一直可用；关闭 PDF 重开即恢复；有时交替"滑一下→不能滑→又能滑"。
+     根因（Qt 6.9.3 源码确认）：QApplicationPrivate::processTouchEvent 的 TouchCancel 分支只发送
+     TouchCancel、从不清 QPointingDevicePrivate::activePoints；translateRawTouchEvent 对新 Pressed 点
+     调 findClosestTouchPointTarget，把新点 target 覆盖成其他活跃（含已 Cancel 残留）点的 target
+     （祖先/后代关系），并 QMutableEventPoint::setTarget 持久保存。底窗（或 viewport）曾以触摸为 target
+     且被 UIKit 取消后，残留点把之后所有页面手指事件改路由给隐藏的 ZoomWindowPanel；隐藏 panel 仍
+     WA_AcceptTouchEvents 且旧 handleTouch 把事件吞掉，viewport/触摸手势处理器完全收不到；Pencil 走
+     tablet 事件不经过此路径所以一直正常；重建 viewport 清掉残留 target 即恢复。
+     另一放大因素：iOS 上把 IOSTouchTracker::getNativeTouchCount()（全屏、含工具栏/底窗/页面其他控件
+     上的手指）当作本控件 fingerCount，误判三指/二指 pinch，并让 Swallow 退出条件永远不满足；
+     TouchGestureHandler 只把 Pressed/Released 计入 m_trackedTouchIds，丢失 TouchBegin 的单指
+     Update 永不恢复 pan；TouchEnd 用全局 native>=2 判"假结束"会忽略真实 TouchEnd 让 panActive 卡死。
+   - 修复2：新增纯逻辑 TouchZoneTracker（按 touch id 首次非 Released 出现时按位置锁存归属哪侧；
+     Release 使用锁存归属并忘掉 id；Cancel 报告 anyTrackedProxied 并清空；支持 forceProxied）。
+     ZoomWindowPanel::event 对"全为页面侧"或"隐藏面板"的触摸事件以 offset 重派给
+     DocumentViewport::handleProxiedPanelTouch；DocumentViewport::event 对"全在 panel 几何内"的事件重派
+     给 ZoomWindowPanel::handleTouchFromViewport；两处理函数与 TouchGestureHandler::handleTouchEvent
+     全链路传递 posOffset 坐标偏移；各 show/hide/前后台/Zoom Window 开关处清 tracker；TouchCancel
+     优先于掌托拒绝分支（含重派分支中同步取消本地手势）。
+     iOS 不再用全局 native 计数放大 fingerCount / 触发两指 native pinch / 判 Swallow 退出 / 判 TouchEnd
+     假结束，两指 pinch 位置优先使用事件自身 points（仅事件点不足时回退 native）；TouchBegin 两指分支
+     先结束已有 pan/惯性；TouchGestureHandler 主循环 Updated/Stationary 自动补入 tracked id 自愈。
+   - 单测：DocumentViewportTests 新增 testLaserTrailThinning（最小点距丢弃/重复丢弃/超限减半保首尾/
+     阈值翻倍上限 8px/默认 1500 上限）与 testTouchZoneTracker（锁存/混合/释放遗忘/Cancel/隐藏 forceProxied/
+     无锁存 Released 分类），登记 runUnitTests。
+
+N. v60 版本标识全平台 + 激光/缩放性能数据修复（2026-12-27）：
+   - 版本标识（报告01）：CMake 顶层统一推导 SPEEDYNOTE_BUILD_NAME（stable 短版 -v54；nightly 完整
+     -nightly-YYYYMMDD-N）与 SPEEDYNOTE_FULL_VERSION；APP_BUILD 分隔符修复（About/CLI 不再 1.6.3nightly）。
+     各平台产物文件名与包内字段：Android versionName、iOS Info.plist 短版本/marketing version + DEB
+     Version、macOS Info.plist 短版本、Windows 安装器 AppVersion、CLI --version；stable 保持短后缀。
+   - 基线数据（Linux offscreen CI run 52058604908）：140 笔画密集页激光 120 moves → paints=121
+     renderPageCalls=121，first10Avg=0.643ms last10Avg=4.119ms（逐帧全页渲染）；paintBeams 300/750/1500
+     点分别 4.318/11.870/21.206ms；Zoom Window toggle 6 次：showAvg 2.39ms hideAvg 3.90ms，
+     每次 show 4.0 renderPage + 2.0 regionRender + 2.0 paint，hide 1.0 renderPage + 1.0 paint。
+   - 修复1（激光基帧缓存）：LaserOverlay 新增 beamsBoundingRect()/totalPointCount()；repaintNeeded 改为
+     只 update 新旧光束包围盒的并集（±2px），paintEvent 新增 laser-only 快速路径：首次覆盖采样时用
+     grabOpaqueViewport() 抓取不含激光的基帧存入 QPixmap 缓存，后续激光帧仅 setClipRegion+blit 基帧并
+     由 LaserInkGuard 叠画光束，不再 renderPage；任何其他 paint 路径使缓存失效；setDocument/resize 清缓存；
+     新增 A/B 开关 setLaserFrameCacheEnabled()。激光轨迹上限 1500→400 点、最小点距 0.75→1.5px，
+     绘制改为指针复用缓冲、identity 路径零拷贝。
+   - 修复2（Zoom Window 区域缓存 + 局部刷新）：renderPageRegionImage 不再烘焙激光；ZoomWindowPanel
+     新增 RegionCache（页面/box/pixel size/DPR + viewport zoomRegionContentKey：文档 generation/revision、
+     undo/redo 栈、进行中笔画、缩放/页面尺寸/纸张），命中直接 drawImage，激光通过 paintZoomWindowLaser
+     实时叠画（Document::revision 在 markModified 递增）；apt 开关 true 设为 opaque paint。show/hide/
+     box 拖动/缩放 syncZoomWindowState 改为局部 update（新增 zoomBoxDirtyRect + m_zoomBoxSyncedRect 跟踪
+     旧框）；hide 不再同步 saveZoomWindowGeometry（仅实际几何变化时保存）；paintEvent isPartialUpdate 改为
+     dirtyRect != rect()。
+   - 测试：新增 testLaserCacheAvoidsPageRepaint（断言激光期间 renderPage ≤2 且 clearAll 不再整页渲染）、
+     testZoomWindowRegionCacheReuse（激光期间区域重渲染=0，文档编辑后必须失效）；基准增加实际采样点数。
+     提交后先仅跑 Linux/Windows 快速平台 CI 对比基线数据，全平台构建待用户确认后再触发。
+   - 结果（Linux offscreen CI run 52059676527，76 passed/0 failed）：
+     激光长笔画：renderPageCalls 121→1、paints 121→122、totalMs 276.56→139.00、first10Avg 0.643→0.248ms、
+     last10Avg 4.119→2.273ms；testLaserCacheAvoidsPageRepaint PASSED (paints=25 renderPages=1)；
+     testZoomWindowRegionCacheReuse PASSED（激光期间区域重渲染 0 次，文档编辑后失效重渲染）；
+     Zoom Window toggle：showAvgMs 2.39→0.27、hideAvgMs 3.90→0.26，showRenderPages 4.0→0.0、
+     showRegionRenders 2.0→0.0、showPaints 2.0→0.0、hidePaints 1.0→1.0（隐藏仍 1 次局部页渲染）。
+     待用户确认后再触发全平台 Nightly 构建验证真实产物版本标识。
+   - Nightly tag `nightly-20261227-5`（指向 1045cd7，全平台构建）验证通过：5 个 workflow 全部 success
+     （iPadOS 因 macOS runner 排队两次各 15 分钟无 runner 被取消，第三次重跑成功），Release 11 个资产
+     全部带 `-nightly-20261227-5`；实测包内：Linux DEB control Version 仍 `1.6.3-1`（仅文件名带标签），
+     macOS DMG Info.plist CFBundleShortVersionString=`1.6.3-nightly-20261227-5` / CFBundleVersion=`1.6.3`，
+     iOS IPA 同上，iOS DEB Version=`1.6.3-nightly-20261227-5`，Android APK Manifest versionName=
+     `1.6.3-nightly-20261227-5`；docs/nightly.json 已自动刷新 tag=nightly-20261227-5、11 资产均带后缀。
+   - 事故修复（Sideloadly 重装丢笔记/PDF）：nightly-20261227-5 把 iOS/macOS Info.plist 的
+     CFBundleShortVersionString 写成 `1.6.3-nightly-20261227-5`（旧版是 `1.6.3`）；Sideloadly 按版本比较
+     把预发布后缀视为低于 1.6.3 的降级，于是卸载重装、清空 iPad 应用容器（Library/Application Support
+     里的 notebook_library.json/notebooks/pdfs 全丢）。修复：Apple plist 短版本恢复纯数字 x.y.z
+     （CMake iOS 块回退为 PROJECT_VERSION；compile-mac.sh 回退为 version）；构建下载文件名与
+     About/CLI（APP_BUILD）仍带完整标签；行内说明 Sideloadly 版本比较原因。build-ios.yml 与
+     build-darwin.yml 新增 “Verify Info.plist versions are numeric” 守卫，非纯数字直接 fail，防回归。
+   - macOS 构速（audit/04 阶段 A）：build-darwin.yml 的 Setup ccache 加 `if: matrix.arch == 'arm64'`，
+     Intel 不再白烧 300s Homebrew 源码编译超时；后续在 main 分支 workflow_dispatch 预热 x86_64 的
+     Qt/MuPDF Actions 缓存（缓存按 ref 作用域，标签只能读默认分支 main 的缓存）。
+   - 验证（commit c834269）：
+     * iPadOS workflow_dispatch 验证构建 run 52066660787 success；下载产物 IPA 实测 Info.plist
+       CFBundleShortVersionString=1.6.3、CFBundleVersion=1.6.3（纯数字，修复 Sideloadly 降级判定）；
+       文件名/About 仍带完整标签由 tag 构建注入。
+     * main 缓存预热：main 同步 build-darwin.yml（Intel 跳过 ccache）与 compile-mac.sh（有预渲染 PNG 时
+       不 brew install librsvg，避免 Intel 源码编译 Rust/LLVM）后 workflow_dispatch run 52069436407
+       success（x86_64 冷构建 883s：Qt 61s、MuPDF 254s、Build SpeedyNote 535s）。x86_64 的 Qt 与 MuPDF
+       缓存已写入 refs/heads/main（key 与 tag 构建一致：qt-macos-6.9.3-x86_64-mac-24.6.0-...、
+       macos-mupdf-1.24.10-x86_64-min12-xcode16.4-...），arm64 仍命中 main 缓存（135s）。
+       下次 nightly tag 的 Intel 构建预计从 20m49s 降到约 10 分钟（省掉 ccache 300s 超时 + MuPDF 429s 重编
+       + Qt 下载）。待用户确认后再打 nightly-20261227-6 全平台发布验证。
+
+O. v61/v62（2026-12-27）：Sideloadly 丢数据修复 + 云端按需下载 PDF + Intel ccache
+   - Sideloadly 重装清空 iPad 容器事故：nightly-5 IPA 的 Info.plist CFBundleShortVersionString=
+     `1.6.3-nightly-20261227-5`，semver 预发布低于旧版 `1.6.3`，Sideloadly 判降级→卸载重装→
+     Library/Application Support 里的笔记库/PDF 全部丢失。修复 c834269：Apple plist 短版本恢复
+     纯数字 1.6.3；下载文件名、关于页(APP_BUILD)、CLI 保留完整标签；ios/darwin 工作流加 plist
+     版本纯数字守卫。nightly-20261227-6 全平台发布成功（11 资产），实测 IPA plist=1.6.3。
+   - macOS Intel 提速：nightly-5 x86 20m49s vs arm 4m09s；根因=Intel 无 ccache（Homebrew 超时
+     300s）、MuPDF/Qt 缓存缺失（tag 只能读 main 缓存）、Intel 硬件单线程更慢（moc 45s vs 17s、
+     同规模编译 307s vs arm ~208s 估算）。阶段 A：跳过 Intel ccache 超时 + main 预热 Qt/MuPDF
+     缓存 → nightly-6 x86 8m23s（503s：Qt 40s、MuPDF skip、Build 426s）vs arm 3m59s（239s：
+     Build 154s 含 ccache 命中）；差值 264s 中 272s 全在 Build SpeedyNote（Intel 无 ccache）。
+     阶段 B：f80ff95 改用 ccache 官方 universal darwin 二进制（4.14.4，免 Homebrew），双架构
+     Setup 均启用；需在 main 预热 Intel ccache（run 52073158193）。
+   - v62 云端下载 PDF（f80ff95）：新增 Sync::CloudPdfFetcher（按 sync.json 映射查 pdfs/ 远端，
+     校验大小、.part 原子重命名下载到 pdfs/，仅下载不删除/不整库同步）；MissingPdfBanner 增加
+     Download from Cloud 按钮（仅当 WebDAV 已配置且缺失源在 sync.json 有映射时显示）；MainWindow
+     新增 downloadMissingPdfsFromCloud（locateSource 重新绑定后通知刷新）；PdfSourcesDialog 同样
+     增加按钮；DocumentViewport::PdfWarning 增加 cloudDownloadAvailable 字段。
+   - 测试：testPdfBannerCloudButton / testPdfWarningState 扩展（77 passed 0 failed，Linux run
+     52072415337）；SyncIntegrationTests 新增 testCloudPdfFetchRestoresMissingPdf（种子同步→删本地
+     →按需下载字节一致→删远端后提示 Not on the server 且无残留文件），Linux 新增 sync-integration
+     step 全部通过（WebDav 测试服务器在本机 loopback，无外部依赖）。
+   - v62 发布 nightly-20261227-7（tag 指向 f80ff95，避开 [skip ci] 记录提交）：5 个 workflow 全
+     success（macOS 52074563948、iPadOS 52074563960、Android 52074564013、Windows 52074564003、
+     Linux 52074563963），11 个资产均带 -nightly-20261227-7；IPA Info.plist 实测
+     CFBundleShortVersionString=1.6.3、CFBundleVersion=1.6.3；docs/nightly.json 已刷新。
+   - Intel ccache 阶段 B 验证：main 预热 run 52073158193（arm64 129s / x86_64 673s）把
+     ccache-macos-x86_64-xcode16.4-... 写入 refs/heads/main（11.1MB）。nightly-7 x86_64 构建
+     460s（7m40s），ccache 命中 80/142 = 56.34%（与 arm 相同），Build SpeedyNote 426s → 334s；
+     逐对象对比：x86 141 个对象合计 230.7s vs arm 91.1s，单文件编译慢约 2.5 倍（KeyCaptureDialog
+     18.4s vs 7.1s、MarkdownNote 15.6s vs ~2s），属 Intel runner 硬件/编译速度差异；Qt 安装
+     62s vs 26s、configure 9.7s vs 5.4s。剩余 62 个 ccache miss 主要因 main 源树未同步 v62；
+     代码不变的下一次构建预期接近全命中。
+   - v63 稳定版（CPU 基线）：2026-12-27 打 tag v1.6.3-v55 指向 f80ff95（与 nightly-20261227-7 同源），
+     触发五平台稳定版构建（macOS 52077723249、iPadOS 52077723209、Android 52077723266、
+     Windows 52077723285、Linux 52077723213）；新增 docs/CPU_STABLE_V1.6.3-v55.md 记录 CPU
+     渲染架构、已知限制与后续发版约定；以后 GPU 实验只进 nightly-*，稳定版入口固定 v1.6.3-v55。

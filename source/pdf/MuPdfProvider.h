@@ -67,6 +67,16 @@ public:
     QImage renderPageToImage(int pageIndex, qreal dpi) const override;
     QVector<QRect> imageRegions(int pageIndex, qreal dpi) const override;
     void trimStore() const override;
+
+    /**
+     * @brief Clamp a MuPDF render scale so a single page stays within a safe
+     * pixel/axis budget instead of failing with an empty image at high zoom.
+     * Shared by renderPageToImage() and imageRegions() so dark-mode image
+     * masks remain aligned when a huge page is downsampled.
+     */
+    static float safeRenderScale(float requestedScale,
+                                 float pageWidthPt,
+                                 float pageHeightPt);
     
     // ===== Text Selection =====
     QVector<PdfTextBox> textBoxes(int pageIndex) const override;
