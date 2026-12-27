@@ -31,6 +31,7 @@
 #include <QQuickWidget>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QtGui/qpa/qplatformintegration.h>
 #endif
 #ifdef Q_OS_IOS
 #include "../ios/IOSTouchTracker.h"
@@ -3378,7 +3379,21 @@ bool DocumentViewport::gpuBackendEnvironmentAllowed() const
         return raw.trimmed().toLower();
     };
     const QByteArray flag = normalized(qgetenv("SPEEDYNOTE_GPU"));
-    if (flag.isEmpty() || flag == "0" || flag == "false" || flag == "off") {
+    // Unset uses the build default: release / nightly packages are built with
+    // SPEEDYNOTE_GPU_DEFAULT_ON=1, CI and developer builds stay opt-in.
+    bool enabled = false;
+    if (flag.isEmpty()) {
+#if defined(SPEEDYNOTE_GPU_DEFAULT_ON) && SPEEDYNOTE_GPU_DEFAULT_ON
+        enabled = true;
+#else
+        enabled = false;
+#endif
+    } else if (flag == "0" || flag == "false" || flag == "off") {
+        enabled = false;
+    } else {
+        enabled = true;
+    }
+    if (!enabled) {
         return false;
     }
     // The software scene graph cannot host QQuickWidget content reliably;
@@ -3416,6 +3431,17 @@ void DocumentViewport::initGpuBackgroundIfRequested()
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (!gpuBackendEnvironmentAllowed()) {
         return;
+    }
+    // QQuickWidget renders through QQuickRenderControl, which requires a
+    // platform with RHI rendering (offscreen/minimal/DirectFB and some remote
+    // sessions do not provide one). Fall back to the CPU path up front instead
+    // of creating a blank Quick widget that can never present a frame.
+    if (QPlatformIntegration* platform = QGuiApplication::platformIntegration()) {
+        if (!platform->hasCapability(QPlatformIntegration::RhiBasedRendering)) {
+            disableGpuRendering(QStringLiteral(
+                "platform integration has no RHI rendering support"));
+            return;
+        }
     }
     auto* canvas = new QQuickWidget(this);
     canvas->setAttribute(Qt::WA_TransparentForMouseEvents, true);

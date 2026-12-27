@@ -247,7 +247,7 @@ get_dependencies() {
         deb)
             # Qt6 with t64 alternates only — additional deps are detected
             # from the binary by detect_deb_runtime_deps().
-            echo "libqt6core6t64 | libqt6core6, libqt6gui6t64 | libqt6gui6, libqt6widgets6t64 | libqt6widgets6"
+            echo "libqt6core6t64 | libqt6core6, libqt6gui6t64 | libqt6gui6, libqt6widgets6t64 | libqt6widgets6, libqt6quick6t64 | libqt6quick6, libqt6qml6t64 | libqt6qml6, libqt6quickwidgets6t64 | libqt6quickwidgets6, libqt6opengl6t64 | libqt6opengl6, qml6-module-qtquick"
             ;;
         rpm)
             # mupdf-libs provides libmupdf.so for dynamic linking
@@ -272,7 +272,7 @@ get_build_dependencies() {
         deb)
             # MuPDF for PDF rendering and export (static linking, needs dev packages for build)
             # jbig2dec, gumbo, mujs are MuPDF's optional dependencies that it was compiled with
-            echo "cmake, make, pkg-config, qt6-base-dev, libqt6gui6t64 | libqt6gui6, libqt6widgets6t64 | libqt6widgets6, qt6-tools-dev, qt6-svg-dev, libmupdf-dev, libharfbuzz-dev, libfreetype-dev, libjpeg-dev, libopenjp2-7-dev, libjbig2dec0-dev, libgumbo-dev, libmujs-dev"
+            echo "cmake, make, pkg-config, qt6-base-dev, libqt6gui6t64 | libqt6gui6, libqt6widgets6t64 | libqt6widgets6, qt6-tools-dev, qt6-svg-dev, qt6-declarative-dev, libmupdf-dev, libharfbuzz-dev, libfreetype-dev, libjpeg-dev, libopenjp2-7-dev, libjbig2dec0-dev, libgumbo-dev, libmujs-dev"
             ;;
         rpm)
             # MuPDF for PDF rendering and export (static linking, needs devel packages for build)
@@ -380,7 +380,8 @@ detect_deb_runtime_deps() {
             libgcc_s.so.*|libstdc++.so.*)
                 echo -e "${YELLOW}    [skip-base] $soname${NC}" >&2
                 continue ;;
-            libQt6Core.so.*|libQt6Gui.so.*|libQt6Widgets.so.*)
+            libQt6Core.so.*|libQt6Gui.so.*|libQt6Widgets.so.*|\
+            libQt6Quick.so.*|libQt6Qml.so.*|libQt6QuickWidgets.so.*|libQt6OpenGL.so.*)
                 echo -e "${YELLOW}    [skip-qt6 ] $soname (declared with t64 alternates)${NC}" >&2
                 continue ;;
             libonnxruntime.so.*)
@@ -665,7 +666,8 @@ build_project() {
         echo -e "${YELLOW}PaddleOCR explicitly disabled for this build (musl/apk).${NC}"
         ocr_opt=(-DSPEEDYNOTE_ENABLE_PADDLE_OCR=OFF)
     fi
-    cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr "${ocr_opt[@]}" ..
+    cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+        -DSPEEDYNOTE_GPU_DEFAULT_ON=ON "${ocr_opt[@]}" ..
     
     # Determine number of parallel jobs based on architecture
     # ARM64 devices often have limited memory/thermal headroom, so use half the cores

@@ -8254,6 +8254,21 @@ public:
         if (viewport.gpuBaseInUse())
             return fail("GPU base usable before/without a GPU canvas");
 
+        // Unset SPEEDYNOTE_GPU follows the compile-time default: opt-in for
+        // CI/developer builds, enabled for release/nightly packages.
+        qunsetenv("SPEEDYNOTE_GPU");
+        qunsetenv("QT_QUICK_BACKEND");
+        qunsetenv("QSG_RHI_BACKEND");
+#if defined(SPEEDYNOTE_GPU_DEFAULT_ON) && SPEEDYNOTE_GPU_DEFAULT_ON
+        if (!viewport.gpuBackendEnvironmentAllowed())
+            return fail("default-on build rejected unset GPU flag");
+#else
+        if (viewport.gpuBackendEnvironmentAllowed()) {
+            restoreEnv();
+            return fail("opt-in build accepted unset GPU flag");
+        }
+#endif
+
         qputenv("SPEEDYNOTE_GPU", "1");
         qunsetenv("QT_QUICK_BACKEND");
         qunsetenv("QSG_RHI_BACKEND");

@@ -36,6 +36,11 @@ option(SPEEDYNOTE_ENABLE_WINDOWS_INK_OCR "Enable Windows Ink handwriting recogni
 option(SPEEDYNOTE_ENABLE_MLKIT_INK_OCR "Enable ML Kit Digital Ink OCR (Android/iOS)" OFF)
 option(SPEEDYNOTE_ENABLE_VISION_OCR "Enable Apple Vision OCR (macOS)" OFF)
 option(SPEEDYNOTE_ENABLE_PADDLE_OCR "Enable PaddleOCR raster OCR (Linux, via vendored ONNX Runtime)" OFF)
+# Opt-in builds (nightly / release packages) turn the GPU compositor on without
+# requiring an environment variable, which mobile platforms cannot set anyway.
+# SPEEDYNOTE_GPU=0 still forces the original CPU path. When OFF, the GPU path
+# only runs with SPEEDYNOTE_GPU=1 (CI / developer opt-in).
+option(SPEEDYNOTE_GPU_DEFAULT_ON "Enable GPU background compositing by default (SPEEDYNOTE_GPU=0 disables)" OFF)
 
 if(ENABLE_DEBUG_OUTPUT)
     add_compile_definitions(SPEEDYNOTE_DEBUG)
@@ -1484,6 +1489,9 @@ endif()
 # this only makes the optional code path available in the binary.
 if(GPU_LIBS)
     target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_HAS_QUICK)
+    if(SPEEDYNOTE_GPU_DEFAULT_ON)
+        target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_GPU_DEFAULT_ON=1)
+    endif()
     message(STATUS "GPU background compositor: enabled (${GPU_LIBS})")
 endif()
 

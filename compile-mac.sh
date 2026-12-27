@@ -331,6 +331,9 @@ build_project() {
     local cmake_args=(
         -DCMAKE_BUILD_TYPE=Release
         -DCMAKE_OSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}
+        # Release packages turn the GPU compositor on unless SPEEDYNOTE_GPU=0
+        # is set; builds without Qt Quick installed stay CPU-only.
+        -DSPEEDYNOTE_GPU_DEFAULT_ON=ON
     )
     if [[ -n "${SPEEDYNOTE_TARGET_ARCH:-}" ]]; then
         cmake_args+=(-DCMAKE_OSX_ARCHITECTURES="${SPEEDYNOTE_TARGET_ARCH}")

@@ -39,10 +39,11 @@ jobs:
       # --autodesktop installs the parallel host Qt (required to cross-compile,
       # since moc/rcc must run natively) and sets QT_HOST_PATH.
       #
-      # No `modules:` is requested. Qt SVG, Qt Tools and Qt Translations are
-      # essentials bundled in the Qt 6 base archives, and naming a module that
+      # `modules: qtdeclarative` adds Qt Quick / QML / QuickWidgets, which back
+      # the GPU background compositor. Qt SVG, Qt Tools and Qt Translations
+      # are essentials bundled in the Qt 6 base archives; naming a module that
       # aqtinstall does not recognise is a hard error. The verification step
-      # below asserts they actually arrived instead of assuming it.
+      # below asserts Quick actually arrived instead of assuming it.
       # -----------------------------------------------------------------------
       - name: Install Qt for iOS (and matching host Qt)
         uses: jurplel/install-qt-action@v4
@@ -52,8 +53,9 @@ jobs:
           target: ios
           dir: /Users/runner
           extra: '--autodesktop'
+          modules: 'qtdeclarative'
           cache: true
-          cache-key-prefix: qt-ios-${{ env.QT_VERSION }}
+          cache-key-prefix: qt-ios-${{ env.QT_VERSION }}-declarative
 
       - name: Verify Qt layout matches what the build scripts expect
         run: |
@@ -91,6 +93,17 @@ jobs:
             exit 1
           fi
           echo "OK: Qt6Svg present"
+
+          # Qt Quick / QuickWidgets drive the GPU background compositor; without
+          # them CMake silently builds the CPU-only fallback, so fail loudly.
+          for mod in Qt6Quick Qt6QuickWidgets; do
+            if [ ! -d "${QT_IOS}/lib/cmake/${mod}" ]; then
+              echo "ERROR: ${mod} not found in the iOS Qt install."
+              echo "Add 'modules: qtdeclarative' to the install-qt-action step."
+              exit 1
+            fi
+            echo "OK: ${mod} present"
+          done
 
           # Qt's own catalogs get embedded into the binary via the generated
           # qt_translations.qrc (CMakeLists.txt, "Mobile builds: embed
