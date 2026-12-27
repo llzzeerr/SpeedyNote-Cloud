@@ -2346,3 +2346,53 @@ Q. GPU 迁移第二阶段（feat/gpu-rendering，2026-12-27）：文档空间瓦
      暂缓（需要真机 GPU 视觉验证后再做）：墨迹 GPU 顶点缓冲+着色器（跨层 z 序/半透明叠加/
      抗锯齿与 CPU 像素一致性风险大，当前瓦片已避免 pan 重绘）、文字字形图集（排版必须 CPU，
      瓦片+Qt 字体缓存已大幅减少重绘，边际收益低于风险）。
+
+R. 全平台 GPU 构建配置与首轮跨平台验证（feat/gpu-rendering，2026-12-27，提交 1176c05/830dfe5/808477e）
+   - 编译期默认开启：CMakeLists 新增 option SPEEDYNOTE_GPU_DEFAULT_ON（默认 OFF，仅 GPU_LIBS
+     存在时定义 SPEEDYNOTE_GPU_DEFAULT_ON=1）。gpuBackendEnvironmentAllowed() 在未设
+     SPEEDYNOTE_GPU 时读该默认值：发行/ nightly 包默认开 GPU，SPEEDYNOTE_GPU=0/false/off
+     仍强制回 CPU；CI/开发构建保持 opt-in（SPEEDYNOTE_GPU=1）。compile-mac.sh、
+     ios/build-device.sh、build-package.sh、android/build-speedynote.sh、build-windows.yml
+     的全部发布构建传 -DSPEEDYNOTE_GPU_DEFAULT_ON=ON。testGpuRuntimeGuard 增加未设开关时
+     按编译期默认值断言。
+   - 重要核实：Qt 6.9.3 在线仓库里 qtdeclarative 属于 **base 归档**（mac desktop / ios /
+     android / linux desktop 的 base 包 DownloadableArchives 均含 qtdeclarative），不是
+     aqtinstall 的 addons 模块；给 install-qt-action 传 modules: qtdeclarative 或给 aqt
+     --modules 加 qtdeclarative 会被判为未知模块而失败。因此 macOS/iOS/Android 无需也无法
+     加该模块（base 已带 QtQuick/Qml/QuickWidgets）；已在 darwin/ios/ios-intel 的 Verify
+     步骤加 Qt6Quick/Qt6QuickWidgets 存在性硬校验（缺失会明确报错而不是静默降级 CPU）。
+     Android Dockerfile 未改（base 已含）。build-ios-intel.yml 去掉写死的
+     ref: feat/ui-font-and-text-modes，改按 dispatch 的分支检出。
+   - 各平台显式补装 Quick 的地方（发行版 Qt 拆包了）：Windows MSYS2 两个 job 增加
+     mingw-w64-clang-{x86_64,aarch64}-qt6-declarative（已核对包名存在）；Linux deb 两个
+     Debian12 容器 apt 增加 qt6-declarative-dev，build-package.sh 的 .deb Depends 增加
+     libqt6quick6t64|libqt6quick6、libqt6qml6t64|libqt6qml6、
+     libqt6quickwidgets6t64|libqt6quickwidgets6、libqt6opengl6t64|libqt6opengl6、
+     qml6-module-qtquick（detect_deb_runtime_deps skip 掉对应 SONAME 避免只写 Debian 名），
+     build deps 加 qt6-declarative-dev；Fedora RPM job dnf 增加 qt6-qtdeclarative-devel，
+     rpm 运行时 Requires 加 qt6-qtdeclarative。
+   - 修复 CPU-only 编译（808477e）：disableGpuRendering() 里 m_gpuCanvas->hide() /
+     m_gpuOverlay->hide() 原先未包 SPEEDYNOTE_HAS_QUICK，未装 Qt Quick 的环境（RPM 首次、
+     Arch/Alpine 等）会报 incomplete type QQuickWidget/GpuOverlayWidget；已加 ifdef。曾临时加
+     qpa/qplatformintegration.h 的 RhiBasedRendering 预检，因 Linux qt6-base-dev 不发 qpa 头
+     已移除，运行期仍由 sceneGraphInitialized/Error/Invalidated 回退兜底。
+   - 首轮跨平台 workflow_dispatch 结果（ref feat/gpu-rendering，均只产 artifact，不建 release，
+     未动 main 与稳定版 v1.6.3-v55）：
+     * Linux 单测（808477e，run 52099805172）success：80 passed, 0 failed。
+     * Linux 打包（808477e，run 52099849608）success：deb amd64 / deb arm64 / rpm 三个 job
+       全过；Configure 显示 Quick/QuickWidgets found + GPU enabled；deb Depends 含 quick/qml/
+       quickwidgets/opengl/qml6-module-qtquick 并通过 DT_NEEDED 审计；RPM 含
+       qt6-qtdeclarative 依赖。
+     * Windows（830dfe5，run 52098982480）x86_64 + ARM64 均 success：Configure 启用
+       Qt6::Quick/Qt6::QuickWidgets，windeployqt 拷出 Qt6Quick.dll/Qt6QuickWidgets.dll 等。
+     * macOS x86_64（830dfe5，run 52098996497 job 161095...）success：bundle 含 QtQml/
+       QtQmlMeta/QtQmlModels/QtQmlWorkerScript/QtQuick/QtQuickWidgets 等 15 个 framework。
+     * Android（830dfe5，run 52099022635）success：arm32 + arm64 APK 均含
+       libQt6Quick/libQt6Qml/libQt6QuickWidgets/libQt6QmlMeta/libQt6QmlModels 等 .so；
+       顺手确认 Docker 镜像本身已有 qtdeclarative（未重建镜像）。
+     * macOS arm64 与 iPadOS 两个 macos-latest job 在排队 15 分钟未拿到 runner 被 GitHub
+       取消（11:04:47→11:19:47、11:04:55→11:19:55）；已对两者 rerun --failed 重新排队，
+       结果待补记。macos-15-intel 池（macOS x86_64 构建）约 10 分钟即完成。
+   - 仍未做（需要真机/桌面实跑）：macOS（Metal）/ Windows（D3D11）/ Linux / Android / iPadOS
+     上默认开启 GPU 后的真实画面正确性、窗口叠加透明性、滚动缩放帧时间与 CPU 像素一致性对比；
+     达到标准后再决定合并 main 并打 nightly-* 发布。当前 main 仍是 v1.6.3-v55 稳定版。
