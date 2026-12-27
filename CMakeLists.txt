@@ -1484,7 +1484,6 @@ endif()
 # this only makes the optional code path available in the binary.
 if(GPU_LIBS)
     target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_HAS_QUICK)
-    target_link_libraries(speedynote PRIVATE ${GPU_LIBS})
     message(STATUS "GPU background compositor: enabled (${GPU_LIBS})")
 endif()
 
@@ -1553,11 +1552,13 @@ if(WIN32)
         target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_HAS_WINDOWS_INK)
         list(APPEND PLATFORM_LIBS windowsapp)
     endif()
+    list(APPEND PLATFORM_LIBS ${GPU_LIBS})
     target_link_libraries(speedynote ${PLATFORM_LIBS})
 
 elseif(IOS)
     target_link_libraries(speedynote PRIVATE
         Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Concurrent Qt${QT_VERSION_MAJOR}::Xml Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Svg
+        ${GPU_LIBS}
         ${MUPDF_LIBRARIES}
         z
         "-framework UIKit"
@@ -1616,11 +1617,13 @@ elseif(APPLE)
             "-framework Vision" "-framework CoreGraphics" "-framework Foundation")
         message(STATUS "Apple Vision OCR: linking Vision/CoreGraphics/Foundation")
     endif()
+    list(APPEND PLATFORM_LIBS ${GPU_LIBS})
     target_link_libraries(speedynote ${PLATFORM_LIBS})
 
 elseif(ANDROID)
     target_link_libraries(speedynote PRIVATE
         Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Concurrent Qt${QT_VERSION_MAJOR}::Xml Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Svg
+        ${GPU_LIBS}
         ${MUPDF_LIBRARIES}
         log z
     )
@@ -1696,6 +1699,7 @@ elseif(UNIX)
             BUILD_WITH_INSTALL_RPATH FALSE)
         message(STATUS "PaddleOCR raster OCR: linking ${ONNXRUNTIME_LIB}")
     endif()
+    list(APPEND PLATFORM_LIBS ${GPU_LIBS})
     target_link_libraries(speedynote ${PLATFORM_LIBS})
 endif()
 
