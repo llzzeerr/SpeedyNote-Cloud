@@ -691,12 +691,14 @@ void DocumentViewport::setDocument(Document* doc)
 
 void DocumentViewport::showPdfSourceWarning(int sourceCount, int affectedPages,
                                             const QString& singleSourceName,
-                                            const QString& warningSignature)
+                                            const QString& warningSignature,
+                                            bool cloudDownloadAvailable)
 {
     const int reserveBefore = topBannerReserve();
 
     m_pdfWarningSourceCount = sourceCount;
     m_pdfWarningAffectedPages = affectedPages;
+    m_pdfWarningCloudAvailable = cloudDownloadAvailable;
     m_pdfWarningSingleName = singleSourceName;
     m_pdfWarningSignature = warningSignature;
 
@@ -712,6 +714,7 @@ void DocumentViewport::hidePdfSourceWarning()
 
     m_pdfWarningSignature.clear();
     m_dismissedPdfWarningSignature.clear();
+    m_pdfWarningCloudAvailable = false;
 
     emit pdfWarningChanged();
     if (topBannerReserve() != reserveBefore) emit topBannerReserveChanged();
@@ -725,6 +728,7 @@ DocumentViewport::PdfWarning DocumentViewport::pdfWarning() const
     w.sourceCount = m_pdfWarningSourceCount;
     w.affectedPages = m_pdfWarningAffectedPages;
     w.singleSourceName = m_pdfWarningSingleName;
+    w.cloudDownloadAvailable = m_pdfWarningCloudAvailable;
     return w;
 }
 

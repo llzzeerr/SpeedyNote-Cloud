@@ -7561,6 +7561,44 @@ public:
     }
 
     /**
+     * @brief "Download from Cloud" button on the missing-PDF banner.
+     *
+     * Hidden unless the document's missing source is indexed by cloud sync;
+     * clicking it asks for the download without disturbing the warning state.
+     */
+    static bool testPdfBannerCloudButton() {
+        printf("  testPdfBannerCloudButton... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        MissingPdfBanner banner;
+        QPushButton* cloud =
+            banner.findChild<QPushButton*>(QStringLiteral("cloudDownloadButton"));
+        if (!cloud) return fail("cloud download button missing");
+        if (!cloud->isHidden()) return fail("cloud button should start hidden");
+
+        QSignalSpy spy(&banner, &MissingPdfBanner::downloadFromCloudClicked);
+        banner.setCloudDownloadAvailable(true);
+        if (cloud->isHidden()) return fail("cloud button stayed hidden after being offered");
+        if (!cloud->isEnabled()) return fail("cloud button offered but disabled");
+        cloud->click();
+        if (spy.count() != 1)
+            return fail("clicking cloud button did not emit downloadFromCloudClicked");
+
+        banner.setCloudDownloadAvailable(false);
+        if (!cloud->isHidden()) return fail("cloud button did not hide when withdrawn");
+
+        // Summary updates (which happen on every warning refresh) must not
+        // bring the cloud action back on their own.
+        banner.setSummary(1, 2, QStringLiteral("missing.pdf"));
+        if (!cloud->isHidden()) return fail("setSummary revealed the cloud button");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief The missing-PDF warning state machine the pane's banner renders.
      *
      * The viewport keeps the state and the pane owns the widget, so this is the
@@ -7587,11 +7625,13 @@ public:
 
         // ----- Raising a warning -----
         viewport.showPdfSourceWarning(1, 3, QStringLiteral("missing.pdf"),
-                                      QStringLiteral("sig-a"));
+                                      QStringLiteral("sig-a"), true);
         DocumentViewport::PdfWarning w = viewport.pdfWarning();
         if (!w.visible || w.sourceCount != 1 || w.affectedPages != 3
             || w.singleSourceName != QStringLiteral("missing.pdf"))
             return fail("the warning did not carry its summary");
+        if (!w.cloudDownloadAvailable)
+            return fail("the warning dropped cloud download availability");
         if (viewport.topBannerReserve() != MissingPdfBanner::BANNER_HEIGHT)
             return fail("a raised warning reserved no strip");
         if (contentSpy.count() != 1 || reserveSpy.count() != 1)
@@ -7601,9 +7641,11 @@ public:
         // updatePdfSourceUi runs on several unrelated triggers, so this happens
         // often. The strip does not change, so nothing anchored to it may move.
         viewport.showPdfSourceWarning(1, 3, QStringLiteral("missing.pdf"),
-                                      QStringLiteral("sig-a"));
+                                      QStringLiteral("sig-a"), true);
         if (reserveSpy.count() != 1)
             return fail("an unchanged warning moved the top-anchored overlays");
+        if (!viewport.pdfWarning().cloudDownloadAvailable)
+            return fail("re-showing dropped cloud download availability");
 
         // ----- Dismissal -----
         viewport.dismissPdfSourceWarning();
@@ -7628,6 +7670,8 @@ public:
         if (!w.visible || w.sourceCount != 2 || w.affectedPages != 5
             || !w.singleSourceName.isEmpty())
             return fail("changed source health did not raise a new warning");
+        if (w.cloudDownloadAvailable)
+            return fail("cloud availability was not reset by the new warning");
 
         // ----- Clearing -----
         // Also forgets the dismissal, so a warning that returns later is shown
@@ -9861,6 +9905,7 @@ public:
                 "testZoomWindowPaintNoReentry");
         runTest(testZoomWindowPageRegionRender,
                 "testZoomWindowPageRegionRender");
+        runTest(testPdfBannerCloudButton, "testPdfBannerCloudButton");
         runTest(testPdfWarningState, "testPdfWarningState");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");

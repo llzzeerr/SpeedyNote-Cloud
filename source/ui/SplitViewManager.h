@@ -258,6 +258,12 @@ signals:
      */
     void reviewPdfSourcesRequested(DocumentViewport* viewport);
 
+    /**
+     * @brief Emitted when "Download from Cloud" is pressed on a pane's
+     *        missing-PDF banner. Carries the viewport whose PDFs to restore.
+     */
+    void downloadMissingPdfFromCloudRequested(DocumentViewport* viewport);
+
 private slots:
     void onLeftViewportChanged(DocumentViewport* vp);
     void onRightViewportChanged(DocumentViewport* vp);

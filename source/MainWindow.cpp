@@ -165,6 +165,7 @@ static QFileDialog::Options bundleDialogOptions()
 #include "ui/dialogs/DocumentSettingsDialog.h"  // Per-document override panel
 #include "ui/sync/WebDavSettingsDialog.h"
 #include "sync/WebDavSyncManager.h"
+#include "sync/CloudPdfFetcher.h"
 #include "ui/dialogs/CopyPagesToDocDialog.h"  // Plan D1: cross-document page copy
 // #include "LauncherWindow.h" // Phase 3.1: Disconnected - LauncherWindow will be re-linked later
 
@@ -315,6 +316,8 @@ MainWindow::MainWindow(QWidget *parent)
     // rather than needing a reconnect on every active-viewport change.
     connect(m_splitViewManager, &SplitViewManager::reviewPdfSourcesRequested,
             this, &MainWindow::showPdfSourcesDialog);
+    connect(m_splitViewManager, &SplitViewManager::downloadMissingPdfFromCloudRequested,
+            this, &MainWindow::downloadMissingPdfsFromCloud);
     // The search bar anchors to the active pane's top-right corner, so anything
     // that moves that corner has to move the bar with it.
     connect(m_splitViewManager, &SplitViewManager::activePaneChanged,
@@ -3417,14 +3420,119 @@ void MainWindow::updatePdfSourceUi(DocumentViewport* viewport)
             : tr("PDF Sources..."));
     }
 
+    // Offer "Download from Cloud" when cloud sync is configured and at least
+    // one missing source is indexed in the notebook's sync.json mapping. The
+    // actual server-side check happens when the button is pressed; a source
+    // whose PDF never reached the server is reported there.
+    bool cloudDownloadAvailable = false;
+    if (repairCount > 0 && !doc->bundlePath().isEmpty()
+        && Sync::WebDavSyncManager::instance()->isConfigured()) {
+        const Sync::NotebookSyncManifest manifest =
+            Sync::NotebookSyncManifest::load(doc->bundlePath());
+        for (const PdfSourceHealth& source : health) {
+            if (!source.requiresRepair()) continue;
+            const PdfSource* raw = doc->pdfSourceById(source.sourceId);
+            if (!raw) continue;
+            if (!Sync::cloudPdfManifestKey(manifest, raw->id, raw->primary).isEmpty()) {
+                cloudDownloadAvailable = true;
+                break;
+            }
+        }
+    }
+
     if (repairCount > 0) {
         viewport->showPdfSourceWarning(
             repairCount, affectedPages,
             repairCount == 1 ? singleName : QString(),
-            signatureParts.join(QLatin1Char('|')));
+            signatureParts.join(QLatin1Char('|')),
+            cloudDownloadAvailable);
     } else {
         viewport->hidePdfSourceWarning();
     }
+}
+
+void MainWindow::downloadMissingPdfsFromCloud(DocumentViewport* viewport)
+{
+    if (!viewport || !viewport->document()) return;
+    Document* doc = viewport->document();
+    const QPointer<DocumentViewport> viewportGuard(viewport);
+    const QString bundlePath = doc->bundlePath();
+    if (bundlePath.isEmpty()) return;
+
+    Sync::WebDavSyncManager* manager = Sync::WebDavSyncManager::instance();
+    if (!manager || !manager->isConfigured()) {
+        QMessageBox::information(this, tr("Download from Cloud"),
+            tr("Cloud sync is not configured. Set up WebDAV sync first, then try again."));
+        return;
+    }
+
+    auto* fetcher = new Sync::CloudPdfFetcher(this);
+    if (!fetcher->start(bundlePath)) {
+        const QString error = fetcher->error();
+        fetcher->deleteLater();
+        QMessageBox::warning(this, tr("Download from Cloud"),
+            error.isEmpty() ? tr("Could not start the cloud PDF download.") : error);
+        return;
+    }
+
+    connect(fetcher, &Sync::CloudPdfFetcher::finished, this,
+            [this, viewportGuard, doc, fetcher](bool ok, const QMap<QString, QString>& paths,
+                                                const QString& message) {
+        Q_UNUSED(ok)
+        fetcher->deleteLater();
+        if (!viewportGuard || viewportGuard->document() != doc) return;
+
+        // Same pre-change teardown the sources dialog performs: cached search
+        // state refers to page geometry and providers that are about to change.
+        if (m_searchEngine) {
+            m_searchEngine->cancelAndWait();
+            m_searchEngine->clearCache();
+        }
+        if (m_searchScanDebounce) m_searchScanDebounce->stop();
+        if (m_searchMarkerRefresh) m_searchMarkerRefresh->stop();
+        m_searchResultsByPage.clear();
+        m_searchTotalMatches = 0;
+        if (m_searchState) m_searchState->resetMatch();
+        viewportGuard->clearSearchMatches();
+        if (m_splitViewManager) {
+            m_splitViewManager->clearScrollBarSearchMarkers(viewportGuard);
+        }
+
+        const Sync::NotebookSyncManifest manifest =
+            Sync::NotebookSyncManifest::load(doc->bundlePath());
+        const QVector<PdfSourceHealth> health = doc->pdfSourceHealthSnapshot();
+        int linked = 0;
+        for (const PdfSourceHealth& item : health) {
+            if (!item.requiresRepair()) continue;
+            const PdfSource* raw = doc->pdfSourceById(item.sourceId);
+            if (!raw) continue;
+            const QString key =
+                Sync::cloudPdfManifestKey(manifest, raw->id, raw->primary);
+            const QString localPath = paths.value(key);
+            if (localPath.isEmpty() || !QFileInfo::exists(localPath)) continue;
+            // The sync manifest maps this source to the content-addressed PDF,
+            // so the bytes are authoritative even if the fingerprint drifted.
+            if (doc->locateSource(item.sourceId, localPath, true)) {
+                ++linked;
+            }
+        }
+
+        if (linked > 0) {
+            viewportGuard->notifyPdfChanged();
+            updateOutlinePanelForDocument(doc);
+            if (m_pagePanel) m_pagePanel->invalidateAllThumbnails();
+            updatePdfSourceUi(viewportGuard);
+        }
+
+        if (linked == 0) {
+            QMessageBox::warning(this, tr("Download from Cloud"),
+                message.isEmpty() ? tr("No cloud copy of the missing PDF(s) was found.")
+                                  : message);
+        } else if (!message.isEmpty()) {
+            QMessageBox::information(this, tr("Download from Cloud"),
+                tr("Restored %1 PDF source(s) from the cloud.\n%2").arg(linked).arg(message));
+        }
+    });
 }
 
 void MainWindow::showPdfSourcesDialog(DocumentViewport* viewport)

@@ -20,7 +20,7 @@
  * 
  * Design:
  * ┌──────────────────────────────────────────────────────────────────┐
- * │ ⚠️ PDF sources unavailable       [Review Sources...] [Dismiss] │
+ * │ ⚠️ PDF sources unavailable [Download from Cloud] [Review Sources...] [Dismiss] │
  * └──────────────────────────────────────────────────────────────────┘
  */
 class MissingPdfBanner : public QWidget
@@ -35,6 +35,14 @@ public:
      * @brief Set a source-aware warning summary.
      */
     void setSummary(int sourceCount, int affectedPages, const QString& singleSourceName = QString());
+
+    /**
+     * @brief Offer the "Download from Cloud" action.
+     *
+     * Shown only when this document has cloud-synced PDF mappings that can
+     * restore a missing source without picking a local file.
+     */
+    void setCloudDownloadAvailable(bool available);
     
     /**
      * @brief Show the banner with slide-in animation.
@@ -64,6 +72,11 @@ signals:
      * @brief Emitted when the user asks to review unavailable sources.
      */
     void reviewSourcesClicked();
+
+    /**
+     * @brief Emitted when the user asks to fetch missing PDFs from the cloud.
+     */
+    void downloadFromCloudClicked();
     
     /**
      * @brief Emitted when user clicks "Dismiss" button.
@@ -81,6 +94,7 @@ private:
     
     QLabel* m_iconLabel;
     QLabel* m_messageLabel;
+    QPushButton* m_cloudButton = nullptr;
     QPushButton* m_locateButton;
     QPushButton* m_dismissButton;
     

@@ -73,7 +73,18 @@ jobs:
           set -eu
           BIN=build-tests/speedynote
           "$BIN" --test-viewport-unit | tee /tmp/viewport-tests.log
-          grep -E 'testPencilTapLogic|testLaserTabletPointerEvent|testZoomWindowLogic|testZoomWindowPaintNoReentry|testZoomWindowPageRegionRender|testZoomGestureDpiBudget|=== Results' /tmp/viewport-tests.log
+          grep -E 'testPencilTapLogic|testLaserTabletPointerEvent|testZoomWindowLogic|testZoomWindowPaintNoReentry|testZoomWindowPageRegionRender|testZoomGestureDpiBudget|testPdfBannerCloudButton|testPdfWarningState|=== Results' /tmp/viewport-tests.log
+
+      # In-process WebDAV test server; covers the on-demand cloud PDF restore
+      # path without needing a macOS runner (the full suite also runs there).
+      - name: Run WebDAV sync integration tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          BIN=build-tests/speedynote
+          "$BIN" --test-sync-integration 2>&1 | tee /tmp/sync-integration.log
+          grep -E 'All sync integration tests PASSED|Some sync integration tests FAILED|FAIL:' /tmp/sync-integration.log
 
       - name: Run notebook library unit tests
         shell: bash

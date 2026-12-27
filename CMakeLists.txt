@@ -1094,6 +1094,7 @@ set(SYNC_SOURCES
     source/sync/WebDavClient.cpp
     source/sync/WebDavSyncEngine.cpp
     source/sync/WebDavSyncManager.cpp
+    source/sync/CloudPdfFetcher.cpp
 )
 
 # Batch operations module (CLI and bulk export/import)

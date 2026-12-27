@@ -445,6 +445,8 @@ private slots:
     void updatePagePanelForViewport(DocumentViewport* viewport);  // Page Panel: Task 5.1: Update PagePanel
     void notifyPageStructureChanged(Document* doc, int currentPage = -1);  // Helper: Update PagePanel after page add/remove
     void showPdfSourcesDialog(DocumentViewport* viewport);
+    /// Fetch missing PDF sources of the viewport's notebook from WebDAV.
+    void downloadMissingPdfsFromCloud(DocumentViewport* viewport);
     void updatePdfSourceUi(DocumentViewport* viewport);
     void showExportDialog();
     void applySubToolbarValuesToViewport(ToolType tool);  // Phase D: Apply subtoolbar presets to viewport (via signals)

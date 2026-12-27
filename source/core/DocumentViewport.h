@@ -542,11 +542,15 @@ public:
         int sourceCount = 0;
         int affectedPages = 0;
         QString singleSourceName;
+        /// True when at least one missing source is mapped in sync.json and
+        /// cloud sync is configured, so "Download from Cloud" can restore it.
+        bool cloudDownloadAvailable = false;
     };
 
     void showPdfSourceWarning(int sourceCount, int affectedPages,
                               const QString& singleSourceName,
-                              const QString& warningSignature);
+                              const QString& warningSignature,
+                              bool cloudDownloadAvailable = false);
     
     /**
      * @brief Clear the warning, and the memory of it having been dismissed.
@@ -3348,6 +3352,7 @@ private:
     // State only; the widget belongs to the pane. See the public section.
     int m_pdfWarningSourceCount = 0;
     int m_pdfWarningAffectedPages = 0;
+    bool m_pdfWarningCloudAvailable = false;
     QString m_pdfWarningSingleName;
     QString m_pdfWarningSignature;
     QString m_dismissedPdfWarningSignature;
