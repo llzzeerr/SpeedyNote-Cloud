@@ -3414,12 +3414,14 @@ void DocumentViewport::disableGpuRendering(const QString& reason)
     m_gpuContentRenderUsable = false;
     m_gpuTileContentActive = false;
     clearGpuTiles();
+#ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuCanvas) {
         m_gpuCanvas->hide();
     }
     if (m_gpuOverlay) {
         m_gpuOverlay->hide();
     }
+#endif
     qWarning("SpeedyNote GPU rendering disabled, falling back to CPU: %s",
              qUtf8Printable(reason));
     update();

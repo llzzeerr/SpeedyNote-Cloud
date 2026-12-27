@@ -496,6 +496,7 @@ jobs:
             qt6-qtbase-devel \
             qt6-qttools-devel \
             qt6-qtsvg-devel \
+            qt6-qtdeclarative-devel \
             alsa-lib-devel \
             mupdf-devel \
             harfbuzz-devel \
