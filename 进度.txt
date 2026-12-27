@@ -2222,3 +2222,14 @@ N. v60 版本标识全平台 + 激光/缩放性能数据修复（2026-12-27）�
    - macOS 构速（audit/04 阶段 A）：build-darwin.yml 的 Setup ccache 加 `if: matrix.arch == 'arm64'`，
      Intel 不再白烧 300s Homebrew 源码编译超时；后续在 main 分支 workflow_dispatch 预热 x86_64 的
      Qt/MuPDF Actions 缓存（缓存按 ref 作用域，标签只能读默认分支 main 的缓存）。
+   - 验证（commit c834269）：
+     * iPadOS workflow_dispatch 验证构建 run 52066660787 success；下载产物 IPA 实测 Info.plist
+       CFBundleShortVersionString=1.6.3、CFBundleVersion=1.6.3（纯数字，修复 Sideloadly 降级判定）；
+       文件名/About 仍带完整标签由 tag 构建注入。
+     * main 缓存预热：main 同步 build-darwin.yml（Intel 跳过 ccache）与 compile-mac.sh（有预渲染 PNG 时
+       不 brew install librsvg，避免 Intel 源码编译 Rust/LLVM）后 workflow_dispatch run 52069436407
+       success（x86_64 冷构建 883s：Qt 61s、MuPDF 254s、Build SpeedyNote 535s）。x86_64 的 Qt 与 MuPDF
+       缓存已写入 refs/heads/main（key 与 tag 构建一致：qt-macos-6.9.3-x86_64-mac-24.6.0-...、
+       macos-mupdf-1.24.10-x86_64-min12-xcode16.4-...），arm64 仍命中 main 缓存（135s）。
+       下次 nightly tag 的 Intel 构建预计从 20m49s 降到约 10 分钟（省掉 ccache 300s 超时 + MuPDF 429s 重编
+       + Qt 下载）。待用户确认后再打 nightly-20261227-6 全平台发布验证。
