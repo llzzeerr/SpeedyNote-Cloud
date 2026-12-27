@@ -149,8 +149,9 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
         oldNode = new QSGNode;
     }
 
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     const QVector<GpuBackgroundLayer> layers =
-        m_viewport->buildGpuBackgroundLayers(devicePixelRatio());
+        m_viewport->buildGpuBackgroundLayers(dpr);
 
     QSet<QString> usedKeys;
     for (const GpuBackgroundLayer& layer : layers) {
