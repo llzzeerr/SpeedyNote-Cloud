@@ -213,9 +213,16 @@ check_and_install_dependencies() {
     local required_packages=(
         "cmake"
         "pkg-config"
-        "librsvg"
     )
-    
+
+    # librsvg is only used to rasterise resources/icons/mainicon.svg into the
+    # 1024px icon master. A pre-rendered PNG is committed; prefer it when
+    # available because on Intel macOS runners Homebrew has no bottles and
+    # `brew install librsvg` compiles llvm/rust (~40 formulae) from source.
+    if [[ ! -f "resources/icons/mainicon-1024.png" ]]; then
+        required_packages+=("librsvg")
+    fi
+
     if [[ -z "${SPEEDYNOTE_QT_PREFIX:-}" ]]; then
         required_packages+=("qt@6")
     else
@@ -363,6 +370,11 @@ create_app_bundle() {
     echo -e "${YELLOW}Creating ${APP_BUNDLE}...${NC}"
     
     local version=$(get_version)
+
+    # Keep Apple's plist versions strictly numeric: Apple's tooling and
+    # Sideloadly-style updaters compare them as versions, where a
+    # "1.6.3-nightly-..." suffix sorts below plain "1.6.3". The full build
+    # label stays in the DMG filename and in-app About (APP_VERSION+APP_BUILD).
     
     # Clean up any existing bundle
     rm -rf "${APP_BUNDLE}"
