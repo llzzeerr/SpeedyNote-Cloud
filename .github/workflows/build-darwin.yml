@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'  # Trigger on version tags (e.g., v1.2.1, v2.0.0-beta)
+      - 'nightly-*'  # pre-release (nightly) channel
   workflow_dispatch:  # Allow manual trigger
 
 # Required for release uploads
@@ -29,15 +30,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Both slices are built on Apple Silicon runners: the x86_64 one is
-          # cross-compiled (Qt ships universal frameworks, MuPDF is built with
-          # -arch x86_64). The retired Intel runners are ~10x slower and
-          # Homebrew no longer provides bottles for them.
+          # arm64 needs Apple Silicon; x86_64 runs natively on macos-15-intel
+          # to sidestep the chronic macos-latest queue. No Homebrew packages
+          # are installed here (Qt comes from aqtinstall's universal archive,
+          # MuPDF from our own script), so Intel's lack of bottles is a
+          # non-issue and native compilation is faster than cross-compiling.
           - arch: arm64
             runner: macos-latest
             artifact_suffix: arm64
           - arch: x86_64
-            runner: macos-latest
+            runner: macos-15-intel
             artifact_suffix: x86_64
     env:
       # compile-mac.sh and macos/build-mupdf.sh build for this slice.
@@ -172,10 +174,13 @@ jobs:
           echo "Xcode ${XCODE}, macosx SDK ${SDK}"
 
       # ccache is a nice-to-have, not a requirement: it shaves time off the
-      # C++ compile between tags, where most sources are unchanged. Both
-      # slices build on Apple Silicon runners, where Homebrew has bottles.
+      # C++ compile between tags, where most sources are unchanged. Only the
+      # Apple Silicon runner gets it: Homebrew stopped Intel bottles, so
+      # installing ccache on macos-15-intel compiles LLVM/Rust from source and
+      # burns the full 5-minute timeout on every run before giving up.
       - name: Setup ccache
         id: ccache
+        if: matrix.arch == 'arm64'
         uses: hendrikmuhs/ccache-action@v1
         continue-on-error: true
         timeout-minutes: 5
@@ -186,9 +191,9 @@ jobs:
         run: |
           set -euo pipefail
           # Setting the launcher unconditionally would break every compile
-          # command if the step above bailed out, so probe for it. CMake reads
-          # CMAKE_CXX_COMPILER_LAUNCHER from the environment, which means
-          # compile-mac.sh needs no changes either way.
+          # command if the step above was skipped or bailed out, so probe for
+          # it. CMake reads CMAKE_CXX_COMPILER_LAUNCHER from the environment,
+          # which means compile-mac.sh needs no changes either way.
           if command -v ccache >/dev/null 2>&1; then
             echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> $GITHUB_ENV
             echo "ccache: $(ccache --version | head -1)"
@@ -237,6 +242,25 @@ jobs:
           # references /opt/homebrew, /usr/local or /Users runs on the runner
           # and nowhere else.
           ./compile-mac.sh -d --no-cli --strict
+
+      # Apple plist versions must stay numeric x.y.z; the full build label
+      # (e.g. 1.6.3-nightly-20261227-5) lives in the DMG filename and in-app
+      # About (APP_VERSION + APP_BUILD), never in CFBundleShortVersionString.
+      - name: Verify Info.plist versions are numeric
+        run: |
+          set -euo pipefail
+          PLIST="SpeedyNote.app/Contents/Info.plist"
+          SHORT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${PLIST}")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "${PLIST}")
+          echo "CFBundleShortVersionString=${SHORT} CFBundleVersion=${BUILD}"
+          if ! [[ "${SHORT}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::CFBundleShortVersionString '${SHORT}' must be numeric x.y.z"
+            exit 1
+          fi
+          if ! [[ "${BUILD}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::CFBundleVersion '${BUILD}' must be numeric"
+            exit 1
+          fi
 
       # -----------------------------------------------------------------------
       # Deployment target and linkage audit.
@@ -382,11 +406,15 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           set -euo pipefail
-          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
-            SpeedyNote.app/Contents/Info.plist)
+          # Base version from CMakeLists: Info.plist now records the full
+          # version (1.6.3-nightly-...) and must not be used as the prefix to
+          # strip against the tag.
+          VERSION=$(sed -n 's/^project(SpeedyNote VERSION \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' CMakeLists.txt | head -n 1)
           SUFFIX=""
           if [[ "${GITHUB_REF_NAME}" == v${VERSION}* ]]; then
             SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"
+          elif [[ "${GITHUB_REF_NAME}" == nightly-* ]]; then
+            SUFFIX="-${GITHUB_REF_NAME}"
           fi
           [[ -n "$SUFFIX" ]] || exit 0
           shopt -s nullglob
@@ -407,6 +435,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ startsWith(github.ref_name, 'nightly-') }}
           files: "*.dmg"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
