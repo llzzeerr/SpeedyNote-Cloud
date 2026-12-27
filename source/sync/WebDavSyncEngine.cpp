@@ -350,48 +350,10 @@ bool WebDavSyncEngine::isTemporaryBundle(const QString& bundlePath)
 
 QString WebDavSyncEngine::relocateStaleBundlePath(const QString& bundlePath)
 {
-    if (QDir(bundlePath).exists()) {
-        return bundlePath;
-    }
-
-    // Stored paths look like
-    //   <container>/Documents/SpeedyNote/name.snb
-    //   <container>/Library/Application Support/SpeedyNote/App/notebooks/name.snb
-    //   <container>/.../App/notebooks/name.snb
-    // When the container moves, only the prefix changes, so re-root the suffix
-    // under the current locations.
-    const QString appData =
-        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const QString documents =
-        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    const QString appDataParent =
-        appData.isEmpty() ? QString() : QFileInfo(appData).absolutePath();
-
-    struct Mapping {
-        QString marker;
-        QString root;
-    };
-    const QVector<Mapping> mappings = {
-        {QStringLiteral("/Documents/"), documents},
-        {QStringLiteral("/Application Support/"), appDataParent},
-        {QStringLiteral("/App/notebooks/"), appData + QStringLiteral("/notebooks")},
-    };
-
-    for (const Mapping& mapping : mappings) {
-        if (mapping.root.isEmpty()) {
-            continue;
-        }
-        const int index = bundlePath.lastIndexOf(mapping.marker);
-        if (index < 0) {
-            continue;
-        }
-        const QString tail = bundlePath.mid(index + mapping.marker.size());
-        const QString candidate = mapping.root + QLatin1Char('/') + tail;
-        if (QDir(candidate).exists()) {
-            return candidate;
-        }
-    }
-    return bundlePath;
+    // Shared with NotebookLibrary::load(): an updated app receives a new
+    // container UUID, so both the library file and sync state point at paths
+    // that no longer exist until they are re-rooted under the current sandbox.
+    return NotebookLibrary::relocateBundlePath(bundlePath);
 }
 
 bool WebDavSyncEngine::ensureNotebookId(const QString& bundlePath, QString* idOut)

@@ -8,10 +8,142 @@
 #include <QJsonArray>
 #include <QHash>
 #include <QFileInfo>
+#include <QSet>
 #include <algorithm>
 
 // Static singleton instance
 NotebookLibrary* NotebookLibrary::s_instance = nullptr;
+
+namespace {
+
+QString notebookIdAt(const QString& bundlePath)
+{
+    QFile file(bundlePath + QStringLiteral("/document.json"));
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return QString();
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject()) {
+        return QString();
+    }
+    const QJsonObject obj = doc.object();
+    // Legacy bundles stored the identity under "id".
+    const QString id = obj.value(QStringLiteral("notebook_id")).toString();
+    return id.isEmpty() ? obj.value(QStringLiteral("id")).toString() : id;
+}
+
+bool looksLikeBundle(const QString& bundlePath)
+{
+    return QFileInfo(bundlePath).isDir()
+        && QFileInfo::exists(bundlePath + QStringLiteral("/document.json"));
+}
+
+QString cleanRoot(QString root)
+{
+    while (root.size() > 1 && root.endsWith(QLatin1Char('/'))) {
+        root.chop(1);
+    }
+    return root;
+}
+
+}  // namespace
+
+QString NotebookLibrary::relocateBundlePath(const QString& storedPath,
+                                            const QString& expectedDocumentId)
+{
+    if (storedPath.isEmpty() || QDir(storedPath).exists()) {
+        return storedPath;
+    }
+
+    const QString cleanStored = QDir::cleanPath(storedPath);
+    const QString appData = cleanRoot(
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    const QString documents = cleanRoot(
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    if (appData.isEmpty() && documents.isEmpty()) {
+        return storedPath;
+    }
+
+    auto acceptable = [&expectedDocumentId](const QString& candidate) {
+        if (!looksLikeBundle(candidate)) {
+            return false;
+        }
+        if (!expectedDocumentId.isEmpty()
+            && notebookIdAt(candidate) != expectedDocumentId) {
+            return false;
+        }
+        return true;
+    };
+
+    QStringList roots;
+    if (!appData.isEmpty()) {
+        roots.append(appData);
+    }
+    if (!documents.isEmpty() && documents != appData) {
+        roots.append(documents);
+    }
+
+    // 1. The old path still names the root it lived under. Re-root that exact
+    //    tail first; it stays unambiguous even when two roots hold notebooks
+    //    with the same folder name.
+    QString supportRoot;
+    const QString supportSuffix = QStringLiteral("/Library/Application Support");
+    if (!appData.isEmpty()) {
+        const int idx = appData.indexOf(supportSuffix);
+        if (idx >= 0) {
+            supportRoot = appData.left(idx + supportSuffix.size());
+        }
+    }
+
+    struct Mapping {
+        QString marker;
+        QString root;
+    };
+    const QList<Mapping> mappings = {
+        {QStringLiteral("/Documents/"), documents},
+        {QStringLiteral("/Library/Application Support/"), supportRoot},
+        {QStringLiteral("/App/notebooks/"),
+         appData.isEmpty() ? QString() : appData + QStringLiteral("/notebooks")},
+    };
+    for (const Mapping& mapping : mappings) {
+        if (mapping.root.isEmpty()) {
+            continue;
+        }
+        const int idx = cleanStored.lastIndexOf(mapping.marker);
+        if (idx < 0) {
+            continue;
+        }
+        const QString tail = cleanStored.mid(idx + mapping.marker.size());
+        if (tail.isEmpty()) {
+            continue;
+        }
+        const QString candidate =
+            QDir::cleanPath(mapping.root + QLatin1Char('/') + tail);
+        if (acceptable(candidate)) {
+            return candidate;
+        }
+    }
+
+    // 2. Generic container re-rooting: the app container is a generated prefix
+    //    in front of the same relative location. Try each suffix of at least
+    //    two components (folder + bundle) under the current roots, most
+    //    specific first. This also covers custom folders and layouts that do
+    //    not use today's AppData suffix.
+    const QStringList parts =
+        cleanStored.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (int i = 0; i <= parts.size() - 2; ++i) {
+        const QString suffix = parts.mid(i).join(QLatin1Char('/'));
+        for (const QString& root : roots) {
+            const QString candidate =
+                QDir::cleanPath(root + QLatin1Char('/') + suffix);
+            if (acceptable(candidate)) {
+                return candidate;
+            }
+        }
+    }
+
+    return storedPath;
+}
 
 NotebookLibrary::NotebookLibrary(QObject* parent)
     : QObject(parent)
@@ -1036,11 +1168,34 @@ void NotebookLibrary::load()
     // Load notebooks, validating that paths still exist
     QJsonArray notebooksArray = root["notebooks"].toArray();
     int staleCount = 0;
-    
+    int relocatedCount = 0;
+    QSet<QString> seenPaths;
+
     for (const auto& nbVal : notebooksArray) {
         QJsonObject nbObj = nbVal.toObject();
         QString path = nbObj["path"].toString();
-        
+        const QString documentId = nbObj["documentId"].toString();
+
+        // iOS and Android give an updated/reinstalled app a new sandbox
+        // container UUID. The notebooks move with it, but every absolute path
+        // saved in this file still says the old container. Re-root before
+        // treating the entry as stale: without this the first launch after a
+        // sideloaded update shows an empty library and this load overwrites
+        // the file, losing stars/folders until a manual sync adopts the
+        // bundles all over again.
+        const QString relocated = relocateBundlePath(path, documentId);
+        if (relocated != path) {
+            path = relocated;
+            relocatedCount++;
+        }
+
+        const QString cleanPath = QDir::cleanPath(path);
+        if (seenPaths.contains(cleanPath)) {
+            // Two records can collapse onto one bundle after re-rooting.
+            staleCount++;
+            continue;
+        }
+
         // Validate path exists (is a directory with .snb_marker or document.json)
         QFileInfo pathInfo(path);
         if (!pathInfo.exists() || !pathInfo.isDir()) {
@@ -1054,11 +1209,12 @@ void NotebookLibrary::load()
             staleCount++;
             continue; // Not a valid .snb bundle
         }
+        seenPaths.insert(cleanPath);
         
         NotebookInfo nb;
-        nb.bundlePath = path;
+        nb.bundlePath = cleanPath;
         nb.name = nbObj["name"].toString();
-        nb.documentId = nbObj["documentId"].toString();
+        nb.documentId = documentId;
         nb.lastModified = QDateTime::fromString(nbObj["lastModified"].toString(), Qt::ISODate);
         nb.lastAccessed = QDateTime::fromString(nbObj["lastAccessed"].toString(), Qt::ISODate);
         nb.isStarred = nbObj["isStarred"].toBool();
@@ -1070,7 +1226,11 @@ void NotebookLibrary::load()
         m_notebooks.append(nb);
     }
     
-    if (staleCount > 0) {
+    if (relocatedCount > 0) {
+        // Persist the rewritten paths immediately: this runs once after an
+        // app update, and the next launch should not have to relocate again.
+        save();
+    } else if (staleCount > 0) {
         #ifdef SPEEDYNOTE_DEBUG
             qDebug() << "NotebookLibrary: Removed" << staleCount << "stale entries";
         #endif

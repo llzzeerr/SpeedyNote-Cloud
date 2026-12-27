@@ -110,6 +110,26 @@ public:
     void notifyNotebookSaved(const QString& bundlePath);
 
     /**
+     * @brief Re-root a stored bundle path whose app container moved.
+     *
+     * iOS and Android hand out a new sandbox container (new UUID directory)
+     * when an app is updated/reinstalled by a sideloader or restored to a new
+     * device. The data itself moves with the container, but every absolute
+     * path persisted before the update points at the old prefix. If only the
+     * prefix changed, this finds the same bundle under the current
+     * AppData/Documents roots.
+     *
+     * @param storedPath         Path as recorded in the library earlier.
+     * @param expectedDocumentId If non-empty, a candidate must carry this
+     *                           notebook_id, so a different notebook that
+     *                           happens to share the folder name is never
+     *                           adopted in place of a deleted one.
+     * @return The existing bundle path (unchanged when nothing was moved).
+     */
+    static QString relocateBundlePath(const QString& storedPath,
+                                      const QString& expectedDocumentId = QString());
+
+    /**
      * @brief Update a tracked notebook after its bundle directory is renamed.
      * @param oldPath Previous full path to the .snb bundle.
      * @param newPath New full path to the .snb bundle.

@@ -75,6 +75,16 @@ jobs:
           "$BIN" --test-viewport-unit | tee /tmp/viewport-tests.log
           grep -E 'testPencilTapLogic|testLaserTabletPointerEvent|testZoomWindowLogic|testZoomWindowPaintNoReentry|testZoomWindowPageRegionRender|testZoomGestureDpiBudget|=== Results' /tmp/viewport-tests.log
 
+      - name: Run notebook library unit tests
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          BIN=build-tests/speedynote
+          "$BIN" --test-notebooklibrary | tee /tmp/notebooklibrary-tests.log
+          grep -E 'stale app container paths|All NotebookLibrary tests PASSED|FAIL' /tmp/notebooklibrary-tests.log || true
+
   # Full macOS suite (incl. font-dependent format-bar / font-combobox tests).
   # Run manually via workflow_dispatch to avoid the crowded macOS runner queue
   # on every feature-branch push.
