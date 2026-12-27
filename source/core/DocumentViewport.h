@@ -3310,11 +3310,6 @@ signals:
      */
     void convertOcrTextRequested(InsertedObject* obj);
     
-    /// Paint the not-yet-migrated document content and interactive overlays
-    /// on top of the GPU background canvas (used by GpuOverlayWidget).
-    void paintGpuOverlay(QPainter& painter, const QRect& dirtyRect,
-                         const QRegion& dirtyRegion);
-
 protected:
     // ===== Qt Event Overrides =====
     
@@ -5736,6 +5731,10 @@ private:
     void syncGpuChildrenGeometry();
     QVector<GpuBackgroundLayer> buildGpuBackgroundLayers(qreal dpr);
     QPixmap resolveGpuPdfPixmap(Page* page, qreal dpi);
+    /// Paint the not-yet-migrated document content and interactive overlays
+    /// on top of the GPU background canvas (used by GpuOverlayWidget).
+    void paintGpuOverlay(QPainter& painter, const QRect& dirtyRect,
+                         const QRegion& dirtyRegion);
     void paintScene(QPainter& painter, const QRect& dirtyRect,
                     const QRegion& dirtyRegion, bool overlayOnly,
                     bool allowFastPaths);
