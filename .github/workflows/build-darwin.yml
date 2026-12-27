@@ -174,13 +174,24 @@ jobs:
           echo "Xcode ${XCODE}, macosx SDK ${SDK}"
 
       # ccache is a nice-to-have, not a requirement: it shaves time off the
-      # C++ compile between tags, where most sources are unchanged. Only the
-      # Apple Silicon runner gets it: Homebrew stopped Intel bottles, so
-      # installing ccache on macos-15-intel compiles LLVM/Rust from source and
-      # burns the full 5-minute timeout on every run before giving up.
+      # C++ compile between tags, where most sources are unchanged.
+      #
+      # Install the official release instead of letting ccache-action run
+      # `brew install ccache`: the tarball is a universal binary (x86_64 +
+      # arm64), while Homebrew has no Intel bottles and compiles LLVM/Rust from
+      # source there, burning the action's 5-minute timeout on every run.
+      - name: Install ccache (universal binary)
+        run: |
+          set -euo pipefail
+          CCACHE_VERSION=4.14.4
+          curl -fsSL -o /tmp/ccache.tar.gz \
+            "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/ccache-${CCACHE_VERSION}-darwin.tar.gz"
+          tar -xzf /tmp/ccache.tar.gz -C /tmp
+          sudo install -m 0755 "/tmp/ccache-${CCACHE_VERSION}-darwin/ccache" /usr/local/bin/ccache
+          ccache --version | head -1
+
       - name: Setup ccache
         id: ccache
-        if: matrix.arch == 'arm64'
         uses: hendrikmuhs/ccache-action@v1
         continue-on-error: true
         timeout-minutes: 5
