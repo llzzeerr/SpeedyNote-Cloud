@@ -117,18 +117,18 @@ RUN python3 -m venv /opt/aqt-venv && \
 # Install Qt for Android (arm64-v8a)
 RUN /opt/aqt-venv/bin/aqt install-qt linux android ${QT_VERSION} android_arm64_v8a \
     -O ${QT_ROOT} \
-    --modules qtimageformats qtdeclarative
+    --modules qtimageformats
 
 # Install Qt for Android (armeabi-v7a / 32-bit ARM)
 RUN /opt/aqt-venv/bin/aqt install-qt linux android ${QT_VERSION} android_armv7 \
     -O ${QT_ROOT} \
-    --modules qtimageformats qtdeclarative
+    --modules qtimageformats
 
 # Install Qt host tools (needed for moc, uic, rcc, etc.)
 # Note: For Qt 6.x, architecture is "linux_gcc_64" not "gcc_64"
 RUN /opt/aqt-venv/bin/aqt install-qt linux desktop ${QT_VERSION} linux_gcc_64 \
     -O ${QT_ROOT} \
-    --modules qtimageformats qtdeclarative
+    --modules qtimageformats
 
 # =============================================================================
 # Verify Installation

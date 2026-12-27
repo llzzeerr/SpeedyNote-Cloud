@@ -59,11 +59,11 @@ jobs:
       # limit. SpeedyNote needs only Core, Gui, Widgets, Concurrent, Xml,
       # Network and Svg.
       #
-      # `modules: qtdeclarative` adds Qt Quick / QML / QuickWidgets, which back
-      # the GPU background compositor. Qt Svg, Qt Tools and Qt Translations
-      # are essentials bundled in the Qt 6 desktop base archives; naming a
-      # module aqtinstall does not recognise is a hard error, so the
-      # verification step below asserts Quick actually arrived.
+      # No `modules:` is requested. Qt Svg, Qt Tools, Qt Translations and the
+      # Qt Quick archive (qtdeclarative: QtQml, QtQuick, QtQuickWidgets) are
+      # essentials bundled in the Qt 6 desktop base archives; naming a module
+      # aqtinstall does not recognise is a hard error. The verification step
+      # below asserts Quick actually arrived instead of assuming it.
       #
       # The default mac desktop arch (clang_64) is universal, so the same
       # archive serves both runners.
@@ -74,9 +74,8 @@ jobs:
           version: ${{ env.QT_VERSION }}
           host: mac
           target: desktop
-          modules: 'qtdeclarative'
           cache: true
-          cache-key-prefix: qt-macos-${{ env.QT_VERSION }}-${{ matrix.arch }}-declarative
+          cache-key-prefix: qt-macos-${{ env.QT_VERSION }}-${{ matrix.arch }}
 
       - name: Verify Qt layout matches what the build needs
         run: |

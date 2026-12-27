@@ -74,9 +74,8 @@ jobs:
           target: ios
           dir: /Users/runner
           extra: '--autodesktop'
-          modules: 'qtdeclarative'
           cache: true
-          cache-key-prefix: qt-ios-intel-${{ env.QT_VERSION }}-declarative
+          cache-key-prefix: qt-ios-intel-${{ env.QT_VERSION }}
 
       - name: Verify Qt layout matches what the build scripts expect
         run: |

@@ -39,9 +39,9 @@ jobs:
       # --autodesktop installs the parallel host Qt (required to cross-compile,
       # since moc/rcc must run natively) and sets QT_HOST_PATH.
       #
-      # `modules: qtdeclarative` adds Qt Quick / QML / QuickWidgets, which back
-      # the GPU background compositor. Qt SVG, Qt Tools and Qt Translations
-      # are essentials bundled in the Qt 6 base archives; naming a module that
+      # No `modules:` is requested. Qt SVG, Qt Tools, Qt Translations and the
+      # Qt Quick archive (qtdeclarative: QtQml, QtQuick, QtQuickWidgets) are
+      # essentials bundled in the Qt 6 base archives; naming a module that
       # aqtinstall does not recognise is a hard error. The verification step
       # below asserts Quick actually arrived instead of assuming it.
       # -----------------------------------------------------------------------
@@ -53,9 +53,8 @@ jobs:
           target: ios
           dir: /Users/runner
           extra: '--autodesktop'
-          modules: 'qtdeclarative'
           cache: true
-          cache-key-prefix: qt-ios-${{ env.QT_VERSION }}-declarative
+          cache-key-prefix: qt-ios-${{ env.QT_VERSION }}
 
       - name: Verify Qt layout matches what the build scripts expect
         run: |
