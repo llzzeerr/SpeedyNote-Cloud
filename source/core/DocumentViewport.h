@@ -29,6 +29,7 @@ enum class TouchGestureMode {
 #include "Page.h"
 #include "ToolType.h"
 #include "ZoomWindowLogic.h"
+#include "TouchZoneTracker.h"
 #include "ViewportPerfMonitor.h"
 #include "../objects/HighlightRegion.h"
 #include "../objects/TextBoxObject.h"
@@ -2581,6 +2582,11 @@ public:
     qreal zoomWindowPanelFraction() const;
     /// Called by ZoomWindowPanel with an already-mapped page-local pointer event.
     void forwardZoomWindowPointerEvent(const PointerEvent& pe);
+    /// v59: ZoomWindowPanel re-dispatches touch events Qt routed to the panel
+    /// while they actually belong to the page (hidden panel, or a page finger
+    /// hijacked by a stale touch target). Positions in `event` are panel-local;
+    /// `posOffset` maps them into viewport coordinates.
+    void handleProxiedPanelTouch(QTouchEvent* event, const QPointF& posOffset);
     /// v55: Render exactly `pageRect` (page-local) of the given page into an
     /// image of `pxSize`. Used by the Zoom Window panel so the bottom window
     /// and the Zoom Box share one rectangle; independent of pan/zoom, viewport
@@ -3389,7 +3395,9 @@ private:
     // Palm rejection: true from Stylus Press to Release anywhere.
     bool m_stylusContactActive = false;
     void placeZoomBoxAtTap(const PageHit& hit);
-    bool handleZoomWindowTouch(QTouchEvent* event);
+    bool handleZoomWindowTouch(QTouchEvent* event,
+                               const QPointF& posOffset = QPointF());
+    bool shouldRouteZoomTouchToPanel(QTouchEvent* event);
     void beginZoomTouchPan(const QPointF& viewportPos);
     void updateZoomTouchPan(const QPointF& viewportPos);
     void endZoomTouchPan(bool allowInertia);
@@ -3507,6 +3515,11 @@ private:
     /// TouchBegin carries a position we can hit-test, so the routing decision
     /// has to be remembered for the TouchUpdate and TouchEnd that follow.
     bool m_touchSequenceOnChild = false;
+
+    /// v59: latches whether each touch id started inside the visible Zoom
+    /// Window panel, so a panel touch that Qt routed here (stale touch target)
+    /// is re-dispatched to the panel instead of panning the page.
+    TouchZoneTracker m_panelTouchZone;
     
     // =========================================================================
     // CUSTOMIZABLE VALUES

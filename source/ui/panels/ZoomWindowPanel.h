@@ -8,6 +8,7 @@
 #include <QString>
 #include <QWidget>
 #include "../../core/DocumentViewport.h"
+#include "../../core/TouchZoneTracker.h"
 #include "../../core/ZoomWindowLogic.h"
 
 class QMouseEvent;
@@ -63,6 +64,12 @@ public:
 
     void showNotice(const QString& text);
 
+    // v59: touch events belong to the panel only while it is visible and the
+    // point started inside it. The viewport calls this when Qt routed a
+    // panel-originated touch to the viewport instead (stale touch-target map);
+    // `posOffset` maps the event's viewport-local positions into panel space.
+    void handleTouchFromViewport(QTouchEvent* event, const QPointF& posOffset);
+
     QSize sizeHint() const override { return QSize(480, 360); }
 
     static bool loadBoxFractions(QRectF* outFractions);
@@ -104,7 +111,8 @@ private:
     void handlePointer(PointerEvent::Type type, const QPointF& localPos,
                        qreal pressure, Qt::MouseButtons buttons,
                        PointerEvent::Source source, bool isEraser);
-    void handleTouch(QTouchEvent* event);
+    void handleTouch(QTouchEvent* event, const QPointF& posOffset = QPointF());
+    bool shouldProxyTouchToViewport(QTouchEvent* event);
     // v56: bottom-panel finger gestures (pan/pinch the mapped page region).
     enum class TouchMode { None, Grip, HeaderTap, ContentPan, Pinch, Swallow };
     void cancelTouchGesture();
@@ -142,6 +150,9 @@ private:
     qreal m_touchPinchInitDist = 1.0;
     qreal m_touchPinchTotal = 1.0;
     bool m_touchPinchActivated = false;
+    // v59: latches whether each touch id started on the page (proxied to the
+    // viewport) or on the panel.
+    TouchZoneTracker m_touchZone;
 };
 
 #endif // ZOOMWINDOWPANEL_H

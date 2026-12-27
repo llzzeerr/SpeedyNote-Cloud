@@ -538,7 +538,22 @@ bool ZoomWindowPanel::event(QEvent* event)
     const auto t = event->type();
     if (t == QEvent::TouchBegin || t == QEvent::TouchUpdate
         || t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
-        handleTouch(static_cast<QTouchEvent*>(event));
+        QTouchEvent* touch = static_cast<QTouchEvent*>(event);
+        // v59: Qt's touch target map keeps cancelled points forever, so an
+        // event delivered here may actually belong to the page (hidden panel
+        // after the Zoom Window closes, or a page finger when another finger
+        // was on the panel). Re-dispatch those to the viewport.
+        if (shouldProxyTouchToViewport(touch)) {
+            if (touch->type() == QEvent::TouchCancel)
+                cancelTouchGesture();
+            event->accept();
+            if (m_viewport) {
+                const QPointF offset(mapTo(m_viewport, QPoint(0, 0)));
+                m_viewport->handleProxiedPanelTouch(touch, offset);
+            }
+            return true;
+        }
+        handleTouch(touch);
         return true;
     }
     return QWidget::event(event);
@@ -547,7 +562,37 @@ bool ZoomWindowPanel::event(QEvent* event)
 void ZoomWindowPanel::hideEvent(QHideEvent* event)
 {
     cancelTouchGesture();
+    m_touchZone.clear();
     QWidget::hideEvent(event);
+}
+
+bool ZoomWindowPanel::shouldProxyTouchToViewport(QTouchEvent* event)
+{
+    const auto& rawPts = SN_TOUCH_POINTS(event);
+    QVector<TouchZoneSample> samples;
+    samples.reserve(rawPts.size());
+    for (const auto& pt : rawPts) {
+        samples.append(TouchZoneSample{pt.id(), SN_TP_POS(pt),
+                                       pt.state() == SN_TP_RELEASED});
+    }
+    const bool hidden = !isVisible();
+    const bool isCancel = event->type() == QEvent::TouchCancel;
+    // Proxied side = the page. A hidden panel owns nothing, so every touch
+    // Qt still delivers to it is a page touch.
+    auto isPagePoint = [this](const QPointF& panelLocal) {
+        return !QRectF(rect()).contains(panelLocal);
+    };
+    const TouchZoneTracker::Decision d =
+        m_touchZone.update(samples, isCancel, hidden, isPagePoint);
+    if (isCancel)
+        return d.anyTrackedProxied;
+    return d.hasPoints && d.allProxied;
+}
+
+void ZoomWindowPanel::handleTouchFromViewport(QTouchEvent* event,
+                                              const QPointF& posOffset)
+{
+    handleTouch(event, posOffset);
 }
 
 void ZoomWindowPanel::cancelTouchGesture()
@@ -654,7 +699,7 @@ void ZoomWindowPanel::endBoxPinch()
     if (m_viewport) m_viewport->commitZoomWindowGeometry();
 }
 
-void ZoomWindowPanel::handleTouch(QTouchEvent* event)
+void ZoomWindowPanel::handleTouch(QTouchEvent* event, const QPointF& posOffset)
 {
     if (!m_viewport) {
         event->ignore();
@@ -663,14 +708,18 @@ void ZoomWindowPanel::handleTouch(QTouchEvent* event)
     const auto type = event->type();
     const auto& rawPts = SN_TOUCH_POINTS(event);
     QVector<QPointF> pts;
+    pts.reserve(rawPts.size());
     for (const auto& pt : rawPts) {
-        if (pt.state() != SN_TP_RELEASED) pts.append(SN_TP_POS(pt));
+        if (pt.state() != SN_TP_RELEASED) pts.append(SN_TP_POS(pt) + posOffset);
     }
-    const QPointF rawPos = !rawPts.isEmpty() ? SN_TP_POS(rawPts.first()) : m_touchLastPos;
+    const QPointF rawPos = !rawPts.isEmpty()
+        ? SN_TP_POS(rawPts.first()) + posOffset : m_touchLastPos;
     int fingerCount = pts.size();
-#ifdef Q_OS_IOS
-    fingerCount = qMax(fingerCount, IOSTouchTracker::getNativeTouchCount());
-#endif
+    // v59: do not inflate with IOSTouchTracker::getNativeTouchCount(). That
+    // counts fingers anywhere on the screen (toolbar, page, other widgets),
+    // so a finger on the page made a one-finger panel gesture look like a
+    // two/three-finger one. Qt already splits incoming points per target
+    // widget, so pts is the authoritative set for the panel.
 
     auto singlePos = [&](const QVector<QPointF>& qt) -> QPointF {
         if (!qt.isEmpty()) return qt.first();
@@ -682,6 +731,13 @@ void ZoomWindowPanel::handleTouch(QTouchEvent* event)
         return m_touchLastPos;
     };
     auto twoPos = [&](const QVector<QPointF>& qt, QPointF* a, QPointF* b) -> bool {
+        if (qt.size() >= 2) {
+            *a = qt.at(0);
+            *b = qt.at(1);
+            return true;
+        }
+        // v59: native fallback only when the event itself lacks two points;
+        // native ordering/count can include fingers outside the panel.
 #ifdef Q_OS_IOS
         const qint64 age = IOSTouchTracker::getTimeSinceLastTouch();
         if (IOSTouchTracker::getNativeTouchCount() >= 2 && age >= 0 && age < 150) {
@@ -693,13 +749,16 @@ void ZoomWindowPanel::handleTouch(QTouchEvent* event)
             }
         }
 #endif
-        if (qt.size() >= 2) {
-            *a = qt.at(0);
-            *b = qt.at(1);
-            return true;
-        }
         return false;
     };
+
+    // TouchCancel always resets first: a cancelled sequence must never be
+    // left marked Swallow by the palm-rejection branch below.
+    if (type == QEvent::TouchCancel) {
+        cancelTouchGesture();
+        event->accept();
+        return;
+    }
 
     // Palm rejection while the Apple Pencil is down (writes in the panel or
     // manipulates the page): ignore and swallow fingers until they all lift.
@@ -712,24 +771,14 @@ void ZoomWindowPanel::handleTouch(QTouchEvent* event)
         return;
     }
 
-    if (type == QEvent::TouchCancel) {
-        cancelTouchGesture();
-        event->accept();
-        return;
-    }
-
     if (type == QEvent::TouchBegin) {
         if (m_touchMode == TouchMode::Swallow) {
             // v57: recover if the swallowed sequence's release was lost: only
-            // when this is the sole contact on the glass adopt the finger.
+            // when this is the sole panel contact adopt the finger. v59: judge
+            // by the panel's own points; the global native count includes
+            // fingers resting on the page/toolbar and blocked recovery.
             const bool onlyThisFinger = pts.size() <= 1;
-#ifdef Q_OS_IOS
-            const bool nativeOnlyThisFinger =
-                IOSTouchTracker::getNativeTouchCount() <= 1;
-#else
-            const bool nativeOnlyThisFinger = true;
-#endif
-            if (!(onlyThisFinger && nativeOnlyThisFinger)) {
+            if (!onlyThisFinger) {
                 event->accept();
                 return;
             }

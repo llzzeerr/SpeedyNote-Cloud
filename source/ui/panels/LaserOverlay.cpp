@@ -6,7 +6,9 @@
 #include <QBrush>
 #include <QRadialGradient>
 #include <QDateTime>
+#include <QLineF>
 #include <QtMath>
+#include <algorithm>
 
 LaserOverlay::Config LaserOverlay::s_appConfig = LaserOverlay::Config();
 
@@ -86,6 +88,41 @@ qreal LaserOverlay::beamAlpha(qint64 bornMs, qint64 nowMs, int fadeMs, bool fadi
     return a > 0.0 ? a : 0.0;
 }
 
+// v59: bounded-cost trail sampling. Returns true if `points` changed (new
+// point appended and/or the trail was downsampled).
+bool LaserOverlay::appendTrailPoint(QVector<QPointF>& points, const QPointF& pos,
+                                    qreal& minDist, int maxPoints, qreal maxMinDist)
+{
+    if (maxPoints < 2) maxPoints = 2;
+    if (minDist < 0.0) minDist = 0.0;
+
+    // Drop samples that are visually identical to the last kept point.
+    if (!points.isEmpty() && minDist > 0.0
+        && QLineF(points.constLast(), pos).length() < minDist) {
+        return false;
+    }
+    if (!points.isEmpty() && points.constLast() == pos)
+        return false;
+    points.append(pos);
+
+    bool changed = true;
+    // Never let a trail grow past maxPoints: halve it (keep every other point
+    // plus the newest) and double the sampling distance so subsequent samples
+    // arrive sparser too. The first point and the trailing edge survive.
+    while (points.size() > maxPoints) {
+        QVector<QPointF> thinned;
+        thinned.reserve(points.size() / 2 + 2);
+        for (int i = 0; i < points.size(); i += 2)
+            thinned.append(points.at(i));
+        if (thinned.isEmpty() || thinned.constLast() != points.constLast())
+            thinned.append(points.constLast());
+        points.swap(thinned);
+        minDist = qMin(maxMinDist, qMax<qreal>(minDist * 2.0, 0.25));
+        changed = true;
+    }
+    return changed;
+}
+
 // ---------------------------------------------------------------------------
 // Persisted config
 // ---------------------------------------------------------------------------
@@ -130,6 +167,7 @@ void LaserOverlay::beginStroke(const QPointF& viewportPos)
     beam.bornMs = 0;
     beam.fading = false;
     beam.dot = (m_config.mode == Mode::Dot);
+    beam.minSampleDist = kMinTrailDist;
 
     m_beams << beam;
     m_activeIndex = m_beams.size() - 1;
@@ -149,7 +187,10 @@ void LaserOverlay::moveStroke(const QPointF& viewportPos)
         if (beam.points.isEmpty()) beam.points << viewportPos;
         else beam.points[0] = viewportPos;
     } else {
-        beam.points << viewportPos;
+        // Trail mode: thin + cap the point list so paint cost stays O(1) in
+        // stroke length (see appendTrailPoint).
+        if (!appendTrailPoint(beam.points, viewportPos, beam.minSampleDist))
+            return;  // sample too close to the last kept point: nothing to repaint
     }
     emit repaintNeeded();
 }
@@ -222,17 +263,15 @@ static void drawBeamPath(QPainter& painter, const QVector<QPointF>& points,
     }
 }
 
-void LaserOverlay::paintBeams(QPainter& painter) const
+namespace {
+// v59: shared paint core. Templated on the point mapper so the identity path
+// (paintBeams) never pays std::function call overhead per point, and the
+// mapped buffer is reused across beams instead of allocated every frame.
+template <typename MapFn>
+void paintBeamsCore(const QVector<LaserOverlay::BeamView>& beams,
+                    QPainter& painter, const MapFn& mapPoint, qreal widthScale)
 {
-    paintBeamsMapped(painter, [](const QPointF& p) { return p; }, 1.0);
-}
-
-void LaserOverlay::paintBeamsMapped(
-    QPainter& painter,
-    const std::function<QPointF(const QPointF&)>& mapPoint,
-    qreal widthScale) const
-{
-    if (m_beams.isEmpty()) return;
+    if (beams.isEmpty()) return;
 
     // The caller's painter has already drawn the document and ink this frame.
     // Never clear here: clearing a translucent child widget's backing store
@@ -241,19 +280,19 @@ void LaserOverlay::paintBeamsMapped(
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const qreal wScale = qMax(0.01, widthScale);
+    QVector<QPointF> pts;
 
-    for (const Beam& beam : m_beams) {
-        const qreal a = beamAlpha(beam.bornMs, now, beam.fadeMs, beam.fading);
+    for (const LaserOverlay::BeamView& beam : beams) {
+        const qreal a = beam.alpha;
         if (a <= 0.0) continue;
 
-        const qreal w = static_cast<qreal>(clampWidth(beam.width)) * wScale;
+        const qreal w = static_cast<qreal>(LaserOverlay::clampWidth(beam.width)) * wScale;
         const QColor c = beam.color;
-        QVector<QPointF> pts;
-        pts.reserve(beam.points.size());
-        for (const QPointF& q : beam.points)
-            pts.append(mapPoint(q));
+        pts.clear();
+        pts.reserve(beam.pointCount);
+        for (int i = 0; i < beam.pointCount; ++i)
+            pts.append(mapPoint(beam.points[i]));
 
         if (beam.dot) {
             // Radial gradient: white core -> red -> transparent red.
@@ -281,4 +320,50 @@ void LaserOverlay::paintBeamsMapped(
         }
     }
     painter.restore();
+}
+} // namespace
+
+void LaserOverlay::paintBeams(QPainter& painter) const
+{
+    if (m_beams.isEmpty()) return;
+    QVector<BeamView> views;
+    views.reserve(m_beams.size());
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const Beam& beam : m_beams) {
+        const qreal a = beamAlpha(beam.bornMs, now, beam.fadeMs, beam.fading);
+        if (a <= 0.0) continue;
+        BeamView v;
+        v.points = beam.points.constData();
+        v.pointCount = beam.points.size();
+        v.color = beam.color;
+        v.width = beam.width;
+        v.alpha = a;
+        v.dot = beam.dot;
+        views.append(v);
+    }
+    paintBeamsCore(views, painter, [](const QPointF& p) { return p; }, 1.0);
+}
+
+void LaserOverlay::paintBeamsMapped(
+    QPainter& painter,
+    const std::function<QPointF(const QPointF&)>& mapPoint,
+    qreal widthScale) const
+{
+    if (m_beams.isEmpty()) return;
+    QVector<BeamView> views;
+    views.reserve(m_beams.size());
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const Beam& beam : m_beams) {
+        const qreal a = beamAlpha(beam.bornMs, now, beam.fadeMs, beam.fading);
+        if (a <= 0.0) continue;
+        BeamView v;
+        v.points = beam.points.constData();
+        v.pointCount = beam.points.size();
+        v.color = beam.color;
+        v.width = beam.width;
+        v.alpha = a;
+        v.dot = beam.dot;
+        views.append(v);
+    }
+    paintBeamsCore(views, painter, mapPoint, widthScale);
 }

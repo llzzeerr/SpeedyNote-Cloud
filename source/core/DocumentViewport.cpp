@@ -4736,6 +4736,7 @@ void DocumentViewport::hideEvent(QHideEvent* event)
     m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
     m_stylusContactActive = false;
     m_zoomTouchMode = ZoomTouchMode::None;
+    m_panelTouchZone.clear();
     
     // Release stroke cache when hidden (reclaim memory while not visible)
     if (!m_currentStrokeCache.isNull()) {
@@ -4771,6 +4772,7 @@ void DocumentViewport::showEvent(QShowEvent* event)
     m_zoomBoxHandleDragging = false;
     m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
     m_zoomTouchMode = ZoomTouchMode::None;
+    m_panelTouchZone.clear();
     
     // Also ensure touch handler is reset
     if (m_touchHandler) {
@@ -4820,6 +4822,7 @@ void DocumentViewport::onApplicationStateChanged(Qt::ApplicationState state)
         m_zoomPencilTapPending = false;
         m_zoomBoxHandleDragging = false;
         m_zoomBoxHandle = ZoomWindowLogic::HandleNone;
+        m_panelTouchZone.clear();
         if (m_touchHandler) {
             m_touchHandler->reset();
         }
@@ -5705,10 +5708,25 @@ bool DocumentViewport::event(QEvent* event)
         if (isZoomWindowVisible()
             && touchGestureMode() != TouchGestureMode::Disabled
             && !m_touchSequenceOnChild) {
+            // v59: Qt's stale touch-target map can deliver a panel touch
+            // here (e.g. a stale page target overrides the hit test). Route
+            // those back to the panel instead of panning the page.
+            if (shouldRouteZoomTouchToPanel(touchEvent)) {
+                if (event->type() == QEvent::TouchCancel)
+                    cancelZoomWindowTouchGesture();
+                if (m_zoomWindowPanel) {
+                    const QPointF offset(m_zoomWindowPanel->mapFrom(this, QPoint(0, 0)));
+                    m_zoomWindowPanel->handleTouchFromViewport(touchEvent, offset);
+                }
+                event->accept();
+                return true;
+            }
             handleZoomWindowTouch(touchEvent);
             event->accept();
             return true;
         }
+        if (!isZoomWindowVisible())
+            m_panelTouchZone.clear();
 
 #if !defined(Q_OS_IOS)
         // Laser pointer: a single finger paints temporary ink on non-iOS
@@ -11251,6 +11269,7 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         m_zoomStylusPanActive = false;
         m_zoomStylusPanDragging = false;
         m_zoomPencilTapPending = false;
+        m_panelTouchZone.clear();
         syncZoomWindowState();
         m_zoomWindowPanel->show();
         m_zoomWindowPanel->raise();
@@ -11258,6 +11277,7 @@ void DocumentViewport::setZoomWindowVisible(bool visible)
         emit zoomWindowVisibilityChanged(true);
     } else if (m_zoomWindowPanel) {
         cancelZoomWindowTouchGesture();
+        m_panelTouchZone.clear();
         if (m_zoomStylusPanActive) {
             m_zoomStylusPanActive = false;
             if (m_zoomStylusPanDragging) {
@@ -11627,14 +11647,18 @@ void DocumentViewport::forwardZoomWindowPointerEvent(const PointerEvent& pe)
 
 namespace {
 // Points that are still down (Released points are excluded). Works for both
-// Qt5 and Qt6 through the project's SN_* compatibility macros.
-QVector<QPointF> zoomActiveTouchPositions(QTouchEvent* event)
+// Qt5 and Qt6 through the project's SN_* compatibility macros. `posOffset`
+// translates the event's widget-local positions (when the event was
+// re-dispatched from another widget) into viewport coordinates.
+QVector<QPointF> zoomActiveTouchPositions(QTouchEvent* event,
+                                          const QPointF& posOffset = QPointF())
 {
     QVector<QPointF> out;
     const auto& pts = SN_TOUCH_POINTS(event);
+    out.reserve(pts.size());
     for (const auto& pt : pts) {
         if (pt.state() != SN_TP_RELEASED)
-            out.append(SN_TP_POS(pt));
+            out.append(SN_TP_POS(pt) + posOffset);
     }
     return out;
 }
@@ -11838,14 +11862,103 @@ void DocumentViewport::cancelZoomWindowTouchGesture()
     m_zoomTouchVelocitySamples.clear();
 }
 
-bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event)
+// v59: true when every active point in this event started inside the visible
+// Zoom Window panel. Qt's device-wide activePoints map (which never forgets
+// cancelled touches) can override the hit-test target with a stale point's
+// widget, so panel-originated fingers sometimes arrive at the viewport.
+bool DocumentViewport::shouldRouteZoomTouchToPanel(QTouchEvent* event)
+{
+    if (!event || !m_zoomWindowPanel || !m_zoomWindowPanel->isVisible())
+        return false;
+    const auto& rawPts = SN_TOUCH_POINTS(event);
+    QVector<TouchZoneSample> samples;
+    samples.reserve(rawPts.size());
+    for (const auto& pt : rawPts) {
+        samples.append(TouchZoneSample{pt.id(), SN_TP_POS(pt),
+                                       pt.state() == SN_TP_RELEASED});
+    }
+    const QRectF panelRect(m_zoomWindowPanel->geometry());
+    auto isPanelPoint = [&panelRect](const QPointF& viewportLocal) {
+        return panelRect.contains(viewportLocal);
+    };
+    const bool isCancel = event->type() == QEvent::TouchCancel;
+    const TouchZoneTracker::Decision d =
+        m_panelTouchZone.update(samples, isCancel, false, isPanelPoint);
+    if (isCancel)
+        return d.anyTrackedProxied;
+    return d.hasPoints && d.allProxied;
+}
+
+// v59: entry point for touch events ZoomWindowPanel re-dispatches because Qt
+// routed them to the panel while they belong to the page. `posOffset` maps the
+// event's panel-local coordinates into viewport coordinates.
+void DocumentViewport::handleProxiedPanelTouch(QTouchEvent* event,
+                                               const QPointF& posOffset)
+{
+    if (!event) return;
+
+    // Same post-show/foreground cooldown as event(): accept and drop.
+    if (m_touchCooldownActive) {
+        if (m_touchCooldownTimer.elapsed() < TOUCH_COOLDOWN_MS) {
+            event->accept();
+            return;
+        }
+        m_touchCooldownActive = false;
+    }
+
+    if (isZoomWindowVisible()
+        && touchGestureMode() != TouchGestureMode::Disabled) {
+        handleZoomWindowTouch(event, posOffset);
+        event->accept();
+        return;
+    }
+
+#if !defined(Q_OS_IOS)
+    // Mirror event()'s non-iOS finger-laser branch with mapped coordinates.
+    if (m_currentTool == ToolType::Laser && event->device()
+        && event->device()->type() != SN_TOUCHPAD_DEVICE_TYPE) {
+        const int pointCount = SN_TOUCH_POINTS(event).size();
+        if (pointCount <= 1) {
+            ensureLaserOverlay();
+            const QPointF pos = SN_TOUCH_POINTS(event).isEmpty()
+                ? m_lastPointerPos
+                : SN_TP_POS(SN_TOUCH_POINTS(event).first()) + posOffset;
+            if (event->type() == QEvent::TouchBegin) {
+                m_laserTouchActive = true;
+                syncLaserOverlayConfig();
+                m_laserOverlay->beginStroke(pos);
+            } else if (event->type() == QEvent::TouchUpdate) {
+                if (m_laserTouchActive) m_laserOverlay->moveStroke(pos);
+            } else if (event->type() == QEvent::TouchEnd
+                       || event->type() == QEvent::TouchCancel) {
+                if (m_laserTouchActive) m_laserOverlay->endStroke();
+                m_laserTouchActive = false;
+            }
+            event->accept();
+            return;
+        }
+        if (m_laserTouchActive) {
+            m_laserOverlay->endStroke();
+            m_laserTouchActive = false;
+        }
+    }
+#endif
+
+    if (m_touchHandler)
+        m_touchHandler->handleTouchEvent(event, posOffset);
+    event->accept();
+}
+
+bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event,
+                                             const QPointF& posOffset)
 {
     const auto type = event->type();
-    const QVector<QPointF> pts = zoomActiveTouchPositions(event);
+    const QVector<QPointF> pts = zoomActiveTouchPositions(event, posOffset);
     int fingerCount = pts.size();
-#ifdef Q_OS_IOS
-    fingerCount = qMax(fingerCount, IOSTouchTracker::getNativeTouchCount());
-#endif
+    // v59: count only this viewport's own event points. The iOS native count
+    // includes fingers on the toolbar/panel/other widgets; letting it inflate
+    // fingerCount falsely triggered pinch/three-finger cancel and kept a
+    // Swallow state alive forever.
 
     auto singlePos = [&](const QVector<QPointF>& qt) -> QPointF {
         if (!qt.isEmpty()) return qt.first();
@@ -11857,6 +11970,14 @@ bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event)
         return m_zoomTouchLastPos;
     };
     auto twoPos = [&](const QVector<QPointF>& qt, QPointF* a, QPointF* b) -> bool {
+        // v59: prefer the event's own points (already offset-corrected); the
+        // native fallback is only for the rare case Qt delivered fewer than
+        // two points, and native ordering may include non-page fingers.
+        if (qt.size() >= 2) {
+            *a = qt.at(0);
+            *b = qt.at(1);
+            return true;
+        }
 #ifdef Q_OS_IOS
         const qint64 age = IOSTouchTracker::getTimeSinceLastTouch();
         if (IOSTouchTracker::getNativeTouchCount() >= 2 && age >= 0 && age < 150) {
@@ -11868,13 +11989,15 @@ bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event)
             }
         }
 #endif
-        if (qt.size() >= 2) {
-            *a = qt.at(0);
-            *b = qt.at(1);
-            return true;
-        }
         return false;
     };
+
+    // TouchCancel always resets first: a cancelled sequence must never be
+    // left marked Swallow by the palm-rejection branch below.
+    if (type == QEvent::TouchCancel) {
+        cancelZoomWindowTouchGesture();
+        return true;
+    }
 
     // Palm rejection: while the Apple Pencil is in contact the page ignores
     // fingers entirely. Keep swallowing until every finger of that sequence
@@ -11887,25 +12010,17 @@ bool DocumentViewport::handleZoomWindowTouch(QTouchEvent* event)
         return true;
     }
 
-    if (type == QEvent::TouchCancel) {
-        cancelZoomWindowTouchGesture();
-        return true;
-    }
-
     if (type == QEvent::TouchBegin) {
         if (m_zoomTouchMode == ZoomTouchMode::Swallow) {
             // v57: recover from a swallowed sequence whose release was lost.
             // Only when this new finger is the sole contact on the glass do
             // we know the old palm/stylus sequence is gone; otherwise keep
             // swallowing (multi-finger palm still landing).
+            // v59: judge by this viewport's own event points only; the global
+            // native count includes fingers elsewhere on screen and blocked
+            // recovery from Swallow.
             const bool onlyThisFinger = pts.size() <= 1;
-#ifdef Q_OS_IOS
-            const bool nativeOnlyThisFinger =
-                IOSTouchTracker::getNativeTouchCount() <= 1;
-#else
-            const bool nativeOnlyThisFinger = true;
-#endif
-            if (!(onlyThisFinger && nativeOnlyThisFinger))
+            if (!onlyThisFinger)
                 return true;
             m_zoomTouchMode = ZoomTouchMode::None;
         }

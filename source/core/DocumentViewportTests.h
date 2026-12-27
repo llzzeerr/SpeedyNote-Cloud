@@ -8,6 +8,7 @@
 #pragma once
 
 #include "DocumentViewport.h"
+#include "TouchZoneTracker.h"
 #include "PencilTapLogic.h"
 #include "ZoomWindowLogic.h"
 #include "DarkModeUtils.h"
@@ -9304,6 +9305,135 @@ public:
         return true;
     }
 
+    /**
+     * @brief v59: long laser trails must stay bounded. Samples closer than the
+     *        current spacing are dropped, and overflow is downsampled by two
+     *        while preserving the first and newest point.
+     */
+    static bool testLaserTrailThinning()
+    {
+        QVector<QPointF> pts;
+        qreal minDist = LaserOverlay::kMinTrailDist;
+        if (!LaserOverlay::appendTrailPoint(pts, QPointF(0, 0), minDist)) return false;
+        // Below minDist -> dropped, no repaint requested.
+        if (LaserOverlay::appendTrailPoint(pts, QPointF(0.2, 0), minDist)) return false;
+        if (pts.size() != 1) return false;
+        // Far enough -> kept.
+        if (!LaserOverlay::appendTrailPoint(pts, QPointF(2, 0), minDist)) return false;
+        if (pts.size() != 2) return false;
+        // Exact duplicate -> dropped.
+        if (LaserOverlay::appendTrailPoint(pts, QPointF(2, 0), minDist)) return false;
+        if (pts.size() != 2) return false;
+
+        // Exceeding maxPoints halves the trail and widens the spacing.
+        pts.clear();
+        qreal dist = 0.5;
+        for (int i = 0; i <= 20; ++i) {
+            if (!LaserOverlay::appendTrailPoint(pts, QPointF(i * 10.0, 0.0),
+                                                dist, 8, 4.0))
+                return false;
+            if (pts.size() > 8) return false;
+        }
+        if (pts.first() != QPointF(0, 0)) return false;
+        if (pts.last() != QPointF(200, 0)) return false;
+        if (!(dist > 0.5) || dist > 4.0) return false;
+
+        // Default cap: 3000 appended points never exceed kMaxTrailPoints.
+        QVector<QPointF> big;
+        qreal bigDist = 0.0;
+        for (int i = 0; i < 3000; ++i) {
+            if (!LaserOverlay::appendTrailPoint(big, QPointF(i * 10.0, 0.0),
+                                                bigDist))
+                return false;
+            if (big.size() > LaserOverlay::kMaxTrailPoints) return false;
+        }
+        if (big.size() > LaserOverlay::kMaxTrailPoints) return false;
+        if (big.first() != QPointF(0, 0)) return false;
+        if (big.last() != QPointF(29990, 0)) return false;
+        if (!(bigDist > 0.0) || bigDist > LaserOverlay::kMaxMinTrailDist)
+            return false;
+        return true;
+    }
+
+    /**
+     * @brief v59: TouchZoneTracker latches each finger's side on first
+     *        appearance, reports all-proxied events for re-routing, and
+     *        reports/clears tracked proxied fingers on TouchCancel.
+     */
+    static bool testTouchZoneTracker()
+    {
+        auto isProxiedAt = [](const QPointF& p) { return p.x() >= 100.0; };
+        TouchZoneTracker t;
+
+        QVector<TouchZoneSample> s;
+        s.append(TouchZoneSample{1, QPointF(10, 10), false});
+        TouchZoneTracker::Decision d = t.update(s, false, false, isProxiedAt);
+        if (!d.hasPoints || !d.anyActive || d.allProxied) return false;
+        if (!t.hasTrackedPoints()) return false;
+
+        // Latched: id 1 crossed to the proxied side but still belongs to page.
+        s.clear();
+        s.append(TouchZoneSample{1, QPointF(150, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (d.allProxied) return false;
+
+        // Mixed fingers -> not all proxied.
+        s.append(TouchZoneSample{2, QPointF(120, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (d.allProxied) return false;
+
+        // Only the proxied finger remains.
+        s.clear();
+        s.append(TouchZoneSample{2, QPointF(120, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (!d.allProxied) return false;
+
+        // Released keeps the latched side even at the final position.
+        s.clear();
+        s.append(TouchZoneSample{2, QPointF(5, 10), true});
+        d = t.update(s, false, false, isProxiedAt);
+        if (!d.hasPoints || !d.anyReleased || d.anyActive || !d.allProxied)
+            return false;
+
+        // Released id is forgotten: pressing it again is classified fresh.
+        s.clear();
+        s.append(TouchZoneSample{2, QPointF(5, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (d.allProxied || !d.anyActive) return false;
+
+        // forceProxied (hidden panel): even a page-side position is proxied.
+        t.clear();
+        s.clear();
+        s.append(TouchZoneSample{3, QPointF(5, 10), false});
+        d = t.update(s, false, true, isProxiedAt);
+        if (!d.allProxied) return false;
+
+        // Cancel: any tracked proxied point -> true, then state is cleared.
+        d = t.update(QVector<TouchZoneSample>(), true, false, isProxiedAt);
+        if (!d.anyTrackedProxied || t.hasTrackedPoints()) return false;
+
+        // Cancel with only a non-proxied point tracked -> false.
+        t.clear();
+        s.clear();
+        s.append(TouchZoneSample{4, QPointF(5, 10), false});
+        d = t.update(s, false, false, isProxiedAt);
+        if (d.allProxied) return false;
+        d = t.update(QVector<TouchZoneSample>(), true, false, isProxiedAt);
+        if (d.anyTrackedProxied || t.hasTrackedPoints()) return false;
+
+        // Cancel while hidden (forceProxied) -> true even with no samples.
+        t.clear();
+        d = t.update(QVector<TouchZoneSample>(), true, true, isProxiedAt);
+        if (!d.anyTrackedProxied) return false;
+
+        // A released point with no prior latch classifies by its position.
+        s.clear();
+        s.append(TouchZoneSample{9, QPointF(200, 10), true});
+        d = t.update(s, false, false, isProxiedAt);
+        if (!d.allProxied || d.anyActive) return false;
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -9336,6 +9466,8 @@ public:
         runTest(testLaserPointerLogic, "testLaserPointerLogic");
         runTest(testLaserDoesNotEraseBackingStore, "testLaserDoesNotEraseBackingStore");
         runTest(testLaserClearOnNextStroke, "testLaserClearOnNextStroke");
+        runTest(testLaserTrailThinning, "testLaserTrailThinning");
+        runTest(testTouchZoneTracker, "testTouchZoneTracker");
         runTest(testObjectAlternateMouseMode, "testObjectAlternateMouseMode");
         runTest(testObjectGestureCancellation, "testObjectGestureCancellation");
         runTest(testObjectPageContainment, "testObjectPageContainment");

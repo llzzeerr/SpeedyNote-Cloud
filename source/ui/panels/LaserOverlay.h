@@ -75,6 +75,16 @@ public:
     bool isDrawing() const { return m_drawing; }
     int beamCount() const { return m_beams.size(); }  ///< For regression tests
 
+    /// Read-only view of one live beam for the shared paint core (v59).
+    struct BeamView {
+        const QPointF* points = nullptr;
+        int pointCount = 0;
+        QColor color;
+        int width = 6;
+        qreal alpha = 1.0;
+        bool dot = false;
+    };
+
     // ---- App-wide persisted config (QSettings "laser/*") ----
     static Config loadConfigFromSettings();
     static void saveConfigToSettings(const Config& config);
@@ -82,7 +92,20 @@ public:
     static void setAppConfig(const Config& config) { s_appConfig = config; }
     static Config appConfig() { return s_appConfig; }
 
+    // ---- Trail sampling limits (v59) ----
+    // A long stroke used to append every pointer sample for the whole fade
+    // window, so the per-frame paint cost grew without bound. Samples closer
+    // than kMinTrailDist to the last kept point are dropped, and once a trail
+    // exceeds kMaxTrailPoints it is downsampled by two (doubling the spacing)
+    // so the painted point count stays bounded while the shape is preserved.
+    static constexpr int kMaxTrailPoints = 1500;
+    static constexpr qreal kMinTrailDist = 0.75;
+    static constexpr qreal kMaxMinTrailDist = 8.0;
+
     // ---- Pure helpers (unit-testable without a widget) ----
+    static bool appendTrailPoint(QVector<QPointF>& points, const QPointF& pos,
+                                 qreal& minDist, int maxPoints = kMaxTrailPoints,
+                                 qreal maxMinDist = kMaxMinTrailDist);
     static int clampWidth(int width);
     static int normalizeFadeMs(int seconds);
     static QColor colorForIndex(int index);   // 0 red, 1 green, 2 blue, 3 yellow
@@ -104,6 +127,7 @@ private:
         qint64 bornMs = 0;
         bool fading = false;
         bool dot = false;
+        qreal minSampleDist = kMinTrailDist;  ///< Grows when the trail is downsampled
     };
 
     void onFadeTick();

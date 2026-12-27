@@ -60,7 +60,7 @@ public:
      * @param event The touch event to process.
      * @return True if event was handled, false otherwise.
      */
-    bool handleTouchEvent(QTouchEvent* event);
+    bool handleTouchEvent(QTouchEvent* event, const QPointF& posOffset = QPointF());
     
     /**
      * @brief Reset all gesture state.

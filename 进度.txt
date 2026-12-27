@@ -2136,3 +2136,40 @@ L. v58 笔记库容器路径重定位修复（2026-12-27）：
      该函数；新增 NotebookLibraryTests::testRelocatesStaleContainerPaths；Linux test.yml 新增
      --test-notebooklibrary 步骤，run 52041366855 = viewport 70 passed/0 failed + NotebookLibrary 全 PASSED。
    - commit 403d71c，Nightly tag `nightly-20261227-3`（待五平台构建完成确认资产与网页 nightly.json 刷新）。
+
+M. v59 长激光轨迹性能 + Zoom Window 触摸目标残留/全局 native 计数修复（2026-12-27）：
+   - 现象1：激光笔一笔画很长时明显卡顿掉帧。原因：Beam::points 每次指针事件无条件 append，
+     整条轨迹在淡出期（1/3/15s 或 0 永不淡出）保留全部点；每帧 paintBeamsMapped 用 std::function
+     逐点 map 拷贝到新 QVector，再 3 层抗锯齿 drawPolyline（halo w*2.4/body w/core），
+     每个 moveStroke emit repaintNeeded → viewport 全量 update（Zoom Window 可见时 panel 也 update），
+     成本随轨迹长度 O(N) 增长，120Hz 触摸下长划必掉帧。
+   - 修复1：LaserOverlay 新增 kMaxTrailPoints=1500 / kMinTrailDist=0.75 / kMaxMinTrailDist=8.0；
+     appendTrailPoint 丢弃距上一点 <minDist 或重复的样本（不触发重绘），超过上限隔点抽稀（保留首点与
+     最新点）并把采样阈值翻倍直至 8px，Beam 记录 minSampleDist（beginStroke 重置）；绘制核心模板化
+     paintBeamsCore（identity 路径无 std::function 开销、复用 pts 缓冲、BeamView 轻量视图）。
+   - 现象2（Nightly #3 / v58 仍复现）：启动并关闭 Zoom Window 等操作后，手指在页面上滑一下后失效，
+     此时 Apple Pencil 一直可用；关闭 PDF 重开即恢复；有时交替"滑一下→不能滑→又能滑"。
+     根因（Qt 6.9.3 源码确认）：QApplicationPrivate::processTouchEvent 的 TouchCancel 分支只发送
+     TouchCancel、从不清 QPointingDevicePrivate::activePoints；translateRawTouchEvent 对新 Pressed 点
+     调 findClosestTouchPointTarget，把新点 target 覆盖成其他活跃（含已 Cancel 残留）点的 target
+     （祖先/后代关系），并 QMutableEventPoint::setTarget 持久保存。底窗（或 viewport）曾以触摸为 target
+     且被 UIKit 取消后，残留点把之后所有页面手指事件改路由给隐藏的 ZoomWindowPanel；隐藏 panel 仍
+     WA_AcceptTouchEvents 且旧 handleTouch 把事件吞掉，viewport/触摸手势处理器完全收不到；Pencil 走
+     tablet 事件不经过此路径所以一直正常；重建 viewport 清掉残留 target 即恢复。
+     另一放大因素：iOS 上把 IOSTouchTracker::getNativeTouchCount()（全屏、含工具栏/底窗/页面其他控件
+     上的手指）当作本控件 fingerCount，误判三指/二指 pinch，并让 Swallow 退出条件永远不满足；
+     TouchGestureHandler 只把 Pressed/Released 计入 m_trackedTouchIds，丢失 TouchBegin 的单指
+     Update 永不恢复 pan；TouchEnd 用全局 native>=2 判"假结束"会忽略真实 TouchEnd 让 panActive 卡死。
+   - 修复2：新增纯逻辑 TouchZoneTracker（按 touch id 首次非 Released 出现时按位置锁存归属哪侧；
+     Release 使用锁存归属并忘掉 id；Cancel 报告 anyTrackedProxied 并清空；支持 forceProxied）。
+     ZoomWindowPanel::event 对"全为页面侧"或"隐藏面板"的触摸事件以 offset 重派给
+     DocumentViewport::handleProxiedPanelTouch；DocumentViewport::event 对"全在 panel 几何内"的事件重派
+     给 ZoomWindowPanel::handleTouchFromViewport；两处理函数与 TouchGestureHandler::handleTouchEvent
+     全链路传递 posOffset 坐标偏移；各 show/hide/前后台/Zoom Window 开关处清 tracker；TouchCancel
+     优先于掌托拒绝分支（含重派分支中同步取消本地手势）。
+     iOS 不再用全局 native 计数放大 fingerCount / 触发两指 native pinch / 判 Swallow 退出 / 判 TouchEnd
+     假结束，两指 pinch 位置优先使用事件自身 points（仅事件点不足时回退 native）；TouchBegin 两指分支
+     先结束已有 pan/惯性；TouchGestureHandler 主循环 Updated/Stationary 自动补入 tracked id 自愈。
+   - 单测：DocumentViewportTests 新增 testLaserTrailThinning（最小点距丢弃/重复丢弃/超限减半保首尾/
+     阈值翻倍上限 8px/默认 1500 上限）与 testTouchZoneTracker（锁存/混合/释放遗忘/Cancel/隐藏 forceProxied/
+     无锁存 Released 分类），登记 runUnitTests。
