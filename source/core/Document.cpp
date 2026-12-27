@@ -1832,6 +1832,13 @@ void Document::markPageDirty(int index)
     }
     QString uuid = m_pageOrder[index];
     m_dirtyPages.insert(uuid);
+    // Bump the page-local content revision for GPU tile caches. Only touch
+    // already-loaded pages: an unloaded page cannot have been edited and a
+    // later reload starts with a clean tile cache anyway.
+    auto loaded = m_loadedPages.find(uuid);
+    if (loaded != m_loadedPages.end() && loaded->second) {
+        ++loaded->second->contentRevision;
+    }
     markModified();
 }
 

@@ -168,14 +168,18 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
             }
             break;
         case GpuBackgroundLayer::Kind::Texture: {
-            if (layer.pixmap.isNull() || layer.textureKey.isEmpty()) {
+            if ((layer.image.isNull() && layer.pixmap.isNull())
+                || layer.textureKey.isEmpty()) {
                 break;
             }
             usedKeys.insert(layer.textureKey);
             QSGTexture* texture = m_textures.value(layer.textureKey, nullptr);
             if (!texture) {
-                QImage image = layer.pixmap.toImage().convertToFormat(
-                    QImage::Format_RGBA8888_Premultiplied);
+                QImage image = !layer.image.isNull()
+                    ? layer.image : layer.pixmap.toImage();
+                if (image.format() != QImage::Format_RGBA8888_Premultiplied) {
+                    image = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                }
                 texture = window()->createTextureFromImage(image);
                 if (!texture) {
                     break;
@@ -193,11 +197,15 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
         }
     }
 
-    // Viewport-sized content snapshots change on pan/zoom/edits; stale ones
-    // are pure GPU memory overhead, so drop them immediately after a rebuild.
+    // Document-space content tiles and viewport snapshots are regenerated
+    // by the viewport's own cache. Textures not referenced by this frame's
+    // nodes are stale (the CPU side keeps the pixels it wants), so release
+    // them immediately instead of letting them occupy video memory.
     for (auto it = m_textures.begin(); it != m_textures.end();) {
-        if (it.key().startsWith(QLatin1String("content:"))
-            && !usedKeys.contains(it.key())) {
+        const bool ownedByViewportCache =
+            it.key().startsWith(QLatin1String("content:"))
+            || it.key().startsWith(QLatin1String("tile:"));
+        if (ownedByViewportCache && !usedKeys.contains(it.key())) {
             delete it.value();
             it = m_textures.erase(it);
         } else {

@@ -46,6 +46,10 @@ public:
     int pageIndex = 0;          ///< Index of this page in the document (0-based)
     QSizeF size;                ///< Page dimensions in logical pixels
     bool modified = false;      ///< True if page has unsaved changes
+    /// Runtime-only page content revision (not serialized). Bumped by
+    /// Document::markPageDirty so GPU tile caches can invalidate just the
+    /// edited page without giving up reuse of every other visible page.
+    quint64 contentRevision = 0;
     
     // ===== Background =====
     

@@ -29,6 +29,8 @@
 #include "../gpu/GpuBackgroundItem.h"
 #include "../gpu/GpuOverlayWidget.h"
 #include <QQuickWidget>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
 #endif
 #ifdef Q_OS_IOS
 #include "../ios/IOSTouchTracker.h"
@@ -452,6 +454,8 @@ DocumentViewport::DocumentViewport(QWidget* parent)
 
 DocumentViewport::~DocumentViewport()
 {
+    m_gpuShuttingDown = true;
+    clearGpuTiles();
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuItem) {
         m_gpuItem->setViewport(nullptr);
@@ -585,6 +589,8 @@ void DocumentViewport::setDocument(Document* doc)
     m_document = doc;
     // Invalidate in-flight background PDF renders of the outgoing document.
     ++m_documentGeneration;
+    // Document-space content tiles belong to the outgoing document.
+    clearGpuTiles();
     // v60: cached laser base frame belongs to the outgoing document.
     m_laserBaseCache = QPixmap();
     m_laserBaseCacheValid = false;
@@ -3366,11 +3372,49 @@ QVector<int> DocumentViewport::visiblePages() const
 // GPU background canvas (Layer 1)
 // ============================================================================
 
+bool DocumentViewport::gpuBackendEnvironmentAllowed() const
+{
+    auto normalized = [](const QByteArray& raw) {
+        return raw.trimmed().toLower();
+    };
+    const QByteArray flag = normalized(qgetenv("SPEEDYNOTE_GPU"));
+    if (flag.isEmpty() || flag == "0" || flag == "false" || flag == "off") {
+        return false;
+    }
+    // The software scene graph cannot host QQuickWidget content reliably;
+    // keep the original CPU path instead of painting a blank canvas.
+    const QByteArray quickBackend = normalized(qgetenv("QT_QUICK_BACKEND"));
+    const QByteArray rhiBackend = normalized(qgetenv("QSG_RHI_BACKEND"));
+    if (quickBackend == "software" || rhiBackend == "software") {
+        return false;
+    }
+    return true;
+}
+
+void DocumentViewport::disableGpuRendering(const QString& reason)
+{
+    if (m_gpuFailed) {
+        return;
+    }
+    m_gpuFailed = true;
+    m_gpuContentRenderUsable = false;
+    m_gpuTileContentActive = false;
+    clearGpuTiles();
+    if (m_gpuCanvas) {
+        m_gpuCanvas->hide();
+    }
+    if (m_gpuOverlay) {
+        m_gpuOverlay->hide();
+    }
+    qWarning("SpeedyNote GPU rendering disabled, falling back to CPU: %s",
+             qUtf8Printable(reason));
+    update();
+}
+
 void DocumentViewport::initGpuBackgroundIfRequested()
 {
 #ifdef SPEEDYNOTE_HAS_QUICK
-    const QByteArray flag = qgetenv("SPEEDYNOTE_GPU");
-    if (flag.isEmpty() || flag == "0" || flag == "false" || flag == "off") {
+    if (!gpuBackendEnvironmentAllowed()) {
         return;
     }
     auto* canvas = new QQuickWidget(this);
@@ -3392,6 +3436,52 @@ void DocumentViewport::initGpuBackgroundIfRequested()
     overlay->setGeometry(rect());
     m_gpuOverlay = overlay;
 
+    // Runtime guard: the scene graph may fail to create a GPU context or
+    // fall back to a software/null renderer on a machine where the graphics
+    // driver is unavailable. In that case permanently switch this viewport
+    // back to the original CPU painter path instead of showing a blank
+    // canvas. Signals may be emitted from a render thread, so all handling
+    // is marshalled to the GUI thread and checks the current state again.
+    if (QQuickWindow* qw = canvas->quickWindow()) {
+        connect(qw, &QQuickWindow::sceneGraphInitialized, this, [this]() {
+            QMetaObject::invokeMethod(this, [this]() {
+                if (m_gpuShuttingDown || m_gpuFailed || !m_gpuCanvas) {
+                    return;
+                }
+                QQuickWindow* window = m_gpuCanvas->quickWindow();
+                QSGRendererInterface* iface = window ? window->rendererInterface() : nullptr;
+                const QSGRendererInterface::GraphicsApi api =
+                    iface ? iface->graphicsApi() : QSGRendererInterface::Unknown;
+                if (api == QSGRendererInterface::Software
+                    || api == QSGRendererInterface::Null
+                    || api == QSGRendererInterface::Unknown) {
+                    disableGpuRendering(QStringLiteral(
+                        "scene graph initialized without a GPU backend"));
+                }
+            }, Qt::QueuedConnection);
+        });
+        connect(qw, &QQuickWindow::sceneGraphError, this,
+                [this](QQuickWindow::SceneGraphError, const QString& message) {
+            QMetaObject::invokeMethod(this, [this, message]() {
+                if (m_gpuShuttingDown) {
+                    return;
+                }
+                disableGpuRendering(message.isEmpty()
+                    ? QStringLiteral("scene graph error") : message);
+            }, Qt::QueuedConnection);
+        });
+        connect(qw, &QQuickWindow::sceneGraphInvalidated, this, [this]() {
+            QMetaObject::invokeMethod(this, [this]() {
+                if (m_gpuShuttingDown || m_gpuFailed || !m_gpuCanvas
+                    || !m_gpuCanvas->isVisible()) {
+                    return;
+                }
+                disableGpuRendering(QStringLiteral(
+                    "scene graph invalidated (device lost)"));
+            }, Qt::QueuedConnection);
+        });
+    }
+
     // Stay hidden until paintEvent confirms the paged GPU path is active;
     // edgeless documents never show them.
     canvas->hide();
@@ -3401,7 +3491,7 @@ void DocumentViewport::initGpuBackgroundIfRequested()
 
 bool DocumentViewport::gpuBaseInUse() const
 {
-    return m_gpuCanvas && m_gpuOverlay
+    return m_gpuCanvas && m_gpuOverlay && !m_gpuFailed
         && (!m_document || !m_document->isEdgeless());
 }
 
@@ -3459,7 +3549,7 @@ QPixmap DocumentViewport::resolveGpuPdfPixmap(Page* page, qreal dpi)
     return pdfPixmap;
 }
 
-QVector<GpuBackgroundLayer> DocumentViewport::buildGpuBackgroundLayers(qreal /*dpr*/)
+QVector<GpuBackgroundLayer> DocumentViewport::buildGpuBackgroundLayers(qreal dpr)
 {
     QVector<GpuBackgroundLayer> layers;
     auto addSolid = [&layers](const QRectF& rect, const QColor& color) {
@@ -3570,27 +3660,23 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuBackgroundLayers(qreal /*d
         }
     }
 
-    // Layer 2: static ink/text/objects as one viewport-sized GPU texture,
+    // Layer 2/3: static ink/text/objects as document-space GPU tiles,
     // composited above every page background once the page loop finishes.
-    if (gpuContentUsable() && ensureGpuContentImage()) {
-        GpuBackgroundLayer content;
-        content.kind = GpuBackgroundLayer::Kind::Texture;
-        content.rect = viewportRect;
-        content.pixmap = m_gpuContentPixmap;
-        content.textureKey = m_gpuContentKey;
-        layers.append(content);
+    if (gpuTileContentUsable()) {
+        layers += buildGpuTileLayers(dpr);
     }
     return layers;
 }
 
-bool DocumentViewport::gpuContentUsable() const
+bool DocumentViewport::gpuTileContentUsable() const
 {
     if (!gpuBaseInUse() || !m_document || m_document->isEdgeless()) {
         return false;
     }
-    // Gestures use their own cached-frame fast paths; selection/drag/edit
-    // states either move content or hide part of it from the base render.
-    if (m_gesture.isActive() || m_zoomGestureActive || isScrolling()) {
+    // Pinch/zoom gestures use their own cached-frame fast path; selection,
+    // dragging and inline editing hide or move content away from the static
+    // tile raster, so those states stay on the CPU overlay painter.
+    if (m_gesture.isActive() || m_zoomGestureActive) {
         return false;
     }
     if (m_lassoSelection.isValid() || m_isDrawingLasso || m_isDrawingEraserLasso) {
@@ -3602,7 +3688,7 @@ bool DocumentViewport::gpuContentUsable() const
     if (m_inlineEditSession.active) {
         return false;
     }
-    // Erasers mutate committed strokes live, so the base texture would go
+    // Erasers mutate committed strokes live, so the base tiles would go
     // stale between updates; keep the CPU path while erasing.
     if (m_isDrawing && m_currentTool == ToolType::Eraser) {
         return false;
@@ -3610,159 +3696,257 @@ bool DocumentViewport::gpuContentUsable() const
     return true;
 }
 
-QString DocumentViewport::gpuContentGeometryKey() const
+qreal DocumentViewport::gpuPixelRatio() const
 {
-    if (!m_document) {
-        return QString();
+#ifdef SPEEDYNOTE_HAS_QUICK
+    if (m_gpuCanvas && m_gpuCanvas->quickWindow()) {
+        const qreal dpr = m_gpuCanvas->quickWindow()->effectiveDevicePixelRatio();
+        if (dpr > 0.0) {
+            return dpr;
+        }
     }
-    // Everything that changes the viewport-space raster apart from document
-    // content revisions. Revisions alone can be refreshed by repainting just
-    // the dirty region into the existing image.
-    return QStringLiteral("%1:%2:%3:%4:%5:%6:%7:%8")
+#endif
+    return devicePixelRatioF();
+}
+
+QString DocumentViewport::gpuTileStructuralKey(Page* page, int pageIndex, int col,
+                                               int row, int scaleKey) const
+{
+    const QString pageId = (page && !page->uuid.isEmpty())
+        ? page->uuid : QString::number(pageIndex);
+    const qreal pageW = page ? page->size.width() : 0.0;
+    const qreal pageH = page ? page->size.height() : 0.0;
+    return QStringLiteral("%1:%2:%3x%4:%5:%6:%7:%8")
         .arg(m_documentGeneration)
-        .arg(m_zoomLevel, 0, 'g', 17)
-        .arg(m_panOffset.x(), 0, 'g', 17)
-        .arg(m_panOffset.y(), 0, 'g', 17)
-        .arg(width())
-        .arg(height())
-        .arg(devicePixelRatioF(), 0, 'g', 17)
+        .arg(pageId)
+        .arg(pageW, 0, 'f', 2)
+        .arg(pageH, 0, 'f', 2)
+        .arg(scaleKey)
+        .arg(col)
+        .arg(row)
         .arg(m_isDarkMode ? 1 : 0);
 }
 
-QString DocumentViewport::gpuContentCacheKey() const
-{
-    if (!m_document) {
-        return QString();
-    }
-    return QStringLiteral("content:%1:%2")
-        .arg(gpuContentGeometryKey())
-        .arg(m_document->revision);
+namespace {
+constexpr int kGpuTilePixels = 512;
+constexpr int kGpuTileScaleQuantization = 1000;
+constexpr int kMaxGpuTileCacheEntries = 96;
+constexpr qreal kGpuTileMinScale = 0.05;
+constexpr qreal kGpuTileMaxScale = 64.0;
 }
 
-bool DocumentViewport::ensureGpuContentImage()
+void DocumentViewport::clearGpuTiles()
 {
-    if (!m_document || width() <= 0 || height() <= 0) {
-        return false;
-    }
-    const QString geometryKey = gpuContentGeometryKey();
-    const quint64 revision = m_document->revision;
-    const QString key = gpuContentCacheKey();
-    const bool haveImage = !m_gpuContentImage.isNull()
-        && !m_gpuContentPixmap.isNull();
-    if (haveImage && geometryKey == m_gpuContentGeometryKey
-        && revision == m_gpuContentRevision && key == m_gpuContentKey) {
-        // Repaints that did not change the cached content must not keep
-        // enlarging the next partial-update region.
-        m_gpuContentPendingRegion = QRegion();
-        return true;
-    }
-
-    const QRect pendingBounds = m_gpuContentPendingRegion.boundingRect();
-    const bool pendingIsLocal = !m_gpuContentPendingRegion.isEmpty()
-        && qint64(pendingBounds.width()) * pendingBounds.height()
-            <= qint64(width()) * height() * 3 / 4;
-
-    const qreal dpr = devicePixelRatioF();
-    const QSize pxSize(qMax(1, qRound(width() * dpr)),
-                       qMax(1, qRound(height() * dpr)));
-    if (pxSize.width() > 8192 || pxSize.height() > 8192) {
-        return false;
-    }
-
-    // Dirty-region refresh: same viewport transform/size, only document
-    // content changed, and the viewport already knows which region is dirty.
-    // Repaint just that region into the existing image (clearing it to
-    // transparent first) instead of rasterising the whole viewport.
-    if (haveImage && geometryKey == m_gpuContentGeometryKey
-        && pendingIsLocal
-        && m_gpuContentImage.size() == pxSize) {
-        QPainter painter(&m_gpuContentImage);
-        if (painter.isActive()) {
-            painter.scale(dpr, dpr);
-            const QRect clipLogical = m_gpuContentPendingRegion.boundingRect();
-            painter.setClipRegion(m_gpuContentPendingRegion);
-            painter.setCompositionMode(QPainter::CompositionMode_Source);
-            painter.fillRect(clipLogical, Qt::transparent);
-            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-            renderGpuContentInto(painter);
-            painter.end();
-
-            QPixmap pixmap = QPixmap::fromImage(m_gpuContentImage);
-            if (!pixmap.isNull()) {
-                pixmap.setDevicePixelRatio(dpr);
-                m_gpuContentPixmap = pixmap;
-                m_gpuContentKey = key;
-                m_gpuContentRevision = revision;
-                m_gpuContentPendingRegion = QRegion();
-                ++m_gpuContentPartialBuilds;
-                return true;
-            }
-        } else {
-            painter.end();
-        }
-    }
-
-    QImage image(pxSize, QImage::Format_ARGB32_Premultiplied);
-    if (image.isNull()) {
-        return false;
-    }
-    image.fill(Qt::transparent);
-    QPainter painter(&image);
-    if (!painter.isActive()) {
-        return false;
-    }
-    painter.scale(dpr, dpr);
-    renderGpuContentInto(painter);
-    painter.end();
-
-    QPixmap pixmap = QPixmap::fromImage(image);
-    if (pixmap.isNull()) {
-        return false;
-    }
-    pixmap.setDevicePixelRatio(dpr);
-    m_gpuContentImage = image;
-    m_gpuContentPixmap = pixmap;
-    m_gpuContentKey = key;
-    m_gpuContentGeometryKey = geometryKey;
-    m_gpuContentRevision = revision;
+    m_gpuTiles.clear();
     m_gpuContentPendingRegion = QRegion();
-    ++m_gpuContentFullBuilds;
-    return true;
+    m_gpuTileContentActive = false;
 }
 
-void DocumentViewport::renderGpuContentInto(QPainter& painter)
+void DocumentViewport::evictGpuTiles(quint64 frameSerial)
 {
-    if (!m_document || m_document->isEdgeless()) {
+    while (m_gpuTiles.size() > kMaxGpuTileCacheEntries) {
+        auto oldest = m_gpuTiles.end();
+        for (auto it = m_gpuTiles.begin(); it != m_gpuTiles.end(); ++it) {
+            if (it.value().lastUsed == frameSerial) {
+                continue;  // used by the frame currently being prepared
+            }
+            if (oldest == m_gpuTiles.end()
+                || it.value().lastUsed < oldest.value().lastUsed) {
+                oldest = it;
+            }
+        }
+        if (oldest == m_gpuTiles.end()) {
+            break;  // every cached tile is on screen
+        }
+        m_gpuTiles.erase(oldest);
+        ++m_gpuTileEvictions;
+    }
+}
+
+void DocumentViewport::renderGpuTileContentInto(QPainter& painter, Page* page,
+                                                int pageIndex,
+                                                const QRectF& tileRect)
+{
+    if (!m_document || !page) {
         return;
     }
     const bool prevOverlay = m_gpuOverlayPass;
     const bool prevSkip = m_gpuSkipStaticContent;
     const bool prevContentOnly = m_gpuContentOnlyPass;
+    const bool prevTileActive = m_gpuTileRenderActive;
+    const QRectF prevTileRect = m_gpuTileRenderRect;
+
+    m_gpuOverlayPass = false;
     m_gpuSkipStaticContent = false;
     m_gpuContentOnlyPass = true;
-
-    painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    painter.translate(-m_panOffset.x() * m_zoomLevel,
-                      -m_panOffset.y() * m_zoomLevel);
-    painter.scale(m_zoomLevel, m_zoomLevel);
-    const QVector<int> visible = visiblePages();
-    for (int pageIdx : visible) {
-        Page* page = m_document->page(pageIdx);
-        if (!page) {
-            continue;
-        }
-        painter.save();
-        painter.translate(pagePosition(pageIdx));
-        renderPage(painter, page, pageIdx);
-        painter.restore();
-    }
-    painter.restore();
+    m_gpuTileRenderActive = true;
+    m_gpuTileRenderRect = tileRect;
+    renderPage(painter, page, pageIndex);
 
     m_gpuOverlayPass = prevOverlay;
     m_gpuSkipStaticContent = prevSkip;
     m_gpuContentOnlyPass = prevContentOnly;
+    m_gpuTileRenderActive = prevTileActive;
+    m_gpuTileRenderRect = prevTileRect;
+}
+
+QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
+{
+    QVector<GpuBackgroundLayer> layers;
+    if (!m_document || m_document->isEdgeless() || m_document->pageCount() == 0
+        || width() <= 0 || height() <= 0 || m_zoomLevel <= 0.0) {
+        m_gpuContentPendingRegion = QRegion();
+        m_gpuTileContentActive = false;
+        return layers;
+    }
+
+    const qreal baseDpr = dpr > 0.0 ? dpr : devicePixelRatioF();
+    const qreal effectiveScale = qBound(kGpuTileMinScale,
+                                        baseDpr * m_zoomLevel,
+                                        kGpuTileMaxScale);
+    const int scaleKey = qMax(1, qRound(effectiveScale
+                                        * qreal(kGpuTileScaleQuantization)));
+    const qreal rasterScale = qreal(scaleKey)
+        / qreal(kGpuTileScaleQuantization);
+    if (rasterScale <= 0.0) {
+        m_gpuContentPendingRegion = QRegion();
+        m_gpuTileContentActive = false;
+        return layers;
+    }
+    const qreal tileLogical = qreal(kGpuTilePixels) / rasterScale;
+
+    const QRectF viewportRect(rect());
+    const QRectF visibleDoc = visibleRect();
+    const QRegion pendingRegion = m_gpuContentPendingRegion;
+    const QRect pendingBounds = pendingRegion.boundingRect();
+    const bool pendingIsLocal = !pendingRegion.isEmpty()
+        && qint64(pendingBounds.width()) * pendingBounds.height()
+            <= qint64(width()) * height() * 3 / 4;
+    const qreal invZoom = 1.0 / m_zoomLevel;
+    const quint64 frameSerial = ++m_gpuTileFrameSerial;
+
+    const QVector<int> visible = visiblePages();
+    for (int pageIdx : visible) {
+        Page* page = m_document->page(pageIdx);
+        if (!page || page->size.width() <= 0.0 || page->size.height() <= 0.0) {
+            continue;
+        }
+        const QPointF pos = pagePosition(pageIdx);
+        const QRectF pageLocal(0.0, 0.0, page->size.width(), page->size.height());
+        const QRectF pageVp((pos.x() - m_panOffset.x()) * m_zoomLevel,
+                            (pos.y() - m_panOffset.y()) * m_zoomLevel,
+                            page->size.width() * m_zoomLevel,
+                            page->size.height() * m_zoomLevel);
+        if (!pageVp.intersects(viewportRect)) {
+            continue;
+        }
+        const QRectF visibleLocal =
+            visibleDoc.translated(-pos).intersected(pageLocal);
+        if (visibleLocal.isEmpty()) {
+            continue;
+        }
+
+        QRectF dirtyPageLocal;
+        if (pendingIsLocal) {
+            for (const QRect& r : pendingRegion.rects()) {
+                const QRectF local(
+                    r.x() * invZoom + m_panOffset.x() - pos.x(),
+                    r.y() * invZoom + m_panOffset.y() - pos.y(),
+                    r.width() * invZoom, r.height() * invZoom);
+                dirtyPageLocal = dirtyPageLocal.isNull()
+                    ? local : dirtyPageLocal.united(local);
+            }
+        }
+
+        const quint64 pageRevision = page->contentRevision;
+        const qreal eps = 1e-6;
+        const int colStart = qFloor((visibleLocal.left() + eps) / tileLogical);
+        const int colEnd = qFloor((visibleLocal.right() - eps) / tileLogical);
+        const int rowStart = qFloor((visibleLocal.top() + eps) / tileLogical);
+        const int rowEnd = qFloor((visibleLocal.bottom() - eps) / tileLogical);
+
+        for (int row = rowStart; row <= rowEnd; ++row) {
+            for (int col = colStart; col <= colEnd; ++col) {
+                const QRectF gridRect(col * tileLogical, row * tileLogical,
+                                      tileLogical, tileLogical);
+                const QRectF tileRect = gridRect.intersected(pageLocal);
+                if (tileRect.isEmpty()) {
+                    continue;
+                }
+                const QRectF tileVp(
+                    (pos.x() + tileRect.x() - m_panOffset.x()) * m_zoomLevel,
+                    (pos.y() + tileRect.y() - m_panOffset.y()) * m_zoomLevel,
+                    tileRect.width() * m_zoomLevel,
+                    tileRect.height() * m_zoomLevel);
+                if (!tileVp.intersects(viewportRect)) {
+                    continue;
+                }
+
+                const QString key =
+                    gpuTileStructuralKey(page, pageIdx, col, row, scaleKey);
+                auto it = m_gpuTiles.find(key);
+                bool reused = false;
+                if (it != m_gpuTiles.end() && !it->image.isNull()) {
+                    if (it->pageRevision == pageRevision) {
+                        reused = true;
+                    } else if (pendingIsLocal && !dirtyPageLocal.isNull()
+                               && !dirtyPageLocal.intersects(tileRect)) {
+                        // The page changed, but this tile lies outside the
+                        // dirty region reported for the change: its pixels
+                        // are still valid, only its revision stamp is stale.
+                        it->pageRevision = pageRevision;
+                        reused = true;
+                    }
+                }
+
+                if (!reused) {
+                    const int pxW = qBound(1, qCeil(tileRect.width() * rasterScale - eps),
+                                           kGpuTilePixels);
+                    const int pxH = qBound(1, qCeil(tileRect.height() * rasterScale - eps),
+                                           kGpuTilePixels);
+                    QImage image(pxW, pxH, QImage::Format_ARGB32_Premultiplied);
+                    if (image.isNull()) {
+                        continue;
+                    }
+                    image.fill(Qt::transparent);
+                    {
+                        QPainter painter(&image);
+                        if (!painter.isActive()) {
+                            continue;
+                        }
+                        painter.setRenderHint(QPainter::Antialiasing, true);
+                        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                        painter.scale(rasterScale, rasterScale);
+                        painter.translate(-tileRect.x(), -tileRect.y());
+                        painter.setClipRect(tileRect);
+                        renderGpuTileContentInto(painter, page, pageIdx, tileRect);
+                    }
+                    GpuTileEntry fresh;
+                    fresh.image = image;
+                    fresh.pageRevision = pageRevision;
+                    fresh.textureKey = QStringLiteral("tile:%1:%2")
+                        .arg(key).arg(++m_gpuTileVersionSerial);
+                    it = m_gpuTiles.insert(key, fresh);
+                    ++m_gpuTileBuilds;
+                } else {
+                    ++m_gpuTileReuses;
+                }
+                it->lastUsed = frameSerial;
+
+                GpuBackgroundLayer layer;
+                layer.kind = GpuBackgroundLayer::Kind::Texture;
+                layer.rect = tileVp;
+                layer.image = it->image;
+                layer.textureKey = it->textureKey;
+                layers.append(layer);
+            }
+        }
+    }
+
+    m_gpuContentPendingRegion = QRegion();
+    m_gpuTileContentActive = !layers.isEmpty();
+    evictGpuTiles(frameSerial);
+    return layers;
 }
 
 void DocumentViewport::paintEvent(QPaintEvent* event)
@@ -3776,23 +3960,22 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         }
         if (useGpu) {
             syncGpuChildrenGeometry();
-            const bool contentActive = gpuContentUsable();
+            const bool tilesActive = gpuTileContentUsable();
+            if (tilesActive) {
+                m_gpuContentPendingRegion += event->region();
+                buildGpuTileLayers(gpuPixelRatio());
+            } else {
+                m_gpuContentPendingRegion = QRegion();
+                m_gpuTileContentActive = false;
+            }
             const bool contentModeChanged =
-                (contentActive != m_gpuLastContentActive);
-            m_gpuLastContentActive = contentActive;
+                (tilesActive != m_gpuLastContentActive);
+            m_gpuLastContentActive = tilesActive;
             // Repaint the GPU canvas (scene-graph sync pulls fresh layers) and
-            // the transparent overlay that paints text/ink/overlays on top.
+            // the transparent overlay that paints overlays (and, when tiles
+            // are not active, full content) on top.
             if (m_gpuItem) {
                 m_gpuItem->update();
-            }
-            if (contentActive) {
-                m_gpuContentPendingRegion += event->region();
-            } else {
-                // Re-entering the GPU content path must rebuild the full
-                // texture; partial dirty regions accumulated while another
-                // path owned the screen are not a complete invalidation.
-                m_gpuContentPendingRegion = QRegion();
-                m_gpuContentGeometryKey.clear();
             }
             m_gpuCanvas->update();
             if (contentModeChanged) {
@@ -3816,9 +3999,12 @@ void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect
     if (!gpuBaseInUse()) {
         return;
     }
-    // Layer 2: make sure the static content texture for this frame exists;
-    // paintScene() will then skip strokes/objects in the overlay pass.
-    m_gpuContentRenderUsable = gpuContentUsable() && ensureGpuContentImage();
+    // Layer 2/3: make sure the document-space content tiles for this frame
+    // exist; paintScene() will then skip strokes/objects in the overlay pass.
+    const QVector<GpuBackgroundLayer> tiles = gpuTileContentUsable()
+        ? buildGpuTileLayers(gpuPixelRatio())
+        : QVector<GpuBackgroundLayer>();
+    m_gpuContentRenderUsable = !tiles.isEmpty();
     paintScene(painter, dirtyRect, dirtyRegion, true, true);
     m_gpuContentRenderUsable = false;
 }
@@ -23471,7 +23657,12 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
         const QRectF tileLocalVp = visibleRect().translated(-pageOrigin);
         QRectF focusRect;
         VectorLayer::RenderTier tier = VectorLayer::RenderTier::Direct;
-        if (m_regionRenderActive) {
+        if (m_gpuTileRenderActive) {
+            // GPU content tiles rasterise directly into a bounded tile image:
+            // cache-free Direct tier with the tile as the clip/focus rect.
+            focusRect = m_gpuTileRenderRect;
+            tier = VectorLayer::RenderTier::Direct;
+        } else if (m_regionRenderActive) {
             // v55: Zoom Window offscreen render. Draw only the requested
             // page slice directly at the destination scale (crisp ink, no
             // viewport-sized caches or cache eviction).

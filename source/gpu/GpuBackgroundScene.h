@@ -13,6 +13,7 @@
 // ============================================================================
 
 #include <QColor>
+#include <QImage>
 #include <QPixmap>
 #include <QRectF>
 #include <QString>
@@ -33,8 +34,11 @@ struct GpuBackgroundLayer {
     /// Solid fill or line colour.
     QColor color;
 
-    /// Source pixels for Kind::Texture. Empty for the other kinds.
+    /// Source pixels for Kind::Texture. Empty for the other kinds. `image`
+    /// takes precedence when set (document-space content tiles keep a QImage
+    /// directly, avoiding a pixmap round-trip on every upload).
     QPixmap pixmap;
+    QImage image;
 
     /// Stable cache identity for a texture. Must change when the pixels change.
     QString textureKey;

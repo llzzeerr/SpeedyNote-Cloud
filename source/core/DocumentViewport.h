@@ -5736,17 +5736,31 @@ private:
     /// on top of the GPU background canvas (used by GpuOverlayWidget).
     void paintGpuOverlay(QPainter& painter, const QRect& dirtyRect,
                          const QRegion& dirtyRegion);
-    // Layer 2: static page content (ink/text/objects) is cached as one
-    // viewport-sized GPU texture; interactive overlays stay on the QPainter
-    // overlay above the canvas.
-    bool gpuContentUsable() const;
-    QString gpuContentGeometryKey() const;
-    QString gpuContentCacheKey() const;
-    bool ensureGpuContentImage();
-    void renderGpuContentInto(QPainter& painter);
+    // Layer 2/3: static page content (ink/text/objects) is cached as
+    // document-space tiles, rasterised on demand by the CPU and composited
+    // by the GPU. Panning/scrolling only move existing tile textures; edits
+    // re-rasterise only tiles intersecting the page's dirty region.
+    bool gpuTileContentUsable() const;
+    qreal gpuPixelRatio() const;
+    QString gpuTileStructuralKey(Page* page, int pageIndex, int col, int row,
+                                 int scaleKey) const;
+    void renderGpuTileContentInto(QPainter& painter, Page* page, int pageIndex,
+                                  const QRectF& tileRect);
+    QVector<GpuBackgroundLayer> buildGpuTileLayers(qreal dpr);
+    void clearGpuTiles();
+    void evictGpuTiles(quint64 frameSerial);
+    bool gpuBackendEnvironmentAllowed() const;
+    void disableGpuRendering(const QString& reason);
     void paintScene(QPainter& painter, const QRect& dirtyRect,
                     const QRegion& dirtyRegion, bool overlayOnly,
                     bool allowFastPaths);
+
+    struct GpuTileEntry {
+        QImage image;
+        QString textureKey;
+        quint64 pageRevision = 0;
+        quint64 lastUsed = 0;
+    };
 
     QQuickWidget* m_gpuCanvas = nullptr;
     GpuBackgroundItem* m_gpuItem = nullptr;
@@ -5754,16 +5768,19 @@ private:
     bool m_gpuOverlayPass = false;
     bool m_gpuContentOnlyPass = false;
     bool m_gpuSkipStaticContent = false;
+    bool m_gpuTileRenderActive = false;
+    QRectF m_gpuTileRenderRect;
     bool m_gpuContentRenderUsable = false;
     bool m_gpuLastContentActive = false;
-    QImage m_gpuContentImage;
-    QPixmap m_gpuContentPixmap;
-    QString m_gpuContentKey;
-    QString m_gpuContentGeometryKey;
-    quint64 m_gpuContentRevision = 0;
+    bool m_gpuFailed = false;
+    bool m_gpuShuttingDown = false;
+    QHash<QString, GpuTileEntry> m_gpuTiles;
+    quint64 m_gpuTileFrameSerial = 0;
+    quint64 m_gpuTileVersionSerial = 0;
     QRegion m_gpuContentPendingRegion;
-    quint64 m_gpuContentFullBuilds = 0;
-    quint64 m_gpuContentPartialBuilds = 0;
+    quint64 m_gpuTileBuilds = 0;
+    quint64 m_gpuTileReuses = 0;
+    quint64 m_gpuTileEvictions = 0;
 
     // ===== Rendering Helpers (Task 1.3.3) =====
     
