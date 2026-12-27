@@ -2408,3 +2408,21 @@ R. 全平台 GPU 构建配置与首轮跨平台验证（feat/gpu-rendering，202
    - 结论与后续：代码与构建配置已可做全平台构建；剩下只有真机/桌面实跑验证 GPU 画面与性能
      （Metal/D3D11/OpenGL/Vulkan）以及主 iOS workflow 在 macos-latest 排队被取消的问题
      （可用 intel fallback 或等 runner）。验证达标前不合并 main、不发 nightly-*。
+
+S. 首次 GPU nightly 发布（nightly-20261227-8，2026-12-27，用户明确指示“发release nightly”）
+   - 标签：nightly-20261227-8 轻量标签指向 808477e（避开 [skip ci] 的记录提交，与 nightly-7
+     同样的打标惯例），推送 public；未合并 main，v1.6.3-v55 稳定版保持冻结。
+   - 五个构建 workflow 全部 success：
+     * Linux Build 52105521215（deb amd64 5m7s / deb arm64 3m55s / rpm 6m19s）。
+     * Windows 52105521199（x86_64 5m8s / ARM64 6m29s）。
+     * Android 52105521239（arm32 + arm64 7m25s）。
+     * iPadOS 52105521262（.ipa + .deb 7m21s）。
+     * macOS 52105521225（x86_64 10m7s；arm64 前三次尝试均在 macos-latest 排队 15 分钟
+       未拿到 runner 被取消，第四次 rerun 拿到 runner 后 3m54s 成功）。
+   - 发布结果：GitHub Release nightly-20261227-8 已生成（prerelease=true，非 draft），共 11 个
+     资产，文件名均带 -nightly-20261227-8 后缀（Linux deb amd64/arm64 + rpm、Windows
+     amd64/arm64 installer、Android arm32/arm64 APK、iPadOS ipa + iphoneos-arm64 deb、
+     macOS x86_64/arm64 DMG）；docs/nightly.json 已由清单 workflow 刷新到该 tag。
+   - 仍待真机/桌面实测：各平台默认开启 GPU（SPEEDYNOTE_GPU_DEFAULT_ON=ON）后的 Metal /
+     D3D11 / OpenGL 画面正确性、透明叠层与滚动缩放性能；可用 SPEEDYNOTE_GPU=0 对比 CPU。
+     macos-latest arm64 runner 排队严重，必要时继续 rerun 或复用 intel fallback。
