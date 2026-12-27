@@ -166,27 +166,33 @@ Windows 为 `-1`。
 ```python
 import json, sys
 
+def key_of(r):
+    extra = r.get("extra") or {}
+    # 只把“区分子场景”的字段放进 key（例如 pan.step 的 zoom）；
+    # 不要用整个 extra（bytes 等随运行略有变化，会导致对不上）。
+    return (r["suite"], r["stage"], r["profile"], extra.get("zoom"))
+
 def load(path):
     data = json.load(open(path))
     rows = {}
     for r in data["results"]:
-        key = (r["suite"], r["stage"], r["profile"])
-        rows[key] = r
+        rows[key_of(r)] = r
     return data, rows
 
 base, b = load(sys.argv[1])
 head, h = load(sys.argv[2])
 print(f"base={base['meta']['app_build']} head={head['meta']['app_build']}")
-for key in sorted(set(b) & set(h)):
+for key in sorted(set(b) & set(h), key=lambda t: tuple(str(x) for x in t)):
     bm, hm = b[key]["mean"], h[key]["mean"]
     bp, hp = b[key]["p95"], h[key]["p95"]
     delta = (hm - bm) / bm * 100 if bm else 0.0
     flag = "  <-- REGRESSION" if delta > 10 else ("  (faster)" if delta < -10 else "")
-    print(f"{key[0]}/{key[1]}[{key[2]}]: mean {bm:.3f} -> {hm:.3f} ({delta:+.1f}%)  p95 {bp:.3f} -> {hp:.3f}{flag}")
+    extra = f" zoom={key[3]}" if key[3] is not None else ""
+    print(f"{key[0]}/{key[1]}[{key[2]}]{extra}: mean {bm:.3f} -> {hm:.3f} ({delta:+.1f}%)  p95 {bp:.3f} -> {hp:.3f}{flag}")
 ```
 
-注意 `scroll/pan.step`（zoom 1.0 与 2.0）、`export` 等同一 stage 可能有多行，比较脚本
-需要把 `extra`（如 `zoom`）一并纳入 key；这里为了简洁略去。
+首个基线数据保存在 `benchmarks/baseline/linux-offscreen-efe6603/`（含 CPU/GPU 两份
+JSON、日志和 `SUMMARY.md`），后续对比直接以该目录为 base。
 
 ## 在 CI 中运行
 
