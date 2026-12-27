@@ -2314,3 +2314,35 @@ P. GPU 渐进式迁移（feat/gpu-rendering，2026-12-27，全程仅 Linux CI，
      真机验证 Metal(iOS/macOS)/D3D11(Windows)/Vulkan/Linux 下 GPU 画面与 CPU 像素/性能对比，
      达标后再发 nightly-*，稳定版 v1.6.3-v55 保持冻结。后续可选：墨迹真正 GPU 顶点/着色器、
      文字字形图集（当前以视口纹理+局部更新替代，跨版本更稳）。
+
+Q. GPU 迁移第二阶段（feat/gpu-rendering，2026-12-27）：文档空间瓦片缓存 + 运行期 RHI 回退
+   - 运行期回退（98a28b5）：启用前拒绝 QT_QUICK_BACKEND=software / QSG_RHI_BACKEND=software；
+     QQuickWidget 场景图 signal 监听（sceneGraphInitialized 检查 graphicsApi 是否为
+     Software/Null/Unknown；sceneGraphError；sceneGraphInvalidated 且 canvas 可见视为设备丢失），
+     通过队列槽调用 disableGpuRendering 永久切回 CPU（隐藏 canvas/overlay、清瓦片、update）。
+     避免 GPU 驱动失败时出现空白画布。
+   - 取代第二/三层的“整张视口内容纹理”：静态页内容（墨迹+文字+对象）改为文档空间 512px 瓦片
+     （buildGpuTileLayers，QImage 直接上传，GpuBackgroundLayer 新增 image 字段）。每瓦片按
+     effectiveScale=dpr*zoom 量化 1/1000 档位栅格化；GPU 只做位置/缩放合成，所以平移/滚动
+     复用已有纹理不再重绘（测试验证 pan 不增加 build 次数）。缩放档位变化才重建新档瓦片，
+     回到旧档可命中缓存。
+   - 局部更新：Page 新增运行期 contentRevision（Page.h，不序列化），Document::markPageDirty
+     递增已加载页的 contentRevision。编辑时按文档/页/档位/网格 key 查找瓦片，仅重建与
+     m_gpuContentPendingRegion 映射到页局部后相交的瓦片；不相交瓦片沿用旧图像并只更新
+     revision 戳；无脏区或脏区过大才重建该页全部可见瓦片。瓦片级替换即实现局部 CPU 光栅化
+     与局部纹理上传；未使用瓦片纹理在 GpuBackgroundItem 重建节点时立即释放，CPU 侧瓦片 LRU
+     上限 96（evictGpuTiles）。
+   - 瓦片可用状态 gpuTileContentUsable：平移/滚动（isScrolling）不再排除，GPU 瓦片可在滚动中
+     复用；缩放手势、套索/选区、对象拖拽/缩放、内联文本编辑、橡皮实时擦除仍回退 CPU overlay
+     （与之前语义一致）。renderPage 在 m_gpuTileRenderActive 时强制 Direct tier 并把
+     m_gpuTileRenderRect 作为 focusRect，逐瓦片裁切绘制；背景/叠层/边框由 contentOnly 标志跳过。
+   - 测试：testGpuTileContentCache（瓦片尺寸/键前缀/墨迹像素、未变帧复用、平移零重建、
+     缩放新档与回旧档复用、脏区仅重建 1 个受影响瓦片且其余复用、无脏区全量重建）；
+     testGpuRuntimeGuard（env 预检 software 回退、GPU 关闭标志、disableGpuRendering 幂等锁存）。
+     test.yml Linux 日志 grep 已更新。Linux CI run 52096167245 → build success、
+     Results: 80 passed, 0 failed（耗时 3m47s）；未触发任何 macOS/iPadOS runner。
+   - 明确不再迁移（保留 CPU）：PDF 光栅化（MuPDF 无 GPU 后端，维持缓存+异步渲染）；交互叠层
+     （选区/光标/文本选择/缩放框，小区域 QPainter 更快）；导出/截图/CPU 回退金标准。
+     暂缓（需要真机 GPU 视觉验证后再做）：墨迹 GPU 顶点缓冲+着色器（跨层 z 序/半透明叠加/
+     抗锯齿与 CPU 像素一致性风险大，当前瓦片已避免 pan 重绘）、文字字形图集（排版必须 CPU，
+     瓦片+Qt 字体缓存已大幅减少重绘，边际收益低于风险）。
