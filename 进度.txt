@@ -2267,3 +2267,7 @@ O. v61/v62（2026-12-27）：Sideloadly 丢数据修复 + 云端按需下载 PDF
      18.4s vs 7.1s、MarkdownNote 15.6s vs ~2s），属 Intel runner 硬件/编译速度差异；Qt 安装
      62s vs 26s、configure 9.7s vs 5.4s。剩余 62 个 ccache miss 主要因 main 源树未同步 v62；
      代码不变的下一次构建预期接近全命中。
+   - v63 稳定版（CPU 基线）：2026-12-27 打 tag v1.6.3-v55 指向 f80ff95（与 nightly-20261227-7 同源），
+     触发五平台稳定版构建（macOS 52077723249、iPadOS 52077723209、Android 52077723266、
+     Windows 52077723285、Linux 52077723213）；新增 docs/CPU_STABLE_V1.6.3-v55.md 记录 CPU
+     渲染架构、已知限制与后续发版约定；以后 GPU 实验只进 nightly-*，稳定版入口固定 v1.6.3-v55。
