@@ -321,6 +321,11 @@ jobs:
           SUFFIX=""
           if [[ "${GITHUB_REF_NAME}" == v${VERSION}* ]]; then
             SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"
+          elif [[ "${GITHUB_REF_NAME}" == nightly-* ]]; then
+            # Nightly tags carry no base version: name the artifact with the
+            # full tag (e.g. -nightly-20261227-4) so every platform's download
+            # is distinguishable from stable (which keeps its short -vNN).
+            SUFFIX="-${GITHUB_REF_NAME}"
           fi
           [[ -n "$SUFFIX" ]] || exit 0
           shopt -s nullglob

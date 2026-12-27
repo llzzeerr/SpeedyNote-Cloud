@@ -48,6 +48,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QFontComboBox>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -9434,6 +9435,198 @@ public:
         return true;
     }
 
+    /**
+     * @brief v60 data-driven benchmark: cost of a long laser stroke on a dense
+     *        page. Prints frame timings and how many times the full page was
+     *        re-rendered per laser sample (baseline vs cached overlay path),
+     *        plus raw 3-layer beam paint cost at 300/750/1500 points.
+     */
+    static bool testLaserStrokePaintBenchmark()
+    {
+        printf("  testLaserStrokePaintBenchmark... ");
+        auto doc = Document::createNew("Laser stroke bench");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (page && page->layer(0)) {
+            page->backgroundType = Page::BackgroundType::None;
+            for (int i = 0; i < 140; ++i) {
+                const qreal y = 40.0 + (i % 35) * 26.0;
+                const qreal x0 = 30.0 + (i / 35) * 14.0;
+                page->layer(0)->addStroke(eraserTestLine(
+                    QString("bench-s%1").arg(i), QPointF(x0, y),
+                    QPointF(x0 + 720.0, y), 36, 4.0,
+                    (i % 3 == 0) ? Qt::red : Qt::black));
+            }
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(960, 640);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        DocumentViewport::LaserConfig cfg;
+        cfg.mode = 0;
+        cfg.width = 6;
+        cfg.fadeSeconds = 0;          // never fade: worst case retained trail
+        cfg.clearOnNextStroke = true;
+        DocumentViewport::setLaserConfig(cfg);
+        viewport.syncLaserOverlayConfig();
+        viewport.ensureLaserOverlay();
+        if (!viewport.m_laserOverlay) return false;
+
+        QVector<double> frameMs;
+        frameMs.reserve(121);
+        const quint64 paint0 = viewport.m_paintEventCallCount;
+        const quint64 render0 = viewport.m_renderPageCallCount;
+        QElapsedTimer total;
+        total.start();
+        viewport.m_laserOverlay->beginStroke(QPointF(40, 320));
+        for (int i = 1; i <= 120; ++i) {
+            const QPointF p(40.0 + i * 6.0, 320.0 + qSin(i * 0.18) * 70.0);
+            viewport.m_laserOverlay->moveStroke(p);
+            QElapsedTimer ft;
+            ft.start();
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            frameMs.append(ft.nsecsElapsed() / 1e6);
+        }
+        viewport.m_laserOverlay->endStroke();
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        const double totalMs = total.nsecsElapsed() / 1e6;
+        const quint64 paints = viewport.m_paintEventCallCount - paint0;
+        const quint64 renders = viewport.m_renderPageCallCount - render0;
+
+        auto avgRange = [&frameMs](int a, int b) {
+            double sum = 0.0; int n = 0;
+            for (int i = a; i < b && i < frameMs.size(); ++i) { sum += frameMs[i]; ++n; }
+            return n > 0 ? sum / n : 0.0;
+        };
+        const double first10 = avgRange(0, 10);
+        const double last10 = avgRange(frameMs.size() - 10, frameMs.size());
+        printf("[BENCH laserStroke] denseStrokes=140 moves=120 paints=%llu renderPageCalls=%llu "
+               "totalMs=%.2f first10AvgMs=%.3f last10AvgMs=%.3f\n",
+               (unsigned long long)paints, (unsigned long long)renders,
+               totalMs, first10, last10);
+
+        QWidget host;
+        auto benchBeam = [&host](int targetPoints) -> double {
+            LaserOverlay ov(&host);
+            LaserOverlay::Config c;
+            c.mode = LaserOverlay::Mode::Trail;
+            c.fadeMs = 0;
+            c.clearOnNextStroke = true;
+            ov.setConfig(c);
+            ov.beginStroke(QPointF(20.0, 300.0));
+            for (int i = 1; i < targetPoints; ++i)
+                ov.moveStroke(QPointF(20.0 + i * 1.0, 300.0 + qSin(i * 0.15) * 25.0));
+            QElapsedTimer t;
+            const int reps = 12;
+            t.start();
+            for (int k = 0; k < reps; ++k) {
+                QImage img(960, 640, QImage::Format_ARGB32_Premultiplied);
+                img.fill(Qt::transparent);
+                QPainter p(&img);
+                ov.paintBeams(p);
+            }
+            return t.nsecsElapsed() / 1e6 / reps;
+        };
+        const double beam300 = benchBeam(300);
+        const double beam750 = benchBeam(750);
+        const double beam1500 = benchBeam(1500);
+        printf("[BENCH laserBeams] points=300 meanMs=%.3f points=750 meanMs=%.3f "
+               "points=1500 meanMs=%.3f\n", beam300, beam750, beam1500);
+
+        viewport.hide();
+        if (paints == 0) {
+            printf("(no paint events observed: benchmark unreliable)\n");
+            return false;
+        }
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief v60 data-driven benchmark: hide/show gesture of the Zoom Window
+     *        on a dense page. Reports elapsed time and how many full-page /
+     *        region renders each toggle triggered.
+     */
+    static bool testZoomToggleCostBenchmark()
+    {
+        printf("  testZoomToggleCostBenchmark... ");
+        auto doc = Document::createNew("Zoom toggle bench");
+        doc->addPage();
+        Page* page = doc->page(0);
+        if (page && page->layer(0)) {
+            page->backgroundType = Page::BackgroundType::None;
+            for (int i = 0; i < 140; ++i) {
+                const qreal y = 40.0 + (i % 35) * 26.0;
+                const qreal x0 = 30.0 + (i / 35) * 14.0;
+                page->layer(0)->addStroke(eraserTestLine(
+                    QString("ztoggle-s%1").arg(i), QPointF(x0, y),
+                    QPointF(x0 + 720.0, y), 36, 4.0,
+                    (i % 3 == 0) ? Qt::blue : Qt::black));
+            }
+        }
+
+        DocumentViewport viewport;
+        viewport.resize(960, 640);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setZoomLevel(1.0);
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        QApplication::processEvents();
+
+        viewport.setZoomWindowVisible(true);
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (!viewport.isZoomWindowVisible() || !viewport.m_zoomWindowPanel)
+            return false;
+
+        const int cycles = 6;
+        double showSum = 0.0, hideSum = 0.0;
+        quint64 showPages = 0, hidePages = 0, showRegions = 0, hideRegions = 0;
+        quint64 showPaints = 0, hidePaints = 0;
+        for (int i = 0; i < cycles; ++i) {
+            QElapsedTimer t;
+            quint64 rp0 = viewport.m_renderPageCallCount;
+            quint64 rg0 = viewport.m_regionRenderCallCount;
+            quint64 pe0 = viewport.m_paintEventCallCount;
+            t.start();
+            viewport.setZoomWindowVisible(false);
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            hideSum += t.nsecsElapsed() / 1e6;
+            hidePages += viewport.m_renderPageCallCount - rp0;
+            hideRegions += viewport.m_regionRenderCallCount - rg0;
+            hidePaints += viewport.m_paintEventCallCount - pe0;
+
+            rp0 = viewport.m_renderPageCallCount;
+            rg0 = viewport.m_regionRenderCallCount;
+            pe0 = viewport.m_paintEventCallCount;
+            t.restart();
+            viewport.setZoomWindowVisible(true);
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            showSum += t.nsecsElapsed() / 1e6;
+            showPages += viewport.m_renderPageCallCount - rp0;
+            showRegions += viewport.m_regionRenderCallCount - rg0;
+            showPaints += viewport.m_paintEventCallCount - pe0;
+        }
+        printf("[BENCH zoomToggle] cycles=%d showAvgMs=%.2f hideAvgMs=%.2f "
+               "showRenderPages=%.1f hideRenderPages=%.1f showRegionRenders=%.1f "
+               "hideRegionRenders=%.1f showPaints=%.1f hidePaints=%.1f\n",
+               cycles, showSum / cycles, hideSum / cycles,
+               double(showPages) / cycles, double(hidePages) / cycles,
+               double(showRegions) / cycles, double(hideRegions) / cycles,
+               double(showPaints) / cycles, double(hidePaints) / cycles);
+        viewport.setZoomWindowVisible(false);
+        viewport.hide();
+        return (showPaints + hidePaints) > 0;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -9468,6 +9661,8 @@ public:
         runTest(testLaserClearOnNextStroke, "testLaserClearOnNextStroke");
         runTest(testLaserTrailThinning, "testLaserTrailThinning");
         runTest(testTouchZoneTracker, "testTouchZoneTracker");
+        runTest(testLaserStrokePaintBenchmark, "testLaserStrokePaintBenchmark");
+        runTest(testZoomToggleCostBenchmark, "testZoomToggleCostBenchmark");
         runTest(testObjectAlternateMouseMode, "testObjectAlternateMouseMode");
         runTest(testObjectGestureCancellation, "testObjectGestureCancellation");
         runTest(testObjectPageContainment, "testObjectPageContainment");

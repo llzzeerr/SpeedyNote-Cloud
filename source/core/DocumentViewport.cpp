@@ -3342,6 +3342,7 @@ QVector<int> DocumentViewport::visiblePages() const
 
 void DocumentViewport::paintEvent(QPaintEvent* event)
 {
+    ++m_paintEventCallCount;
     // Perf instrumentation. Declared before the QPainter on purpose: the
     // painter must be destroyed (and its work flushed) before the sampler's
     // destructor takes the end timestamp. Recording from a destructor also
@@ -22635,6 +22636,7 @@ DocumentViewport::chooseRenderTier(const QSizeF& tileSize,
 void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
 {
     if (!page || !m_document) return;
+    ++m_renderPageCallCount;
     
     Q_UNUSED(pageIndex);  // Used for PDF page lookup via page->pdfPageNumber
     
@@ -22943,6 +22945,7 @@ QImage DocumentViewport::renderPageRegionImage(int pageIndex,
     Page* page = m_document->page(pageIndex);
     if (!page) return QImage();
 
+    ++m_regionRenderCallCount;
     QImage image(pxSize, QImage::Format_RGB32);
     if (image.isNull()) return image;
     image.fill(paperColorForPage(page));

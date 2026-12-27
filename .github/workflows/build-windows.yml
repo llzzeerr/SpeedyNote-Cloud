@@ -296,7 +296,7 @@ jobs:
           $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(SpeedyNote VERSION ([0-9]+\.[0-9]+\.[0-9]+)').Matches[0].Groups[1].Value
           $tag = $env:GITHUB_REF_NAME
           $suffix = ""
-          if ($tag.StartsWith("v$version")) { $suffix = $tag.Substring(1 + $version.Length) }
+          if ($tag.StartsWith("v$version")) { $suffix = $tag.Substring(1 + $version.Length) } elseif ($tag.StartsWith("nightly-")) { $suffix = "-$tag" }
           if ([string]::IsNullOrEmpty($suffix)) { exit 0 }
           Get-ChildItem -Path Output -Filter *.exe | ForEach-Object {
             $newName = $_.Name.Replace($version, "$version$suffix")
@@ -594,7 +594,7 @@ jobs:
           $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(SpeedyNote VERSION ([0-9]+\.[0-9]+\.[0-9]+)').Matches[0].Groups[1].Value
           $tag = $env:GITHUB_REF_NAME
           $suffix = ""
-          if ($tag.StartsWith("v$version")) { $suffix = $tag.Substring(1 + $version.Length) }
+          if ($tag.StartsWith("v$version")) { $suffix = $tag.Substring(1 + $version.Length) } elseif ($tag.StartsWith("nightly-")) { $suffix = "-$tag" }
           if ([string]::IsNullOrEmpty($suffix)) { exit 0 }
           Get-ChildItem -Path Output -Filter *.exe | ForEach-Object {
             $newName = $_.Name.Replace($version, "$version$suffix")

@@ -384,11 +384,15 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           set -euo pipefail
-          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
-            SpeedyNote.app/Contents/Info.plist)
+          # Base version from CMakeLists: Info.plist now records the full
+          # version (1.6.3-nightly-...) and must not be used as the prefix to
+          # strip against the tag.
+          VERSION=$(sed -n 's/^project(SpeedyNote VERSION \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' CMakeLists.txt | head -n 1)
           SUFFIX=""
           if [[ "${GITHUB_REF_NAME}" == v${VERSION}* ]]; then
             SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"
+          elif [[ "${GITHUB_REF_NAME}" == nightly-* ]]; then
+            SUFFIX="-${GITHUB_REF_NAME}"
           fi
           [[ -n "$SUFFIX" ]] || exit 0
           shopt -s nullglob

@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.speedynote.app"
     android:versionCode="@ANDROID_VERSION_CODE@"
-    android:versionName="@PROJECT_VERSION@"
+    android:versionName="@SPEEDYNOTE_FULL_VERSION@"
     android:installLocation="auto">
 
     <!-- Permissions -->

@@ -6,6 +6,27 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ============================================================================
+# Build identity (single source of truth for the visible build label)
+# ============================================================================
+# CI passes the tag name (e.g. "v1.6.3-v54", "nightly-20261227-4") in
+# SPEEDYNOTE_BUILD_NAME. Strip the leading version and make sure any non-empty
+# suffix starts with '-' so every display is "1.6.3-v54" /
+# "1.6.3-nightly-20261227-4" (stable keeps its short -vNN label, nightly keeps
+# the full channel/date/number tag). SPEEDYNOTE_FULL_VERSION is what packages
+# (Info.plist, Android versionName, installer) record, so installed builds
+# stay distinguishable without lengthening the base version elsewhere.
+set(SPEEDYNOTE_BUILD_NAME "" CACHE STRING "Extra build label shown in About")
+if(NOT SPEEDYNOTE_BUILD_NAME AND DEFINED ENV{SPEEDYNOTE_BUILD_NAME})
+    set(SPEEDYNOTE_BUILD_NAME "$ENV{SPEEDYNOTE_BUILD_NAME}")
+endif()
+string(REGEX REPLACE "^v?${PROJECT_VERSION}" "" SPEEDYNOTE_BUILD_NAME
+                     "${SPEEDYNOTE_BUILD_NAME}")
+if(SPEEDYNOTE_BUILD_NAME AND NOT SPEEDYNOTE_BUILD_NAME MATCHES "^-")
+    set(SPEEDYNOTE_BUILD_NAME "-${SPEEDYNOTE_BUILD_NAME}")
+endif()
+set(SPEEDYNOTE_FULL_VERSION "${PROJECT_VERSION}${SPEEDYNOTE_BUILD_NAME}")
+
+# ============================================================================
 # Build Options
 # ============================================================================
 option(ENABLE_DEBUG_OUTPUT "Enable verbose debug output (qDebug prints)" OFF)
@@ -1291,10 +1312,10 @@ elseif(IOS)
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/ios/Info.plist"
         MACOSX_BUNDLE_GUI_IDENTIFIER "org.speedynote.speedynote"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${SPEEDYNOTE_FULL_VERSION}"
         XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2"
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "org.speedynote.speedynote"
-        XCODE_ATTRIBUTE_MARKETING_VERSION "${PROJECT_VERSION}"
+        XCODE_ATTRIBUTE_MARKETING_VERSION "${SPEEDYNOTE_FULL_VERSION}"
         XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "${PROJECT_VERSION}"
         XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
     )
@@ -1430,16 +1451,8 @@ endif()
 # ============================================================================
 # Version Defines (single source of truth: project(VERSION ...) above)
 # ============================================================================
-# SPEEDYNOTE_BUILD_NAME makes two builds of the same version distinguishable in
-# the About panel. CI passes the tag name (e.g. "v1.6.3-v14"); the version part
-# is stripped so the label reads "1.6.3-v14". A plain build shows just "1.6.3".
-set(SPEEDYNOTE_BUILD_NAME "" CACHE STRING "Extra build label shown in About")
-if(NOT SPEEDYNOTE_BUILD_NAME AND DEFINED ENV{SPEEDYNOTE_BUILD_NAME})
-    set(SPEEDYNOTE_BUILD_NAME "$ENV{SPEEDYNOTE_BUILD_NAME}")
-endif()
-string(REGEX REPLACE "^v?${PROJECT_VERSION}" "" SPEEDYNOTE_BUILD_NAME
-                     "${SPEEDYNOTE_BUILD_NAME}")
-
+# SPEEDYNOTE_BUILD_NAME / SPEEDYNOTE_FULL_VERSION are derived right after
+# project() at the top of this file so platform package metadata can use them.
 target_compile_definitions(speedynote PRIVATE
     APP_VERSION="${PROJECT_VERSION}"
     APP_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}

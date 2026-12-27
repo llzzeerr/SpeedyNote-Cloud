@@ -4359,6 +4359,13 @@ private:
     
     // ===== Performance Instrumentation State =====
     ViewportPerfMonitor m_perf;                       ///< Per-frame paint statistics
+
+    // Lightweight counters for data-driven render-cost checks/tests (v60).
+    // Always incremented (one add per call) so tests and logs can prove which
+    // paths ran instead of inferring it from timing alone.
+    quint64 m_paintEventCallCount = 0;      ///< DocumentViewport::paintEvent entries
+    quint64 m_renderPageCallCount = 0;      ///< DocumentViewport::renderPage entries
+    quint64 m_regionRenderCallCount = 0;    ///< renderPageRegionImage actual renders
     
     // ===== Deferred Viewport Gesture State (Task 2.3 - Zoom/Pan Optimization) =====
     /**
