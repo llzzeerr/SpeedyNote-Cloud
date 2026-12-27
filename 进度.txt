@@ -2233,3 +2233,26 @@ N. v60 版本标识全平台 + 激光/缩放性能数据修复（2026-12-27）�
        macos-mupdf-1.24.10-x86_64-min12-xcode16.4-...），arm64 仍命中 main 缓存（135s）。
        下次 nightly tag 的 Intel 构建预计从 20m49s 降到约 10 分钟（省掉 ccache 300s 超时 + MuPDF 429s 重编
        + Qt 下载）。待用户确认后再打 nightly-20261227-6 全平台发布验证。
+
+O. v61/v62（2026-12-27）：Sideloadly 丢数据修复 + 云端按需下载 PDF + Intel ccache
+   - Sideloadly 重装清空 iPad 容器事故：nightly-5 IPA 的 Info.plist CFBundleShortVersionString=
+     `1.6.3-nightly-20261227-5`，semver 预发布低于旧版 `1.6.3`，Sideloadly 判降级→卸载重装→
+     Library/Application Support 里的笔记库/PDF 全部丢失。修复 c834269：Apple plist 短版本恢复
+     纯数字 1.6.3；下载文件名、关于页(APP_BUILD)、CLI 保留完整标签；ios/darwin 工作流加 plist
+     版本纯数字守卫。nightly-20261227-6 全平台发布成功（11 资产），实测 IPA plist=1.6.3。
+   - macOS Intel 提速：nightly-5 x86 20m49s vs arm 4m09s；根因=Intel 无 ccache（Homebrew 超时
+     300s）、MuPDF/Qt 缓存缺失（tag 只能读 main 缓存）、Intel 硬件单线程更慢（moc 45s vs 17s、
+     同规模编译 307s vs arm ~208s 估算）。阶段 A：跳过 Intel ccache 超时 + main 预热 Qt/MuPDF
+     缓存 → nightly-6 x86 8m23s（503s：Qt 40s、MuPDF skip、Build 426s）vs arm 3m59s（239s：
+     Build 154s 含 ccache 命中）；差值 264s 中 272s 全在 Build SpeedyNote（Intel 无 ccache）。
+     阶段 B：f80ff95 改用 ccache 官方 universal darwin 二进制（4.14.4，免 Homebrew），双架构
+     Setup 均启用；需在 main 预热 Intel ccache（run 52073158193）。
+   - v62 云端下载 PDF（f80ff95）：新增 Sync::CloudPdfFetcher（按 sync.json 映射查 pdfs/ 远端，
+     校验大小、.part 原子重命名下载到 pdfs/，仅下载不删除/不整库同步）；MissingPdfBanner 增加
+     Download from Cloud 按钮（仅当 WebDAV 已配置且缺失源在 sync.json 有映射时显示）；MainWindow
+     新增 downloadMissingPdfsFromCloud（locateSource 重新绑定后通知刷新）；PdfSourcesDialog 同样
+     增加按钮；DocumentViewport::PdfWarning 增加 cloudDownloadAvailable 字段。
+   - 测试：testPdfBannerCloudButton / testPdfWarningState 扩展（77 passed 0 failed，Linux run
+     52072415337）；SyncIntegrationTests 新增 testCloudPdfFetchRestoresMissingPdf（种子同步→删本地
+     →按需下载字节一致→删远端后提示 Not on the server 且无残留文件），Linux 新增 sync-integration
+     step 全部通过（WebDav 测试服务器在本机 loopback，无外部依赖）。
