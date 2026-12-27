@@ -45,7 +45,9 @@ QT_QPA_PLATFORM=offscreen SPEEDYNOTE_GPU=1 speedynote --benchmark --benchmark-ou
 | `heavy`  | 20   | 240      | 5          | 8    | 同上                      | 同上                      |
 
 页面尺寸 816×1056 逻辑像素；视口固定 1280×800 逻辑像素，`SingleColumn`，初始 zoom 1.0，
-`Qt::WA_DontShowOnScreen`（不弹真实窗口，但走完整的 show/paint 路径）。
+`Qt::WA_DontShowOnScreen`（不弹真实窗口，但走完整的 show/paint 路径）。在开始所有测量前
+会先做一次不记录的 warm-up（一次性字体/Quick/绘制管线初始化），避免 `light` 档位
+（最先运行）吸收进程级初始化成本。
 
 ## Suite 与指标
 
@@ -56,7 +58,7 @@ QT_QPA_PLATFORM=offscreen SPEEDYNOTE_GPU=1 speedynote --benchmark --benchmark-ou
 
 | suite   | stage                                      | 测量内容 |
 |---------|--------------------------------------------|----------|
-| `open`  | `load.bundle`                              | `Document::loadBundle` 解析整个 bundle |
+| `open`  | `load.bundle`                              | `Document::loadBundle` 解析 manifest（bundle 是懒加载，页面内容要到首次访问才读） |
 |         | `viewport.create`                          | 构造/显示 `DocumentViewport`（不含文档） |
 |         | `attach.firstPaint`                        | `setDocument` + 布局 + 首次完整绘制 |
 |         | `repaint.full`                             | 文档已挂载后的整窗 `update()` 重绘 |

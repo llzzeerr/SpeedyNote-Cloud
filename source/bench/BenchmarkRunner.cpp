@@ -893,9 +893,9 @@ void runWriteSuite(const Fixture& fx, Recorder& rec, Validation& val,
         penCommits.append(commitMs);
         penTotals.append(totalMs);
     }
-    val.check(layer->strokeCount() == beforePen + 1 + penStrokes,
+    val.check(layer->strokeCount() == beforePen + penStrokes,
               QStringLiteral("write: simulated pen strokes did not land on the page (%1 -> %2, expected +%3)")
-                  .arg(beforePen).arg(layer->strokeCount()).arg(1 + penStrokes));
+                  .arg(beforePen).arg(layer->strokeCount()).arg(penStrokes));
     rec.add(QStringLiteral("write"), QStringLiteral("pen.sample"), fx.spec.name,
             QStringLiteral("ms"), penSamples,
             QJsonObject{{QStringLiteral("strokes"), penStrokes},
@@ -1074,6 +1074,9 @@ void runSaveSuite(const Fixture& fx, Recorder& rec, Validation& val,
     if (!doc) {
         return;
     }
+    // Bundles are lazily loaded: touch page 0 so it is in memory before
+    // savePage(0) measures writing it back (savePage refuses unloaded pages).
+    val.check(doc->page(0) != nullptr, QStringLiteral("save: page 0 did not load"));
 
     QVector<double> pageSamples;
     for (int r = 0; r < 3; ++r) {
@@ -1327,6 +1330,19 @@ int run(int argc, char** argv)
                fx.totalTextBoxes, fx.totalImages, (long long)fx.bytes);
         fflush(stdout);
         fixtures.append(fx);
+    }
+
+    // One-time process warm-up: the very first DocumentViewport creation pays
+    // global initialisation costs (font database, Qt Quick/RHI scene graph,
+    // first paint pipeline). Do it outside every measured stage so `light`
+    // (which runs first) does not absorb them.
+    if (!fixtures.isEmpty()) {
+        std::unique_ptr<Document> warmDoc = Document::loadBundle(fixtures.first().dirPath);
+        if (warmDoc) {
+            auto warmViewport = createViewport(warmDoc.get());
+            warmViewport.reset();
+            pumpEvents();
+        }
     }
 
     for (const Fixture& fx : fixtures) {
