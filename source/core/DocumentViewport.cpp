@@ -4498,9 +4498,11 @@ void DocumentViewport::makeGpuTileWritable(GpuTileEntry& entry)
         || entry.image.height() <= 0) {
         return;
     }
-    // Already private and tight: QPainter paints it in place and
-    // QSGPlainTexture uploads it without a conversion copy.
-    if (entry.sharedRasterKey == nullptr && entry.image.isDetached()) {
+    // A detached QImage is the sole holder of its pixel buffer, so QPainter
+    // paints it in place; only views shared with the cached frame layers or
+    // sibling state need the pooled private copy below (a tile we already
+    // made writable, or an off-screen tile nobody else references, lands here).
+    if (entry.image.isDetached()) {
         return;
     }
     const int w = entry.image.width();
