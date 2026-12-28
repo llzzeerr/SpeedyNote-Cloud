@@ -19,6 +19,7 @@
 #include <mupdf/pdf.h>
 
 #include <QBuffer>
+#include <QByteArray>
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QFile>
@@ -33,6 +34,7 @@
 #include <cstring>   // for memcpy/strlen in the fast PDF content writer
 #include <functional> // OUT2: std::function for the outline export-index resolver
 #include <map>       // for ExtGState alpha cache
+#include <thread>    // parallel page-stream pre-compression
 #include <unordered_map> // OUT2: notebook-page -> export-index lookup
 #include <vector>    // for content stream tokenizer
 
@@ -70,6 +72,7 @@ struct PdfExportDiag {
     bool enabled = false;
     quint64 initNs = 0;
     quint64 buildPagesNs = 0;
+    quint64 precompressNs = 0;
     quint64 metaNs = 0;
     quint64 saveNs = 0;
     quint64 backgroundNs = 0;
@@ -91,6 +94,142 @@ struct PdfDiagTimer {
         if (active && slot) *slot += timer.nsecsElapsed();
     }
 };
+
+// MuPDF's pdf_save_document() deflates every uncompressed stream serially on
+// the calling thread, which dominated stroke-heavy exports (~730 ms of an
+// 840 ms heavy export). Page content streams are independent, so deflate them
+// ahead of time in a small worker pool, wrap each as /FlateDecode and let
+// pdf_save_document copy the already-compressed bytes through unchanged.
+// Work is batched (page count and raw bytes) so peak memory stays bounded on
+// documents with many pages. Workers only touch Qt byte arrays, never MuPDF.
+static void precompressOutputPageStreams(fz_context* ctx, pdf_document* doc)
+{
+    if (!ctx || !doc) return;
+    struct StreamTask {
+        pdf_obj* obj = nullptr;   // kept indirect Contents stream object
+        QByteArray raw;
+        QByteArray compressed;
+    };
+    constexpr int kMaxBatchTasks = 6;
+    constexpr qsizetype kMaxBatchRawBytes = 8 * 1024 * 1024;
+    constexpr qsizetype kMinCompressBytes = 512;
+
+    auto compressBatch = [&](std::vector<StreamTask>& batch) {
+        if (batch.empty()) return;
+        const int count = static_cast<int>(batch.size());
+        const int maxThreads = qBound(1, int(std::thread::hardware_concurrency()), 4);
+        const int threads = qMin(maxThreads, count);
+        auto runSlice = [&batch, count, threads](int tid) {
+            for (int i = tid; i < count; i += threads) {
+                batch[size_t(i)].compressed =
+                    qCompress(batch[size_t(i)].raw, /*compressionLevel=*/-1);
+            }
+        };
+        if (threads <= 1) {
+            runSlice(0);
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(size_t(threads - 1));
+            int started = 1;
+            try {
+                for (; started < threads; ++started) {
+                    workers.emplace_back(runSlice, started);
+                }
+            } catch (...) {
+                // Thread creation failed: finish remaining slices inline.
+            }
+            runSlice(0);
+            for (std::thread& worker : workers) worker.join();
+        }
+        for (StreamTask& task : batch) {
+            // qCompress output = 4-byte big-endian size hint + zlib stream.
+            if (task.obj && task.compressed.size() > 4) {
+                const unsigned char* payload = reinterpret_cast<const unsigned char*>(
+                    task.compressed.constData()) + 4;
+                const size_t payloadSize = size_t(task.compressed.size() - 4);
+                fz_buffer* buf = nullptr;
+                fz_try(ctx) {
+                    buf = fz_new_buffer_from_copied_data(ctx, payload, payloadSize);
+                    if (buf) {
+                        pdf_dict_put(ctx, task.obj, PDF_NAME(Filter), PDF_NAME(FlateDecode));
+                        pdf_dict_del(ctx, task.obj, PDF_NAME(DecodeParms));
+                        pdf_update_stream(ctx, doc, task.obj, buf, /*compressed=*/1);
+                    }
+                }
+                fz_always(ctx) {
+                    if (buf) fz_drop_buffer(ctx, buf);
+                }
+                fz_catch(ctx) {
+                    qWarning() << "[MuPdfExporter] precompress stream failed:"
+                               << fz_caught_message(ctx);
+                }
+            }
+            if (task.obj) pdf_drop_obj(ctx, task.obj);
+            task.obj = nullptr;
+            task.raw.clear();
+            task.compressed.clear();
+        }
+        batch.clear();
+    };
+
+    std::vector<StreamTask> batch;
+    qsizetype batchRawBytes = 0;
+    const int pageCount = pdf_count_pages(ctx, doc);
+    for (int i = 0; i < pageCount; ++i) {
+        pdf_obj* keepObj = nullptr;
+        QByteArray rawBytes;
+        qint64 rawLen = 0;
+        fz_buffer* raw = nullptr;
+        fz_try(ctx) {
+            pdf_obj* pageObj = pdf_lookup_page_obj(ctx, doc, i);
+            pdf_obj* contents = pageObj
+                ? pdf_dict_get(ctx, pageObj, PDF_NAME(Contents)) : nullptr;
+            // Only raw, single, unfiltered streams are ours to pre-compress.
+            // Grafted source-PDF pages and images already carry a Filter.
+            if (contents && pdf_is_indirect(ctx, contents)
+                && pdf_is_stream(ctx, contents)
+                && !pdf_dict_get(ctx, contents, PDF_NAME(Filter))
+                && !pdf_dict_get(ctx, contents, PDF_NAME(DecodeParms))) {
+                raw = pdf_load_raw_stream(ctx, contents);
+                if (raw) {
+                    unsigned char* data = nullptr;
+                    const size_t len = fz_buffer_storage(ctx, raw, &data);
+                    if (data && len >= size_t(kMinCompressBytes)) {
+                        keepObj = pdf_keep_obj(ctx, contents);
+                        rawLen = qint64(len);
+                        rawBytes = QByteArray(reinterpret_cast<const char*>(data),
+                                              qsizetype(len));
+                    }
+                }
+            }
+        }
+        fz_always(ctx) {
+            if (raw) fz_drop_buffer(ctx, raw);
+        }
+        fz_catch(ctx) {
+            // Leave this stream for MuPDF's writer to compress normally.
+            if (keepObj) {
+                pdf_drop_obj(ctx, keepObj);
+                keepObj = nullptr;
+            }
+            rawBytes.clear();
+        }
+        if (keepObj) {
+            StreamTask task;
+            task.obj = keepObj;
+            task.raw = std::move(rawBytes);
+            batchRawBytes += rawLen;
+            batch.push_back(std::move(task));
+        }
+        if (static_cast<int>(batch.size()) >= kMaxBatchTasks
+            || batchRawBytes >= kMaxBatchRawBytes) {
+            compressBatch(batch);
+            batchRawBytes = 0;
+        }
+    }
+    compressBatch(batch);
+}
+
 
 // ============================================================================
 // Content Stream Color Rewriting (for vector-preserving dark mode export)
@@ -867,6 +1006,17 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
     if (g_pdfExportDiag.enabled) {
         g_pdfExportDiag.buildPagesNs += pagesTimer.nsecsElapsed();
     }
+
+    // Deflate page content streams in parallel; pdf_save_document() would
+    // otherwise compress them one by one on this thread.
+    {
+        QElapsedTimer precompressTimer;
+        if (g_pdfExportDiag.enabled) precompressTimer.start();
+        precompressOutputPageStreams(m_ctx, m_outputDoc);
+        if (g_pdfExportDiag.enabled) {
+            g_pdfExportDiag.precompressNs += precompressTimer.nsecsElapsed();
+        }
+    }
     
     // Metadata and outline are taken from the PRIMARY source; re-activate it since
     // the page loop may have left another source active.
@@ -917,14 +1067,17 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         auto ms = [](quint64 ns) { return double(ns) / 1e6; };
         fprintf(stderr,
                 "[BENCH][pdf-diag] pages=%d total=%.1f init=%.1f buildPages=%.1f "
-                "strokes=%.1f bg=%.1f images=%.1f pageAdd=%.1f meta=%.1f save=%.1f\n",
+                "strokes=%.1f bg=%.1f images=%.1f pageAdd=%.1f precompress=%.1f "
+                "meta=%.1f save=%.1f\n",
                 result.pagesExported,
                 ms(g_pdfExportDiag.initNs + g_pdfExportDiag.buildPagesNs
-                   + g_pdfExportDiag.metaNs + g_pdfExportDiag.saveNs),
+                   + g_pdfExportDiag.precompressNs + g_pdfExportDiag.metaNs
+                   + g_pdfExportDiag.saveNs),
                 ms(g_pdfExportDiag.initNs), ms(g_pdfExportDiag.buildPagesNs),
                 ms(g_pdfExportDiag.strokesNs), ms(g_pdfExportDiag.backgroundNs),
                 ms(g_pdfExportDiag.imagesNs), ms(g_pdfExportDiag.pageAddNs),
-                ms(g_pdfExportDiag.metaNs), ms(g_pdfExportDiag.saveNs));
+                ms(g_pdfExportDiag.precompressNs), ms(g_pdfExportDiag.metaNs),
+                ms(g_pdfExportDiag.saveNs));
     }
     
     // Cleanup and signal success

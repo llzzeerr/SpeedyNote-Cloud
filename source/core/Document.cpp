@@ -798,6 +798,19 @@ bool Document::needsMaterialization() const
     if (m_bundlePath.isEmpty()) {
         return false;
     }
+    // Only pages bound to a non-primary (imported) PDF source can need
+    // materialization. Checking this first avoids forcing lazy page loads for
+    // plain notebooks, which used to make SNBX export parse every page.
+    bool hasImportedSource = false;
+    for (const PdfSource& source : m_pdfSources) {
+        if (!source.primary) {
+            hasImportedSource = true;
+            break;
+        }
+    }
+    if (!hasImportedSource) {
+        return false;
+    }
     QHash<QString, int> bundledPageCounts;
     // Collect referenced (sourceId -> original pages) from live pages, skipping
     // the primary source (empty id), which always stays external.
