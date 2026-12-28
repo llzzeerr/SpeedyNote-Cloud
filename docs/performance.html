@@ -67,10 +67,11 @@
         <tr><td><code>963e931</code></td><td>裁掉 776 行多余引用</td><td>27.0 s</td><td>96%</td><td>13.7 s</td><td>258.0 s（抖动）</td><td>—</td></tr>
         <tr><td><code>79617e2</code></td><td>拆分稳定</td><td class="good">12.6 s</td><td class="good">98%</td><td class="good">13.4 s</td><td>198.0 s</td><td>—</td></tr>
         <tr><td><code>ce98d7d</code></td><td>橡皮擦修复 + 大基准</td><td>23.7 s</td><td>97%</td><td>19.2 s</td><td>—</td><td>—</td></tr>
-        <tr><td><code>6fa30af</code></td><td>三平台缓存接入</td><td>15.2 s</td><td>98%</td><td>48.8 s</td><td>首轮冷缓存 166 对象</td><td>首轮冷缓存 166 对象</td></tr>
+        <tr><td><code>6fa30af</code> 首轮</td><td>三平台缓存接入</td><td>15.2 s</td><td>98%</td><td>48.8 s</td><td>冷缓存 0/166（约 198 s）</td><td>冷缓存 0/166（约 181 s）</td></tr>
+        <tr><td><code>6fa30af</code> 复跑</td><td>同一代码验证命中</td><td>15.2 s</td><td>98%</td><td class="good">13–19 s</td><td class="good">38.5 s（161/166，97%）</td><td class="good">164/168（97.6%）</td></tr>
       </tbody>
     </table></div>
-    <p class="sub">Linux 构建步从 59.0 s 降至 12.6–15.2 s（约 4 倍），来自头文件依赖削减带来的缓存命中率回升。</p>
+    <p class="sub">Linux 构建步从 59.0 s 降至 12.6–15.2 s（约 4 倍），Windows 与 macOS 也已验证缓存命中（97% / 97.6%）。</p>
   </section>
 
   <section>
