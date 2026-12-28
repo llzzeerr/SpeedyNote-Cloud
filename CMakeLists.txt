@@ -924,6 +924,7 @@ set(CORE_SOURCES
     source/core/DocumentViewportEraser.cpp
     source/core/DocumentViewportBandsAndLayers.cpp
     source/core/DocumentViewportLinksAndPan.cpp
+    source/core/DocumentViewportLinkSlots.cpp
     source/core/DocumentViewportUndo.cpp
     source/gpu/DocumentViewportGpu.cpp
     source/core/DocumentManager.cpp
