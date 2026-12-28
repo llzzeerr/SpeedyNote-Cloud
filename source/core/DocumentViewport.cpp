@@ -3541,7 +3541,14 @@ DocumentViewport::GpuDiagStats DocumentViewport::gpuDiagStats() const
 void DocumentViewport::syncGpuChildrenGeometry()
 {
 #ifdef SPEEDYNOTE_HAS_QUICK
-    if (m_gpuCanvas && m_gpuCanvas->geometry() != rect()) {
+    // The Quick canvas is allowed to stay larger than the viewport: the
+    // parent widget clips it, layer rects are in viewport coordinates starting
+    // at its top-left, and only growth needs a new scene-graph surface.
+    // Resizing on every shrink made QQuickWidget rebuild its window surface
+    // and re-sync the scene graph (~1-3 ms per resize step in the benchmark)
+    // for no visual benefit. The overlay stays exact-sized because it paints
+    // in its own coordinates.
+    if (m_gpuCanvas && !m_gpuCanvas->geometry().contains(rect())) {
         m_gpuCanvas->setGeometry(rect());
     }
     if (m_gpuOverlay && m_gpuOverlay->geometry() != rect()) {

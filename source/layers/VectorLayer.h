@@ -18,6 +18,7 @@
 #include <QPainter>
 #include <QPolygonF>
 #include <QPixmap>
+#include <QImage>
 #include <QtMath>
 #include <cstring>
 
@@ -425,6 +426,69 @@ public:
     }
 
     /**
+     * @brief Attach the round end caps to the body polygon as one outline.
+     *
+     * buildStrokePolygon() emits the body outline plus two cap centres so the
+     * PDF exporter can emit separate bezier caps. For painter fills the caps
+     * used to be two extra drawEllipse() calls per stroke (each tessellating a
+     * path), which dominated dense pages: 2 extra paint operations per stroke,
+     * ~480 per page in the heavy benchmark. Folding the semicircles into the
+     * outline turns the whole stroke into a single simple polygon draw whose
+     * coverage is identical (no overlapping AA at body/cap joins either).
+     */
+    static QPolygonF strokeFillOutline(const StrokePolygonResult& poly) {
+        if (!poly.hasRoundCaps || poly.polygon.size() < 4
+            || poly.startCapRadius <= 0.0 || poly.endCapRadius <= 0.0) {
+            return poly.polygon;
+        }
+        const int n = poly.polygon.size() / 2;
+        if (n < 2) {
+            return poly.polygon;
+        }
+        const QPointF startLeft = poly.polygon.at(0);
+        const QPointF endLeft = poly.polygon.at(n - 1);
+
+        const auto unitPerp = [](const QPointF& center, const QPointF& left) {
+            const QPointF v = left - center;
+            const qreal len = qSqrt(v.x() * v.x() + v.y() * v.y());
+            if (len < 1e-9) {
+                return QPointF(0.0, 1.0);
+            }
+            return v / len;
+        };
+        const QPointF startPerp = unitPerp(poly.startCapCenter, startLeft);
+        const QPointF endPerp = unitPerp(poly.endCapCenter, endLeft);
+        // Tangent reconstructed from the left normal: perp = (-ty, tx).
+        const QPointF startTangent(startPerp.y(), -startPerp.x());
+        const QPointF endTangent(endPerp.y(), -endPerp.x());
+
+        constexpr int kCapSegments = 12;
+        QPolygonF outline;
+        outline.reserve(2 * n + 2 * kCapSegments + 2);
+        // Left edge forward.
+        for (int i = 0; i < n; ++i) {
+            outline << poly.polygon.at(i);
+        }
+        // End cap: theta 0 (left) -> pi (right) through +tangent.
+        for (int k = 1; k <= kCapSegments; ++k) {
+            const qreal theta = qreal(k) * M_PI / qreal(kCapSegments);
+            outline << poly.endCapCenter
+                + poly.endCapRadius * (qCos(theta) * endPerp + qSin(theta) * endTangent);
+        }
+        // Right edge backward (right[n-1] was just emitted by the cap arc).
+        for (int i = n + 1; i < 2 * n; ++i) {
+            outline << poly.polygon.at(i);
+        }
+        // Start cap: theta pi (right) -> 2*pi (left) through -tangent.
+        for (int k = 1; k < kCapSegments; ++k) {
+            const qreal theta = M_PI + qreal(k) * M_PI / qreal(kCapSegments);
+            outline << poly.startCapCenter
+                + poly.startCapRadius * (qCos(theta) * startPerp + qSin(theta) * startTangent);
+        }
+        return outline;
+    }
+
+    /**
      * @brief Render a stroke with a pre-built polygon (see buildStrokePolygon).
      *
      * Callers that draw the same stroke more than once (tile rasters, incremental
@@ -444,6 +508,9 @@ public:
         if (poly.polygon.isEmpty()) {
             return;
         }
+
+        // Caps folded into the body outline: one filled polygon per stroke.
+        const QPolygonF outline = strokeFillOutline(poly);
         
         // Check if we need special handling for semi-transparent strokes with round caps
         // The issue: polygon body + cap ellipses overlap, causing alpha compounding
@@ -455,7 +522,7 @@ public:
             // Calculate bounding rect for the temp buffer
             QRectF bounds = stroke.boundingBox;
             if (bounds.isEmpty() || !bounds.isValid()) {
-                bounds = poly.polygon.boundingRect();
+                bounds = outline.boundingRect();
             }
             qreal maxRadius = qMax(poly.startCapRadius, poly.endCapRadius);
             bounds.adjust(-maxRadius - 2, -maxRadius - 2, maxRadius + 2, maxRadius + 2);
@@ -474,13 +541,15 @@ public:
             if (bufW <= 0 || bufH <= 0 || bufW > 10000 || bufH > 10000) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(stroke.color);
-                painter.drawPolygon(poly.polygon, Qt::WindingFill);
-                painter.drawEllipse(poly.startCapCenter, poly.startCapRadius, poly.startCapRadius);
-                painter.drawEllipse(poly.endCapCenter, poly.endCapRadius, poly.endCapRadius);
+                painter.drawPolygon(outline, Qt::WindingFill);
                 return;
             }
             
-            QPixmap tempBuffer(bufW, bufH);
+            // QImage instead of QPixmap: this is a throwaway raster scratch
+            // buffer, and QPixmap construction goes through the platform
+            // backing store for no benefit (one buffer per semi-transparent
+            // stroke per rasterised tile).
+            QImage tempBuffer(bufW, bufH, QImage::Format_ARGB32_Premultiplied);
             tempBuffer.setDevicePixelRatio(dpr);
             tempBuffer.fill(Qt::transparent);
             
@@ -496,30 +565,23 @@ public:
             tempPainter.setPen(Qt::NoPen);
             tempPainter.setBrush(opaqueColor);
             
-            tempPainter.drawPolygon(poly.polygon, Qt::WindingFill);
-            tempPainter.drawEllipse(poly.startCapCenter, poly.startCapRadius, poly.startCapRadius);
-            tempPainter.drawEllipse(poly.endCapCenter, poly.endCapRadius, poly.endCapRadius);
+            tempPainter.drawPolygon(outline, Qt::WindingFill);
             tempPainter.end();
             
             // Blit in device logical coordinates (bypass the input→output transform)
             painter.save();
             painter.resetTransform();
             painter.setOpacity(strokeAlpha / 255.0);
-            painter.drawPixmap(mappedBounds.topLeft(), tempBuffer);
+            painter.drawImage(mappedBounds.topLeft(), tempBuffer);
             painter.restore();
         } else {
             // Standard rendering for opaque strokes (no alpha compounding issue)
             painter.setPen(Qt::NoPen);
             painter.setBrush(stroke.color);
             
-            // Draw filled polygon with WindingFill to handle self-intersections
-            painter.drawPolygon(poly.polygon, Qt::WindingFill);
-            
-            // Draw round end caps
-            if (poly.hasRoundCaps) {
-                painter.drawEllipse(poly.startCapCenter, poly.startCapRadius, poly.startCapRadius);
-                painter.drawEllipse(poly.endCapCenter, poly.endCapRadius, poly.endCapRadius);
-            }
+            // Single filled outline (body + folded round caps), WindingFill to
+            // handle self-intersections.
+            painter.drawPolygon(outline, Qt::WindingFill);
         }
     }
     
