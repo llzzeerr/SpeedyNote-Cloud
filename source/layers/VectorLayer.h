@@ -667,6 +667,7 @@ public:
         }
         
         QJsonArray strokesArray = obj["strokes"].toArray();
+        layer.m_strokes.reserve(strokesArray.size());
         for (const auto& val : strokesArray) {
             layer.m_strokes.append(VectorStroke::fromJson(val.toObject()));
         }

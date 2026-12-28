@@ -880,6 +880,7 @@ std::unique_ptr<Page> Page::fromJson(const QJsonObject& obj)
     
     // Layers
     QJsonArray layersArray = obj["layers"].toArray();
+    page->vectorLayers.reserve(layersArray.size());
     for (const auto& val : layersArray) {
         page->vectorLayers.push_back(
             std::make_unique<VectorLayer>(VectorLayer::fromJson(val.toObject()))
@@ -898,6 +899,7 @@ std::unique_ptr<Page> Page::fromJson(const QJsonObject& obj)
     
     // Objects
     QJsonArray objectsArray = obj["objects"].toArray();
+    page->objects.reserve(objectsArray.size());
     for (const auto& val : objectsArray) {
         auto object = InsertedObject::fromJson(val.toObject());
         if (object) {

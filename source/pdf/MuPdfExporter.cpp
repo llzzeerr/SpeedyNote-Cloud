@@ -118,6 +118,11 @@ static void precompressOutputPageStreams(fz_context* ctx, pdf_document* doc)
     constexpr int kMaxBatchTasks = 6;
     constexpr qsizetype kMaxBatchRawBytes = 8 * 1024 * 1024;
     constexpr qsizetype kMinCompressBytes = 512;
+    // Page content streams are mostly numeric path coordinates; zlib level 1
+    // is ~6x faster than the default level 6 for ~10% larger stream data.
+    // The time is what users feel during export, and the loss is small next
+    // to the embedded images.
+    constexpr int kDeflateLevel = 1;
 
     auto compressBatch = [&](std::vector<StreamTask>& batch) {
         if (batch.empty()) return;
@@ -127,7 +132,7 @@ static void precompressOutputPageStreams(fz_context* ctx, pdf_document* doc)
         auto runSlice = [&batch, count, threads](int tid) {
             for (int i = tid; i < count; i += threads) {
                 batch[size_t(i)].compressed =
-                    qCompress(batch[size_t(i)].raw, /*compressionLevel=*/-1);
+                    qCompress(batch[size_t(i)].raw, kDeflateLevel);
             }
         };
         if (threads <= 1) {
