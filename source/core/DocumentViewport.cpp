@@ -4211,7 +4211,10 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 painter.scale(rasterScale, rasterScale);
                 painter.translate(-groupRect.x(), -groupRect.y());
                 painter.setClipRect(groupRect);
+                QImage* const prevTarget = m_gpuTileTargetImage;
+                m_gpuTileTargetImage = &groupImage;
                 renderGpuTileContentInto(painter, page, pageIdx, groupRect);
+                m_gpuTileTargetImage = prevTarget;
             }
             for (int pi : group) {
                 TilePlan& plan = plans[pi];
@@ -24407,8 +24410,14 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                     QElapsedTimer benchStroke;
                     const bool timeStroke = m_benchMode || m_gpuContentOnlyPass;
                     if (timeStroke) benchStroke.start();
-                    layer->renderTiered(painter, pageSize, m_zoomLevel, dpr,
-                                        tier, focusRect);
+                    if (m_gpuTileRenderActive && m_gpuTileTargetImage
+                        && tier == VectorLayer::RenderTier::Direct) {
+                        layer->renderDirectIntoImage(painter, *m_gpuTileTargetImage,
+                                                     focusRect);
+                    } else {
+                        layer->renderTiered(painter, pageSize, m_zoomLevel, dpr,
+                                            tier, focusRect);
+                    }
                     if (m_benchMode) m_benchStageStrokesNs += benchStroke.nsecsElapsed();
                     else if (m_gpuContentOnlyPass) m_gpuDiagTileStrokeNs += benchStroke.nsecsElapsed();
                 }

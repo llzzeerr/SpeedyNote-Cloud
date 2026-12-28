@@ -21,6 +21,8 @@
 #include <QImage>
 #include <QtMath>
 #include <cstring>
+#include <thread>
+#include <vector>
 
 /**
  * @brief A single vector layer containing strokes.
@@ -987,6 +989,110 @@ public:
                 renderStrokeAt(painter, i);
             }
         }
+    }
+
+    /**
+     * @brief Direct-tier render into the raster image the painter is using,
+     *        split into horizontal device bands drawn concurrently.
+     *
+     * Each band is a zero-copy QImage view over its own scanlines of `target`,
+     * so bands write disjoint pixels: rasterisation of a dense page's strokes
+     * parallelises across cores without extra image memory or any change to
+     * pixel output (every pixel still receives its strokes in layer order).
+     * Falls back to the sequential path when the target is not a plain
+     * detached raster image, the ink is sparse, or the area is small.
+     */
+    void renderDirectIntoImage(QPainter& painter, QImage& target,
+                               const QRectF& clipRect) const {
+        if (!visible || m_strokes.isEmpty()) return;
+        painter.save();
+        painter.setClipRect(clipRect, Qt::IntersectClip);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const bool rasterTarget = !target.isNull() && target.isDetached()
+            && target.devicePixelRatio() == 1.0
+            && (target.format() == QImage::Format_ARGB32_Premultiplied
+                || target.format() == QImage::Format_RGB32);
+        const QTransform world = painter.worldTransform();
+        const QRect deviceClip = world.mapRect(clipRect).toAlignedRect()
+                                     .intersected(target.rect());
+        const int maxThreads = qBound(2, int(std::thread::hardware_concurrency()), 4);
+        if (!rasterTarget || maxThreads < 2 || deviceClip.height() < 64
+            || qint64(deviceClip.width()) * deviceClip.height() < 96 * 96) {
+            renderDirectClipped(painter, clipRect);
+            painter.restore();
+            return;
+        }
+
+        struct VisibleStroke {
+            int index;
+            QRectF deviceBounds;
+        };
+        QVector<VisibleStroke> visibleStrokes;
+        visibleStrokes.reserve(m_strokes.size());
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            const QRectF& bbox = m_strokes[i].boundingBox;
+            if (!bbox.intersects(clipRect)) continue;
+            visibleStrokes.append({i, world.mapRect(bbox)});
+        }
+        if (visibleStrokes.size() < 48) {
+            renderDirectClipped(painter, clipRect);
+            painter.restore();
+            return;
+        }
+
+        // Refresh the polygon cache on this thread before workers read it.
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            cachedStrokePolygon(i);
+        }
+
+        const int bandCount = maxThreads;
+        const int totalH = deviceClip.height();
+        const int bandTop = deviceClip.top();
+        uchar* const base = target.bits();
+        const int bpl = target.bytesPerLine();
+        const int targetW = target.width();
+        const QImage::Format fmt = target.format();
+        const QPainter::RenderHints hints = painter.renderHints();
+
+        auto renderBand = [&](int band) {
+            const int y0 = bandTop + (totalH * band) / bandCount;
+            const int y1 = bandTop + (totalH * (band + 1)) / bandCount;
+            if (y1 <= y0) return;
+            QImage view(base + qsizetype(y0) * bpl, targetW, y1 - y0, bpl, fmt);
+            if (view.isNull()) return;
+            QPainter bp(&view);
+            if (!bp.isActive()) return;
+            bp.setTransform(QTransform::fromTranslate(0.0, -qreal(y0)) * world);
+            bp.setRenderHints(hints);
+            bp.setClipRect(clipRect, Qt::ReplaceClip);
+            const QRectF bandRect(0.0, qreal(y0), qreal(targetW), qreal(y1 - y0));
+            for (const VisibleStroke& vs : visibleStrokes) {
+                if (!vs.deviceBounds.intersects(bandRect)) continue;
+                renderStrokeWithPolygon(bp, m_strokes.at(vs.index),
+                                        m_polyCache.at(vs.index));
+            }
+            bp.end();
+        };
+
+        std::vector<std::thread> workers;
+        workers.reserve(size_t(bandCount - 1));
+        int started = 1;
+        try {
+            for (; started < bandCount; ++started) {
+                workers.emplace_back([&renderBand, started]() { renderBand(started); });
+            }
+        } catch (...) {
+            // Thread creation failed: finish the remaining bands inline.
+            for (int b = started; b < bandCount; ++b) {
+                renderBand(b);
+            }
+        }
+        renderBand(0);
+        for (std::thread& worker : workers) {
+            worker.join();
+        }
+        painter.restore();
     }
 
     /**

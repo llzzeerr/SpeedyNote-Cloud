@@ -5830,6 +5830,7 @@ private:
     bool m_gpuSkipStaticContent = false;
     bool m_gpuTileRenderActive = false;
     QRectF m_gpuTileRenderRect;
+    QImage* m_gpuTileTargetImage = nullptr;
     bool m_gpuTileContentActive = false;
     bool m_gpuContentRenderUsable = false;
     bool m_gpuLastContentActive = false;
