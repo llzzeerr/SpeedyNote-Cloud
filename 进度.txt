@@ -2503,3 +2503,50 @@ V. 基线 HTML 审计报告（2026-12-28，commit 待提交）
      校验与警告（0/0）、口径与限制、审计重点 6 项、复现命令与原始产物链接。支持按 stage/suite
      搜索与按档位/判定筛选。
    - 只整理数据，未改任何渲染/benchmark 逻辑；未合并 main，稳定版未动。
+
+W. GPU 路径逐项优化 opt1–opt6（2026-12-28，commit b94b630 → 7088926）
+   - 目标（用户）：按 benchmark 逐项把每个环节都做快，CPU 与 GPU 都要快；每轮只用 Linux CI
+     验证（SpeedyNote Benchmarks + Unit Tests），不占用 macOS/iPadOS runner。
+   - 结论先行：GPU 路径从 baseline 的 wall 7.58s / RSS 122.1MB 降到 3.74s / 119.7MB；
+     CPU 路径 5.40s → 4.06s / 96.2 → 90.2MB；全部 83 行 validation_failures=[]、warnings=[]。
+   - 各轮改动与量化结果（mean，CPU / GPU）：
+     * opt1–opt3（b94b630 / 1f9b6b3 / 5f577fb / 967059c）：按 benchmark 定位热点并收敛
+       小图/场景图重复更新，去除每次重绘的无效工作。
+     * opt4（1feee42）：修复 paintEvent overlay-only 分支重复调用 m_gpuOverlay->update()
+       造成的 overlay↔viewport ping-pong 反馈环（overlay 与 viewport 共享 backing store，
+       递归重绘已覆盖 overlay）。pen.sample GPU 1.38→0.08–0.12 ms/点（CPU 0.17–0.56），
+       pen.strokeTotal 20–59 → 3.1–6.6 ms，tools/style 0.24–0.70 → ~1.6 µs，
+       marker.sample → ~4 µs。
+     * opt5（5ac0509）：
+       - VectorLayer 笔画多边形几何缓存（buildStrokePolygon 结果按 index + 几何指纹缓存，
+         新增 renderStrokeWithPolygon / cachedStrokePolygon / renderStrokeAt），所有
+         render* 与 appendStrokeIntoGpuTiles 复用；
+       - buildGpuTileLayers 改为三 pass：先判定 reuse/pending，再按组一次性光栅化
+         （renderGpuTileContentInto 对组 union 渲染后按瓦片切片 copy，整数像素时整页一组
+         或按行分组，<=512*5120 px），最后生成 GpuBackgroundLayer（textureGroup=plan.key）；
+       - 删除 DocumentViewport 构造里的 prewarmTextBoxControls（QTimer::singleShot 预创建
+         TextBoxFormatBar/InlineTextBoxEditor 及 QFontComboBox 枚举字体库），改为已有
+         ensure* 惰性创建。
+       结果：open/viewport.create 15–20 ms → CPU 1.3–1.6 / GPU 2.8–4.2 ms；
+       close/viewport ~550–680 ms → 60–90 / 160–180 µs；open/repaint.full GPU 109–141 µs
+       （0.07–0.12× CPU）；写/擦/撤销/工具切换 GPU 全面快于 CPU。
+     * 诊断（92e6cb2）：GpuDiagStats 增加 tileBuilds/Calls/Ns、sceneBuildCalls/Ns、
+       firstShowCount/Ns；定位到 open.attach sceneSyncMs≈2.7 ms（首次纹理上传与场景图创建）、
+       scroll.resize 增量几乎全来自 QQuickWidget 几何/场景图重建（tileBuildMs 仅 0.19 ms）、
+       zoom.step heavy tileBuildMs 90.7 ms（8 次 build、每次 80 瓦片；非整数物理瓦片步长
+       回退逐瓦片产生 30–95 ms 尖峰）。
+     * opt6（7088926）：gpuTileLogicalForScale(rasterScale) 把瓦片逻辑步长吸附整数设备像素
+       （logical=qMin(512,512/rasterScale)，pitchPx=qBound(1,qRound(logical*rasterScale),512)），
+       恢复 512 逻辑上限；瓦片缓存加 48MB 字节预算（kMaxGpuTileCacheBytes，evictGpuTiles
+       同时按条目数与 totalBytes 淘汰）；appendStrokeIntoGpuTiles / patchGpuTilesWithPageContent
+       共用同一 grid 计算。结果：瓦片数 12→6、sceneSyncMs 2.7→0.8 ms、textureUploads 12→6、
+       zoom/step heavy 21.7 → 11.1 ms（GPU 0.64× CPU）、standard 7.1 → 5.3 ms、light 3.4 → 3.6 ms；
+       scroll/pan.step GPU 0.48–1.24× CPU；scroll/pageJump 0.97–1.37×；
+       save/export 与基线一致。
+   - 数据归档：benchmarks/baseline/linux-offscreen-7088926/（CPU/GPU JSON、日志、SUMMARY.md），
+     README 已补充基线说明与对比方法。
+   - 仍待处理（下一轮）：scroll/resize GPU 慢 1–3 ms（QQuickWidget setGeometry/场景图固定
+     成本）、open/viewport.create 的 +1.5–2 ms、open/attach.firstPaint light/standard
+     1.10–1.34×、zoom/step 绝对成本（瓦片组内 stroke/object 光栅化，8.5 ms/步）、
+     pen.commit/marker.commit 的 1–1.5 ms 级提交成本、close/viewport GPU 2–2.8×（~165µs）；
+     另需补半透明 marker 增量 append 与瓦片组切片像素一致性单测。

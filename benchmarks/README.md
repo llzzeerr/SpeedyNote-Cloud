@@ -191,9 +191,14 @@ for key in sorted(set(b) & set(h), key=lambda t: tuple(str(x) for x in t)):
     print(f"{key[0]}/{key[1]}[{key[2]}]{extra}: mean {bm:.3f} -> {hm:.3f} ({delta:+.1f}%)  p95 {bp:.3f} -> {hp:.3f}{flag}")
 ```
 
-首个基线数据保存在 `benchmarks/baseline/linux-offscreen-efe6603/`（含 CPU/GPU 两份
-JSON、日志、`SUMMARY.md`，以及逐行审计用的 `REPORT.html`；HTML 由
-`python3 benchmarks/render_report.py <baseline-dir>` 生成，自包含无外部依赖），后续对比直接以该目录为 base。
+基线数据保存在 `benchmarks/baseline/` 下：
+
+- `linux-offscreen-efe6603/`：首个基线（含 CPU/GPU 两份 JSON、日志、`SUMMARY.md`，以及
+  逐行审计用的 `REPORT.html`；HTML 由 `python3 benchmarks/render_report.py <baseline-dir>`
+  生成，自包含无外部依赖）。
+- `linux-offscreen-7088926/`：opt1–opt6 优化后的基线（CPU/GPU JSON、日志、`SUMMARY.md`，
+  总体 GPU wall 7.58s→3.74s、CPU 5.40s→4.06s，RSS 122.1→119.7 / 96.2→90.2 MB），
+  后续对比以该目录为 base。
 
 ## 在 CI 中运行
 
