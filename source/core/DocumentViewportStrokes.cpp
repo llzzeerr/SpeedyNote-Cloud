@@ -21,6 +21,7 @@
 #include "../objects/LinkObject.h"
 #include "../objects/OcrTextObject.h"  // Phase 1D: OCR text object deletion
 #include "../objects/TextBoxObject.h"
+#include "../ui/panels/TextBoxFormatBar.h"
 #include "../ui/panels/LaserOverlay.h"
 #include "../ui/panels/ZoomWindowPanel.h"
 #ifdef SPEEDYNOTE_HAS_QUICK

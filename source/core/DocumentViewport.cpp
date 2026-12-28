@@ -18,6 +18,7 @@
 #include "../objects/TextBoxObject.h"
 #include "../ui/banners/MissingPdfBanner.h"  // Phase R.3: Missing PDF notification
 #include "../ui/panels/LinkObjectBar.h"
+#include "../ui/panels/InlineTextBoxEditor.h"
 #include "../ui/panels/TextBoxFormatBar.h"
 #include "../ui/panels/LaserOverlay.h"
 #include "../ui/panels/ZoomWindowPanel.h"
