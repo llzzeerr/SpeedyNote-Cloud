@@ -4333,7 +4333,7 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 gpuRasterPool().recycle(rasterSlot);
                 return;
             }
-            groupImage.fill(Qt::transparent);
+            clearImageToTransparent(groupImage);
             m_gpuDiagTileSetupNs += setupTimer.nsecsElapsed();
             {
                 QPainter painter(&groupImage);

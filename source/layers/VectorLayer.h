@@ -24,6 +24,32 @@
 #include <thread>
 #include <vector>
 
+// Fast transparent clear for 32-bit ARGB images: for premultiplied formats
+// "transparent" is all-zero, so zeroing the whole scanline buffer (including
+// stride padding) hits the platform memset instead of Qt's per-pixel fill loop.
+inline void clearImageToTransparent(QImage& image)
+{
+    if (image.isNull()) {
+        return;
+    }
+    const QImage::Format fmt = image.format();
+    const bool zeroIsTransparent =
+        fmt == QImage::Format_ARGB32_Premultiplied
+        || fmt == QImage::Format_RGBA8888_Premultiplied;
+    if (!zeroIsTransparent || !image.isDetached()) {
+        image.fill(Qt::transparent);
+        return;
+    }
+    const int bpl = image.bytesPerLine();
+    if (bpl <= 0 || image.height() <= 0) {
+        return;
+    }
+    // isDetached() means this QImage is the sole holder of the buffer, so
+    // writing through the (non-detaching) const pointer is safe here.
+    std::memset(const_cast<uchar*>(image.constBits()), 0,
+                size_t(bpl) * size_t(image.height()));
+}
+
 /**
  * @brief A single vector layer containing strokes.
  * 
@@ -1581,7 +1607,7 @@ private:
             // Render into a parallel QImage, then hand the pixels to QPixmap.
             QImage image(physicalSize, QImage::Format_ARGB32_Premultiplied);
             image.setDevicePixelRatio(zoom * dpr);
-            image.fill(Qt::transparent);
+            clearImageToTransparent(image);
             {
                 QPainter p(&image);
                 beginFocusPainter(p);
