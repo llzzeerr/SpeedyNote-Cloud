@@ -912,6 +912,7 @@ endif()
 
 # Core document architecture
 set(CORE_SOURCES
+    source/gpu/GpuRenderingStatus.cpp
     source/core/Page.cpp
     source/core/Document.cpp
     source/core/DocumentViewport.cpp

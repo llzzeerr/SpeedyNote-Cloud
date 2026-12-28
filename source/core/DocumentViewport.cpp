@@ -25,6 +25,7 @@
 #include "../ui/panels/ZoomWindowPanel.h"
 #include "../ui/widgets/ActionBarButton.h"
 #include "../gpu/GpuBackgroundScene.h"
+#include "../gpu/GpuRenderingStatus.h"
 #ifdef SPEEDYNOTE_HAS_QUICK
 #include "../gpu/GpuBackgroundItem.h"
 #include "../gpu/GpuOverlayWidget.h"
@@ -66,6 +67,8 @@ bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include <QUuid>      // For stroke IDs
 #include <QAtomicInt>
 #include <QSet>       // For efficient ID lookup in eraseAt
+#include <QCursor>    // Eraser ring cursor pixmap
+#include <QThread>    // GUI-thread check when caching GPU scene revisions
 #include <cstdlib>    // For std::malloc / std::free in the GPU raster pool
 #include <cstring>    // For std::memcpy in makeGpuTileWritable
 #include <mutex>
@@ -1200,9 +1203,13 @@ void DocumentViewport::setEraserSize(qreal size)
     
     m_eraserSize = size;
     
-    // Repaint to update eraser cursor size
+    // Update the ring cursor size; the overlay path (too-big erasers) needs a
+    // repaint instead.
     if (m_currentTool == ToolType::Eraser) {
-        update();
+        updateEraserCursor();
+        if (!m_eraserSystemCursor) {
+            update();
+        }
     }
 }
 
@@ -1396,6 +1403,9 @@ void DocumentViewport::setEraserMode(EraserMode mode)
     }
 
     m_eraserMode = mode;
+    if (m_currentTool == ToolType::Eraser) {
+        updateEraserCursor();
+    }
     emit eraserModeChanged(mode);
     update();
 }
@@ -1547,6 +1557,11 @@ void DocumentViewport::setZoomLevel(qreal zoom)
     }
 
     m_zoomLevel = zoom;
+
+    // The ring cursor is sized in viewport pixels, so it scales with zoom.
+    if (m_currentTool == ToolType::Eraser) {
+        updateEraserCursor();
+    }
 
     // Keep cached pages across DPI steps: entries are keyed by (source, page,
     // dpi), so a new DPI simply renders on demand while the previous frame
@@ -3427,8 +3442,7 @@ void DocumentViewport::disableGpuRendering(const QString& reason)
         m_gpuOverlay->hide();
     }
 #endif
-    qWarning("SpeedyNote GPU rendering disabled, falling back to CPU: %s",
-             qUtf8Printable(reason));
+    GpuRenderingStatus::instance().reportFallback(reason);
     update();
 }
 
@@ -3436,6 +3450,21 @@ void DocumentViewport::initGpuBackgroundIfRequested()
 {
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (!gpuBackendEnvironmentAllowed()) {
+        const auto normalized = [](const QByteArray& raw) {
+            return raw.trimmed().toLower();
+        };
+        const QByteArray flag = normalized(qgetenv("SPEEDYNOTE_GPU"));
+        const QByteArray quickBackend = normalized(qgetenv("QT_QUICK_BACKEND"));
+        const QByteArray rhiBackend = normalized(qgetenv("QSG_RHI_BACKEND"));
+        QString reason;
+        if (flag == "0" || flag == "false" || flag == "off") {
+            reason = QStringLiteral("SPEEDYNOTE_GPU=%1").arg(QString::fromLatin1(flag));
+        } else if (quickBackend == "software" || rhiBackend == "software") {
+            reason = QStringLiteral("software Qt Quick backend");
+        } else {
+            reason = QStringLiteral("disabled by default (SPEEDYNOTE_GPU unset)");
+        }
+        GpuRenderingStatus::instance().reportDisabled(reason);
         return;
     }
     auto* canvas = new QQuickWidget(this);
@@ -3478,6 +3507,9 @@ void DocumentViewport::initGpuBackgroundIfRequested()
                     || api == QSGRendererInterface::Unknown) {
                     disableGpuRendering(QStringLiteral(
                         "scene graph initialized without a GPU backend"));
+                } else {
+                    GpuRenderingStatus::instance().reportEnabled(
+                        GpuRenderingStatus::graphicsApiName(int(api)));
                 }
             }, Qt::QueuedConnection);
         });
@@ -3510,6 +3542,9 @@ void DocumentViewport::initGpuBackgroundIfRequested()
     // edgeless documents never show them.
     canvas->hide();
     overlay->hide();
+#else
+    GpuRenderingStatus::instance().reportDisabled(
+        QStringLiteral("Qt Quick is not available in this build"));
 #endif
 }
 
@@ -3739,7 +3774,7 @@ quint64 gpuSignatureReal(qreal value)
 }
 }
 
-quint64 DocumentViewport::computeGpuSceneSignature(qreal dpr)
+quint64 DocumentViewport::computeGpuSceneStructuralSignature(qreal dpr)
 {
     quint64 hash = 0xcbf29ce484222325ULL;
     gpuSignatureMix(hash, quint64(width()));
@@ -3772,7 +3807,6 @@ quint64 DocumentViewport::computeGpuSceneSignature(qreal dpr)
             gpuSignatureMix(hash, gpuSignatureReal(pos.y()));
             gpuSignatureMix(hash, gpuSignatureReal(page->size.width()));
             gpuSignatureMix(hash, gpuSignatureReal(page->size.height()));
-            gpuSignatureMix(hash, page->contentRevision);
             gpuSignatureMix(hash, quint64(static_cast<int>(page->backgroundType)));
             gpuSignatureMix(hash, quint64(paperColorForPage(page).rgba()));
             gpuSignatureMix(hash, quint64(page->gridColor.rgba()));
@@ -3800,6 +3834,43 @@ quint64 DocumentViewport::computeGpuSceneSignature(qreal dpr)
     return hash;
 }
 
+quint64 DocumentViewport::computeGpuSceneSignature(qreal dpr)
+{
+    quint64 hash = computeGpuSceneStructuralSignature(dpr);
+    if (m_document) {
+        // Content revisions decide whether the cached tiles/layers still match
+        // the document. Kept separate from the structural hash so a tile patch
+        // can prove nothing else changed and skip the full rebuild.
+        const QVector<int> visible = visiblePages();
+        for (int pageIdx : visible) {
+            Page* page = m_document->page(pageIdx);
+            if (!page) {
+                continue;
+            }
+            gpuSignatureMix(hash, quint64(pageIdx) + 1);
+            gpuSignatureMix(hash, page->contentRevision);
+        }
+    }
+    return hash;
+}
+
+void DocumentViewport::noteGpuSceneBuilt(qreal dpr)
+{
+    m_gpuFrameStructuralSignature = computeGpuSceneStructuralSignature(dpr);
+    m_gpuFramePageRevisions.clear();
+    m_gpuTilePatchedDirty.clear();
+    m_gpuTilePatchedKeys.clear();
+    if (m_document) {
+        const QVector<int> visible = visiblePages();
+        for (int pageIdx : visible) {
+            Page* page = m_document->page(pageIdx);
+            if (page) {
+                m_gpuFramePageRevisions.insert(pageIdx, page->contentRevision);
+            }
+        }
+    }
+}
+
 QVector<GpuBackgroundLayer> DocumentViewport::gpuSceneLayers(qreal dpr)
 {
     const quint64 signature = computeGpuSceneSignature(dpr);
@@ -3815,7 +3886,139 @@ QVector<GpuBackgroundLayer> DocumentViewport::gpuSceneLayers(qreal dpr)
     m_gpuFrameLayersValid = true;
     m_gpuSceneSignature = signature;
     m_gpuSceneSignatureValid = true;
+    // updatePaintNode() calls this from the render thread; keep the revision
+    // bookkeeping on the GUI thread only (a missing note merely costs one
+    // extra rebuild on the next edit).
+    if (QThread::currentThread() == thread()) {
+        noteGpuSceneBuilt(dpr);
+    }
     return layers;
+}
+
+bool DocumentViewport::gpuSceneLayersValidAfterTilePatches(qreal dpr)
+{
+    if (!m_gpuFrameLayersValid || !m_gpuSceneSignatureValid) {
+        return false;
+    }
+    if (m_document) {
+        // Every visible page must still be at the revision the cached layers
+        // reflect: baked by the last full build or advanced by
+        // publishGpuTilePatches(). Any other edit needs a full rebuild.
+        const QVector<int> visible = visiblePages();
+        for (int pageIdx : visible) {
+            Page* page = m_document->page(pageIdx);
+            if (!page) {
+                continue;
+            }
+            if (!m_gpuFramePageRevisions.contains(pageIdx)
+                || m_gpuFramePageRevisions.value(pageIdx) != page->contentRevision) {
+                return false;
+            }
+        }
+    }
+    return computeGpuSceneStructuralSignature(dpr) == m_gpuFrameStructuralSignature;
+}
+
+void DocumentViewport::publishGpuTilePatches(Page* page, int pageIndex,
+                                             const QRectF& pageLocalDirty,
+                                             const QVector<QString>& patchedTiles)
+{
+    if (!page || patchedTiles.isEmpty()) {
+        return;
+    }
+    // Remember which dirty regions/tiles have been patched into tiles since
+    // the last build, whether or not the cached scene layers can be kept.
+    QRectF patchedRect = m_gpuTilePatchedDirty.value(pageIndex);
+    patchedRect = patchedRect.isNull() ? pageLocalDirty
+                                       : patchedRect.united(pageLocalDirty);
+    m_gpuTilePatchedDirty.insert(pageIndex, patchedRect);
+    QSet<QString>& patchedKeys = m_gpuTilePatchedKeys[pageIndex];
+    for (const QString& tileKey : patchedTiles) {
+        patchedKeys.insert(tileKey);
+    }
+
+    // The cached layers may only skip a rebuild when every edit this page
+    // recorded since the last build is covered by tiles patched since then; an
+    // edit that only marked the page dirty (no tile patch) still needs the
+    // full build.
+    const bool allChangesPatched = !page->gpuDirtyAll && page->gpuDirtyRectValid
+        && page->gpuDirtyRect == patchedRect;
+    const quint64 newRevision = page->contentRevision;
+
+    // The tiles patched by this call match the new revision right away.
+    for (const QString& tileKey : patchedTiles) {
+        auto tileIt = m_gpuTiles.find(tileKey);
+        if (tileIt != m_gpuTiles.end()) {
+            tileIt->pageRevision = newRevision;
+        }
+    }
+
+    // Every cached/visible tile intersecting the patched region must have been
+    // patched since the last build; otherwise its pixels would stay stale
+    // while the page-level revision claims the cache is current.
+    if (allChangesPatched) {
+        for (const GpuBackgroundLayer& layer : m_gpuFrameLayers) {
+            if (layer.kind != GpuBackgroundLayer::Kind::Texture
+                || layer.textureGroup.isEmpty()
+                || patchedKeys.contains(layer.textureGroup)) {
+                continue;
+            }
+            auto it = m_gpuTiles.constFind(layer.textureGroup);
+            if (it == m_gpuTiles.constEnd()) {
+                continue;
+            }
+            if (it->pageIndex == pageIndex && it->pageRevision != newRevision
+                && it->pageLocalRect.intersects(patchedRect)) {
+                return;  // stale tile inside the dirty region: full rebuild
+            }
+        }
+    }
+
+    if (!allChangesPatched || !m_gpuFrameLayersValid
+        || !m_gpuSceneSignatureValid) {
+        return;
+    }
+
+    // Tiles outside the patched region were never touched, so their pixels are
+    // valid for the new revision exactly as a buildGpuTileLayers() pass would
+    // have stamped them. Tiles patched in earlier steps are valid as well.
+    // Advancing them keeps the next patch from rebuilding them.
+    for (auto it = m_gpuTiles.begin(); it != m_gpuTiles.end(); ++it) {
+        GpuTileEntry& entry = it.value();
+        if (entry.pageIndex != pageIndex || entry.pageRevision == newRevision
+            || entry.pageLocalRect.isNull()) {
+            continue;
+        }
+        if (patchedKeys.contains(entry.structuralKey)
+            || !entry.pageLocalRect.intersects(patchedRect)) {
+            entry.pageRevision = newRevision;
+        }
+    }
+
+    // Refresh the cached layer list for every tile patched since the build.
+    // Only those layers change; every other layer keeps its QSG node and
+    // cached texture, so the render thread has nothing new to upload for them.
+    // Work on a shallow copy and swap it in, matching how a full rebuild
+    // publishes its list, so a scene-graph sync never sees a half-mutated
+    // vector.
+    QVector<GpuBackgroundLayer> updated = m_gpuFrameLayers;
+    for (GpuBackgroundLayer& layer : updated) {
+        if (layer.kind != GpuBackgroundLayer::Kind::Texture
+            || layer.textureGroup.isEmpty()
+            || !patchedKeys.contains(layer.textureGroup)) {
+            continue;
+        }
+        auto it = m_gpuTiles.find(layer.textureGroup);
+        if (it == m_gpuTiles.end()) {
+            continue;
+        }
+        layer.image = it->image;
+        layer.textureKey = it->textureKey;
+    }
+    m_gpuFrameLayers = updated;
+    // The cached layers now reflect the page's new revision. paintEvent()
+    // verifies the structural signature still matches before trusting them.
+    m_gpuFramePageRevisions.insert(pageIndex, newRevision);
 }
 
 bool DocumentViewport::gpuTileContentUsable() const
@@ -4027,6 +4230,8 @@ void DocumentViewport::clearGpuTiles()
     m_gpuFrameLayersValid = false;
     m_gpuSceneSignatureValid = false;
     m_gpuSceneDirty = true;
+    m_gpuTilePatchedDirty.clear();
+    m_gpuTilePatchedKeys.clear();
 }
 
 void DocumentViewport::evictGpuTiles(quint64 frameSerial)
@@ -4793,9 +4998,20 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
             const qreal dpr = gpuPixelRatio();
             const bool tilesActive = gpuTileContentUsable();
             const quint64 signature = computeGpuSceneSignature(dpr);
-            const bool sceneChanged = m_gpuSceneDirty
+            bool sceneChanged = m_gpuSceneDirty
                 || !m_gpuSceneSignatureValid
                 || signature != m_gpuSceneSignature;
+            bool layersPatchedInPlace = false;
+            if (sceneChanged && !m_gpuSceneDirty && m_gpuFrameLayersValid
+                && m_gpuSceneSignatureValid
+                && qFuzzyCompare(dpr + 1.0, m_gpuFrameLayersDpr + 1.0)
+                && gpuSceneLayersValidAfterTilePatches(dpr)) {
+                // Tiles were patched into the cached layers after the last
+                // build. Keep the list; only the Quick scene graph has to
+                // re-sync the new textures.
+                layersPatchedInPlace = true;
+                sceneChanged = false;
+            }
             m_gpuContentRenderUsable = tilesActive && m_gpuTileContentActive;
             if (sceneChanged) {
                 m_gpuSceneDirty = false;
@@ -4813,7 +5029,23 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 m_gpuFrameLayersValid = true;
                 m_gpuSceneSignature = signature;
                 m_gpuSceneSignatureValid = true;
+                noteGpuSceneBuilt(dpr);
                 m_gpuContentRenderUsable = tilesActive && m_gpuTileContentActive;
+                m_gpuLastContentActive = tilesActive;
+                if (m_gpuItem) {
+                    m_gpuItem->update();
+                }
+                m_gpuCanvas->update();
+                m_gpuOverlay->update();
+            } else if (layersPatchedInPlace) {
+                // Same layer list, new pixels for the patched tile layers:
+                // publish the new signature so gpuSceneLayers() serves the
+                // cached list and ask Qt Quick to re-sync and repaint.
+                m_gpuFrameLayersSignature = signature;
+                m_gpuFrameLayersDpr = dpr;
+                m_gpuFrameLayersValid = true;
+                m_gpuSceneSignature = signature;
+                m_gpuSceneSignatureValid = true;
                 m_gpuLastContentActive = tilesActive;
                 if (m_gpuItem) {
                     m_gpuItem->update();
@@ -5687,11 +5919,15 @@ void DocumentViewport::mouseMoveEvent(QMouseEvent* event)
         // Track position for eraser cursor even when not pressing (hover)
         QPointF oldPos = m_lastPointerPos;
         m_lastPointerPos = SN_MOUSE_POS(event);
+        m_lastHoverWasStylus = false;
         
-        // Request repaint if eraser tool is active (to update cursor)
-        // Use elliptical regions to match circular eraser cursor
-        // Use toAlignedRect() to properly round floating-point to integer coords
-        if (m_currentTool == ToolType::Eraser) {
+        // With the ring installed as the widget cursor the OS moves it with
+        // the pointer, so mouse hover needs no repaint at all. Repaint only
+        // the fallback path (eraser too large for a cursor image).
+        if (m_currentTool == ToolType::Eraser && !m_eraserSystemCursor) {
+            // Request repaint if eraser tool is active (to update cursor)
+            // Use elliptical regions to match circular eraser cursor
+            // Use toAlignedRect() to properly round floating-point to integer coords
             const qreal eraserRadius = eraserRadiusViewportPixels() + ERASER_CURSOR_REPAINT_PAD;
             QRectF newRectF(m_lastPointerPos.x() - eraserRadius, m_lastPointerPos.y() - eraserRadius,
                             eraserRadius * 2, eraserRadius * 2);
@@ -6614,6 +6850,9 @@ void DocumentViewport::tabletEvent(QTabletEvent* event)
         // Check if eraser tool is active or this is hardware eraser
         bool isEraserHover = (m_currentTool == ToolType::Eraser) ||
                              SN_IS_ERASER_TABLET(event);
+        // A hovering stylus has no system cursor; the overlay ring is its only
+        // feedback even when the mouse path installed a cursor pixmap.
+        m_lastHoverWasStylus = true;
         
         if (isEraserHover) {
             QPointF oldPos = m_lastPointerPos;
@@ -7168,6 +7407,14 @@ static qreal zoomScaleFactorFromNativeGestureValue(qreal value)
 
 bool DocumentViewport::event(QEvent* event)
 {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    // A cursor pixmap is rasterised for one DPR; rebuild it when the window
+    // moves to a screen with a different scale.
+    if (event->type() == QEvent::DevicePixelRatioChange
+        && m_currentTool == ToolType::Eraser) {
+        updateEraserCursor();
+    }
+#endif
     // ===== Tablet Proximity Events =====
     // These are sent when the stylus enters or leaves the detection range of the tablet.
     // Used to hide eraser cursor when pen is lifted away from the tablet surface.
@@ -8597,6 +8844,7 @@ void DocumentViewport::handlePointerPress(const PointerEvent& pe)
     // Set active state
     m_pointerActive = true;
     m_activeSource = pe.source;
+    m_lastHoverWasStylus = (pe.source == PointerEvent::Stylus);
     m_lastPointerPos = pe.viewportPos;
     
     // Track hardware eraser state for entire stroke
@@ -9292,12 +9540,7 @@ void DocumentViewport::finishStroke()
                 page, m_activeDrawingPage, m_currentStroke, previousRevision);
 
             m_document->markPageDirtyRect(m_activeDrawingPage, strokeDirty);
-            for (const QString& tileKey : patchedTiles) {
-                auto tileIt = m_gpuTiles.find(tileKey);
-                if (tileIt != m_gpuTiles.end()) {
-                    tileIt->pageRevision = page->contentRevision;
-                }
-            }
+            publishGpuTilePatches(page, m_activeDrawingPage, strokeDirty, patchedTiles);
             
             // Push to undo stack
             pushPageStrokeUndo(m_activeDrawingPage, UndoAction::AddStroke, m_currentStroke, page->activeLayerIndex);
@@ -9657,12 +9900,7 @@ void DocumentViewport::createStraightLineStroke(const QPointF& start, const QPoi
         const QVector<QString> patchedTiles = appendStrokeIntoGpuTiles(
             page, m_straightLinePageIndex, stroke, previousRevision);
         m_document->markPageDirtyRect(m_straightLinePageIndex, strokeDirty);
-        for (const QString& tileKey : patchedTiles) {
-            auto tileIt = m_gpuTiles.find(tileKey);
-            if (tileIt != m_gpuTiles.end()) {
-                tileIt->pageRevision = page->contentRevision;
-            }
-        }
+        publishGpuTilePatches(page, m_straightLinePageIndex, strokeDirty, patchedTiles);
         
         // Push to undo stack (same pattern as finishStroke)
         pushPageStrokeUndo(m_straightLinePageIndex, UndoAction::AddStroke, stroke, page->activeLayerIndex);
@@ -19115,8 +19353,86 @@ bool DocumentViewport::pointerOverUndraggableAnnotation(const QPointF& viewportP
     return true;
 }
 
+QPixmap DocumentViewport::eraserCursorPixmap(qreal radius, qreal dpr) const
+{
+    // Largest cursor image common platforms accept. A bigger eraser keeps the
+    // overlay ring rather than installing a cursor the platform would reject
+    // or silently clamp.
+    constexpr int kMaxCursorLogical = 128;
+    if (radius <= 0.0 || dpr <= 0.0) {
+        return QPixmap();
+    }
+    const int sizeLogical = int(qCeil(radius * 2.0)) + 2;  // 1px pad each side
+    if (sizeLogical > kMaxCursorLogical) {
+        return QPixmap();
+    }
+    const int px = qMax(1, int(qCeil(qreal(sizeLogical) * dpr)));
+    QImage image(px, px, QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull()) {
+        return QPixmap();
+    }
+    image.fill(Qt::transparent);
+    {
+        QPainter painter(&image);
+        if (!painter.isActive()) {
+            return QPixmap();
+        }
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        // One device-independent pixel wide like the overlay ring, so the
+        // dash density reads the same at every DPR.
+        painter.setPen(QPen(QColor(128, 128, 128), dpr, Qt::DashLine));
+        painter.setBrush(Qt::NoBrush);
+        const qreal r = radius * dpr;
+        const QPointF center(qreal(px) * 0.5, qreal(px) * 0.5);
+        painter.drawEllipse(center, r, r);
+    }
+    QPixmap pixmap = QPixmap::fromImage(image);
+    if (pixmap.isNull()) {
+        return QPixmap();
+    }
+    pixmap.setDevicePixelRatio(dpr);
+    return pixmap;
+}
+
+void DocumentViewport::updateEraserCursor()
+{
+    const bool discEraser = m_currentTool == ToolType::Eraser
+                            && eraserModeUsesDisc(m_eraserMode);
+    if (!discEraser) {
+        m_eraserSystemCursor = false;
+        if (!m_offPageHoverCursor) {
+            setCursor(Qt::ArrowCursor);
+        }
+        return;
+    }
+    // Off-page hover owns the cursor (OpenHand) until the pointer returns to a
+    // page. Remember the eraser wants its ring so the overlay stays quiet.
+    if (m_offPageHoverCursor) {
+        m_eraserSystemCursor = true;
+        return;
+    }
+    const qreal dpr = devicePixelRatioF() > 0.0 ? devicePixelRatioF() : 1.0;
+    const QPixmap pixmap = eraserCursorPixmap(eraserRadiusViewportPixels(), dpr);
+    if (pixmap.isNull()) {
+        m_eraserSystemCursor = false;
+        setCursor(Qt::ArrowCursor);
+        return;
+    }
+    m_eraserSystemCursor = true;
+    const int logical = qMax(1, qRound(qreal(pixmap.width()) / dpr));
+    setCursor(QCursor(pixmap, logical / 2, logical / 2));
+}
+
 void DocumentViewport::updateHighlighterCursor()
 {
+    // Only the Eraser branch below installs the ring cursor.
+    m_eraserSystemCursor = false;
+
+    if (m_currentTool == ToolType::Eraser) {
+        updateEraserCursor();
+        return;
+    }
+
     if (m_currentTool == ToolType::Pan) {
         setCursor(m_isPanToolDragging ? Qt::ClosedHandCursor : Qt::OpenHandCursor);
         return;
@@ -21343,12 +21659,7 @@ void DocumentViewport::eraseAt(const PointerEvent& pe)
             const QVector<QString> patchedTiles = patchGpuTilesWithPageContent(
                 page, pe.pageHit.pageIndex, eraseInk, previousRevision);
             m_document->markPageDirtyRect(pe.pageHit.pageIndex, eraseInk);
-            for (const QString& tileKey : patchedTiles) {
-                auto tileIt = m_gpuTiles.find(tileKey);
-                if (tileIt != m_gpuTiles.end()) {
-                    tileIt->pageRevision = page->contentRevision;
-                }
-            }
+            publishGpuTilePatches(page, pe.pageHit.pageIndex, eraseInk, patchedTiles);
         }
     }
     
@@ -21500,13 +21811,8 @@ void DocumentViewport::erasePartialAt(const PointerEvent& pe)
                                                     previousRevision);
     }
     finishEraserCuts(cutTargets, pagedDirtyLocal.isNull() ? nullptr : &pagedDirtyLocal);
-    if (pagedPatchPage && !patchedTiles.isEmpty()) {
-        for (const QString& tileKey : patchedTiles) {
-            auto tileIt = m_gpuTiles.find(tileKey);
-            if (tileIt != m_gpuTiles.end()) {
-                tileIt->pageRevision = pagedPatchPage->contentRevision;
-            }
-        }
+    if (pagedPatchPage) {
+        publishGpuTilePatches(pagedPatchPage, pageIndex, pagedDirtyLocal, patchedTiles);
     }
     // One undo entry per pass comes from the snapshot diff in
     // commitEraserGesture(); recording each move here would bury the history
@@ -21843,6 +22149,13 @@ void DocumentViewport::drawEraserCursor(QPainter& painter)
                       && eraserModeUsesDisc(m_eraserMode);
     
     if (!showCursor) {
+        return;
+    }
+
+    // Mouse hover already shows the ring through the QCursor pixmap; drawing
+    // it again in the overlay would duplicate it (and repaint per move). Pen
+    // hover and the hardware eraser still need this path.
+    if (m_eraserSystemCursor && !m_lastHoverWasStylus && !m_hardwareEraserActive) {
         return;
     }
     
@@ -22739,13 +23052,8 @@ void DocumentViewport::markGpuAwareSegDirty(const UndoAction::StrokeSegment& seg
         }
     }
     m_document->markPageDirtyRect(seg.pageIndex, dirty);
-    if (page && !patched.isEmpty()) {
-        for (const QString& tileKey : patched) {
-            auto tileIt = m_gpuTiles.find(tileKey);
-            if (tileIt != m_gpuTiles.end()) {
-                tileIt->pageRevision = page->contentRevision;
-            }
-        }
+    if (page) {
+        publishGpuTilePatches(page, seg.pageIndex, dirty, patched);
     }
 }
 

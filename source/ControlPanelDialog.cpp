@@ -3,6 +3,7 @@
 #include "core/Page.h"
 #include "core/ShortcutManager.h"
 #include "core/DocumentViewport.h"
+#include "gpu/GpuRenderingStatus.h"
 #include "ui/panels/ZoomWindowPanel.h"
 #include "core/NotebookLibrary.h"
 #include "objects/TextBoxObject.h"
@@ -2030,6 +2031,19 @@ void ControlPanelDialog::createAboutTab() {
     copyrightLabel->setAlignment(Qt::AlignCenter);
     copyrightLabel->setStyleSheet("font-size: 10px; color: #95a5a6;");
     layout->addWidget(copyrightLabel);
+
+    // GPU compositor state: a fallback used to be console-only, and without
+    // this line a screenshot of this tab was the only way to report it.
+    layout->addSpacing(10);
+    QLabel *gpuStatusLabel = new QLabel(
+        GpuRenderingStatus::displayText(GpuRenderingStatus::instance().snapshot()),
+        aboutTab);
+    gpuStatusLabel->setAlignment(Qt::AlignCenter);
+    gpuStatusLabel->setWordWrap(true);
+    gpuStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    gpuStatusLabel->setStyleSheet("font-size: 10px; color: #7f8c8d;");
+    gpuStatusLabel->setObjectName(QStringLiteral("gpuRenderingStatusLabel"));
+    layout->addWidget(gpuStatusLabel);
 
 #ifdef Q_OS_HARMONY
     // Where notebooks are stored cannot be worked out from the app on HarmonyOS.

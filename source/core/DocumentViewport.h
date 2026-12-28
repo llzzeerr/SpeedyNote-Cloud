@@ -4343,6 +4343,12 @@ private:
     bool m_eraserSweepValid = false;    ///< True when m_eraserSweepFrom holds a usable start point
     bool m_hardwareEraserActive = false; ///< True when stylus eraser end is being used
     bool m_pointerInViewport = false;   ///< True when pointer is hovering inside viewport (for eraser cursor)
+    /// True while the dashed-circle QCursor is installed. Mouse hover then
+    /// repaints nothing; the overlay ring is reserved for stylus hover.
+    bool m_eraserSystemCursor = false;
+    /// True when the last hover sample came from the stylus (TabletMove), whose
+    /// hover is invisible to the system cursor and needs the overlay ring.
+    bool m_lastHoverWasStylus = false;
     QTimer* m_tabletHoverTimer = nullptr; ///< Timer to detect when tablet stylus leaves (no events = left)
 
     // Re-entrancy guard for modal dialogs opened from canvas press handlers.
@@ -5410,12 +5416,28 @@ private:
     bool pointerOverUndraggableAnnotation(const QPointF& viewportPos) const;
 
     /**
+     * @brief Install (or clear) the system cursor for the disc eraser.
+     *
+     * Mouse hover used to repaint the dashed circle in the overlay on every
+     * move, which also dragged the Quick canvas / compositor along. A cursor
+     * pixmap moves with the pointer for free. Erasers too large for a cursor
+     * image fall back to the overlay ring.
+     */
+    void updateEraserCursor();
+
+    /**
+     * @brief Build the dashed-circle cursor image for @p radius viewport px.
+     * @return A null pixmap when the circle exceeds the cursor size limit.
+     */
+    QPixmap eraserCursorPixmap(qreal radius, qreal dpr) const;
+
+    /**
      * @brief Update the cursor for the active tool.
      *
      * Named for the Highlighter, whose I-beam / hand / forbidden states it was
      * written for, but it owns every tool's cursor: the Pan hand, the
-     * ObjectSelect refusal over an undraggable annotation, and the plain arrow
-     * everywhere else.
+     * ObjectSelect refusal over an undraggable annotation, the Eraser ring and
+     * the plain arrow everywhere else.
      */
     void updateHighlighterCursor();
     
@@ -5774,6 +5796,17 @@ private:
     /// dirty flags), so overlay-only repaints (live strokes, cursors) never
     /// re-render the full Qt Quick canvas.
     quint64 computeGpuSceneSignature(qreal dpr);
+    /// Same hash without per-page content revisions. When this matches and
+    /// every changed page was patched in place (publishGpuTilePatches), the
+    /// cached layer list stays valid and no full rebuild is needed.
+    quint64 computeGpuSceneStructuralSignature(qreal dpr);
+    /// Record which page revisions the cached layer list reflects after a
+    /// full build, so a later in-place tile patch can prove it is still valid.
+    void noteGpuSceneBuilt(qreal dpr);
+    /// True when the cached layer list can be trusted although the full
+    /// signature changed: nothing structural moved and every visible page is
+    /// at the revision the layers reflect.
+    bool gpuSceneLayersValidAfterTilePatches(qreal dpr);
     QPixmap resolveGpuPdfPixmap(Page* page, qreal dpi);
     /// Paint the not-yet-migrated document content and interactive overlays
     /// on top of the GPU background canvas (used by GpuOverlayWidget).
@@ -5829,6 +5862,14 @@ private:
     QVector<QString> patchGpuTilesWithPageContent(Page* page, int pageIndex,
                                                   const QRectF& pageLocalRegion,
                                                   quint64 expectedRevision);
+    /// Stamp patched tiles with the page's new revision and, when the cached
+    /// scene layer list already holds those tiles, update their image/texture
+    /// in place. A later paint then refreshes only the Quick scene graph
+    /// instead of rebuilding every layer (the old path rebuilt the whole scene
+    /// on each erase that touched a tile).
+    void publishGpuTilePatches(Page* page, int pageIndex,
+                               const QRectF& pageLocalDirty,
+                               const QVector<QString>& patchedTiles);
     /// Give `entry.image` a tight, privately owned buffer before in-place
     /// painting (copies existing pixels through the raster pool so the edit
     /// does not pay a fresh QImage::copy() allocation on every commit).
@@ -5863,6 +5904,21 @@ private:
     quint64 m_gpuSceneSignature = 0;
     bool m_gpuSceneSignatureValid = false;
     bool m_gpuSceneDirty = true;
+    /// Structural signature (no page revisions) of the cached layer list.
+    quint64 m_gpuFrameStructuralSignature = 0;
+    /// Page index -> content revision baked into the cached layer list. A
+    /// page patched in place has its entry advanced by publishGpuTilePatches;
+    /// any other revision change makes paintEvent fall back to a full build.
+    QHash<int, quint64> m_gpuFramePageRevisions;
+    /// Page index -> union of page-local regions patched into tiles since the
+    /// last full build. Compared against Page::gpuDirtyRect so a publish only
+    /// advances the scene cache when every change since the build was patched
+    /// into tiles (no unpatched edit hiding behind the cached layers).
+    QHash<int, QRectF> m_gpuTilePatchedDirty;
+    /// Page index -> tile keys patched into tiles since the last full build.
+    /// Previous steps' tiles stay valid for newer revisions and their cached
+    /// layer entries are refreshed from these too.
+    QHash<int, QSet<QString>> m_gpuTilePatchedKeys;
     quint64 m_gpuDiagPaintEvents = 0;
     quint64 m_gpuDiagOverlayPaints = 0;
     std::atomic<quint64> m_gpuDiagFramesSwapped{0};
