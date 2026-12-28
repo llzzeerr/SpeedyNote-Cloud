@@ -197,7 +197,9 @@ for key in sorted(set(b) & set(h), key=lambda t: tuple(str(x) for x in t)):
   逐行审计用的 `REPORT.html`；HTML 由 `python3 benchmarks/render_report.py <baseline-dir>`
   生成，自包含无外部依赖）。
 - `linux-offscreen-7088926/`：opt1–opt6 优化后的基线（CPU/GPU JSON、日志、`SUMMARY.md`，
-  总体 GPU wall 7.58s→3.74s、CPU 5.40s→4.06s，RSS 122.1→119.7 / 96.2→90.2 MB），
+  总体 GPU wall 7.58s→3.74s、CPU 5.40s→4.06s，RSS 122.1→119.7 / 96.2→90.2 MB）。
+- `linux-offscreen-783d37d/`：opt1–opt9 优化后的基线（CPU/GPU JSON、日志、`SUMMARY.md`，
+  总体 GPU wall 7.58s→3.60s、CPU 5.40s→3.99s，RSS 122.1→119.1 / 96.2→90.1 MB），
   后续对比以该目录为 base。
 
 ## 在 CI 中运行

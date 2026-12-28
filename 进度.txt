@@ -2550,3 +2550,38 @@ W. GPU 路径逐项优化 opt1–opt6（2026-12-28，commit b94b630 → 7088926�
      1.10–1.34×、zoom/step 绝对成本（瓦片组内 stroke/object 光栅化，8.5 ms/步）、
      pen.commit/marker.commit 的 1–1.5 ms 级提交成本、close/viewport GPU 2–2.8×（~165µs）；
      另需补半透明 marker 增量 append 与瓦片组切片像素一致性单测。
+
+X. GPU/CPU 并行光栅化与 resize 优化 opt7–opt9（2026-12-28，commit 68b37e9 → 783d37d）
+   - opt7（68b37e9）：
+     * VectorLayer 新增 strokeFillOutline：把圆形端帽并入笔画轮廓，每条笔画由 1 次
+       drawPolygon + 2 次 drawEllipse 变为单次 drawPolygon；半透明笔画临时缓冲由 QPixmap
+       改为 QImage。
+     * DocumentViewport::syncGpuChildrenGeometry 改为 GPU 画布只增不减（父控件裁剪，
+       层矩形仍以画布左上角为原点），视口缩小时不再触发 QQuickWidget 重建场景图表面：
+       scroll/resize 的 sceneSyncs 5→0，GPU 1.1–1.6 ms → 0.50–0.53 ms（0.41–0.96× CPU）。
+   - 诊断（7759dd4）：GpuDiagStats 增加 tileStrokeNs / tileObjectNs，瓦片光栅化拆分笔画与
+     对象耗时；重页 zoom 步骤中笔画约 72%、对象约 11%、其余为瓦片图像分配/切片。
+   - opt8（48f98d6）：VectorLayer::renderDirectIntoImage —— GPU 瓦片组目标 QImage 按设备行
+     切最多 4 条水平带，每带用零拷贝 QImage 视图在独立线程绘制（像素互不重叠，每像素仍按
+     原顺序合成），按笔画设备包围盒裁剪到带；在 DocumentViewport::renderGroup 设置目标图像
+     指针，renderPage 的 Direct 瓦片分支调用。heavy zoom 10 步 tileStrokeMs 96.7 → 25.7 ms
+     （约 3.8×），tileBuildMs 134.6 → 63.3（同机噪声下）。
+   - opt9（783d37d）：CPU 笔画缓存重建（rebuildStrokeCache / rebuildFocusCache）在笔画数 ≥48
+     时同样走分带并行 QImage 渲染再交给 QPixmap（combinedTransform 包含 DPR 缩放）。
+   - CI（run 52214372105 Benches / 52214371887 Unit Tests success）结果（mean，ms）：
+     * 总体：GPU wall 7.58→3.60 s（-52%）、RSS 122.1→119.1 MB；CPU wall 5.40→3.99 s
+       （-26%）、RSS 96.2→90.1 MB；validation_failures=[]、warnings=[]。
+     * zoom/step：light 3.59 GPU（0.88× CPU）/3.85 基线；standard 5.26→3.99 GPU（0.87×）/
+       7.12 CPU→4.58；heavy 18.63→4.92 GPU（0.71×）/17.19 CPU→6.96（CPU -60%）。
+     * open/attach.firstPaint：standard GPU 14.74→13.34（1.06× CPU）；heavy 24.80→17.08
+       （1.09×）；light 9.98→11.70（1.46×）；open/repaint.full GPU 0.15 ms。
+     * scroll/resize GPU 0.52–0.64 ms；scroll/pageJump 1.37/2.48/4.22 ms（0.89–1.02×）；
+       scroll/pan.step GPU 0.46–0.92 ms（0.48–0.91×）。
+     * write/pen.strokeTotal GPU 2.96/2.80/2.77 ms（0.20–0.61× CPU）；pen.commit GPU
+       0.83/1.34/1.34 ms；marker.commit GPU 1.04/1.09/1.13 ms；eraser.commit 0.10–0.22 ms；
+       edit/undo GPU 0.49/1.40/2.27；redo 0.47/0.97/1.88；tools/switch GPU 0.10–0.12 ms；
+       close/document GPU 1.5–2.0 ms；save/export 与基线一致。
+   - 数据归档：benchmarks/baseline/linux-offscreen-783d37d/（CPU/GPU JSON、日志、SUMMARY.md）。
+   - 仍待处理：open/viewport.create 的 QQuickWidget 构造固定成本（GPU 2.8–4.0 vs CPU
+     1.3–2.0 ms）、open/attach.firstPaint light（1.46×）、close/viewport（~0.15 vs ~0.06 ms）；
+     绝对耗时上 zoom heavy 与重页瓦片中的文本框对象光栅化、以及瓦片图像分配/切片开销。
