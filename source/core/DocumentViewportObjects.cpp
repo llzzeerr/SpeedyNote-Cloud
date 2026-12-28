@@ -12,34 +12,22 @@
 
 #include "DocumentViewport.h"
 #include "ViewportObjectHelpers.h"
-#include "../gpu/GpuTileGeometry.h"
-#include "DarkModeUtils.h"
 #include "ObjectConstraints.h"      // Page containment for inserted objects
 #include "TouchGestureHandler.h"
 // Note: ShortcutManager.h no longer needed here - all shortcuts handled by MainWindow
-#include "MarkdownNote.h"           // Phase M.2: For markdown note creation
 #include "../ui/MenuPopup.h"
-#include "../layers/VectorLayer.h"
 #include "../pdf/PdfProvider.h"     // Use abstract interface, not concrete impl
 #include "../objects/ImageObject.h"
 #include "../objects/LinkObject.h"
 #include "../objects/OcrTextObject.h"  // Phase 1D: OCR text object deletion
 #include "../objects/TextBoxObject.h"
-#include "../ui/banners/MissingPdfBanner.h"  // Phase R.3: Missing PDF notification
 #include "../ui/panels/InlineTextBoxEditor.h"
-#include "../ui/panels/LinkObjectBar.h"
 #include "../ui/panels/TextBoxFormatBar.h"
 #include "../ui/panels/LaserOverlay.h"
 #include "../ui/panels/ZoomWindowPanel.h"
-#include "../ui/widgets/ActionBarButton.h"
-#include "../gpu/GpuBackgroundScene.h"
-#include "../gpu/GpuRenderingStatus.h"
 #ifdef SPEEDYNOTE_HAS_QUICK
 #include "../gpu/GpuBackgroundItem.h"
 #include "../gpu/GpuOverlayWidget.h"
-#include <QQuickWidget>
-#include <QQuickWindow>
-#include <QSGRendererInterface>
 #endif
 #ifdef Q_OS_IOS
 #include "../ios/IOSTouchTracker.h"
@@ -47,17 +35,6 @@
 
 #include "../../markdown/qmarkdowntextedit.h"
 
-#include <QPainter>
-#include <QPaintEvent>
-#include <QRegion>
-#include <QResizeEvent>
-#include <QMouseEvent>
-#include <QContextMenuEvent>
-#include <QTabletEvent>
-#include <QWheelEvent>
-#include <QKeyEvent>
-#include <QTouchEvent>
-#include <QNativeGestureEvent>  // macOS trackpad pinch-to-zoom
 #include "../compat/qt_compat.h"  // Qt5/Qt6 input device shims
 #include <QtMath>     // For qPow
 #include <QtConcurrent>   // For async PDF rendering
@@ -69,7 +46,6 @@
 #include <set>        // For touched-container tracking (Phase M.9)
 #include <QDateTime>  // For timestamp
 #include <QUuid>      // For stroke IDs
-#include <QAtomicInt>
 #include <QSet>       // For efficient ID lookup in eraseAt
 #include <QCursor>    // Eraser ring cursor pixmap
 #include <QThread>    // GUI-thread check when caching GPU scene revisions
@@ -78,37 +54,19 @@
 #include <mutex>
 #include <QClipboard>     // For clipboard access (O2.4)
 #include <QGuiApplication> // For clipboard access (O2.4)
-#include <QScreen>         // For refresh rate in the perf HUD context
 #include <QApplication>    // For focusWidget() - text input focus check
-#include <QLineEdit>       // For text input focus check
-#include <QTextEdit>       // For text input focus check
-#include <QPlainTextEdit>  // For text input focus check
-#include <QSignalBlocker>
-#include <QFontMetrics>   // Pasted text auto-width measurement
 #include <QElapsedTimer>  // For double/triple click detection (Phase A)
 #include <QBuffer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QMimeData>      // For clipboard content type check (O2.4)
-#include <QSettings>      // Lasso mode persistence
-#include <QCryptographicHash>  // Universal paste clipboard fingerprint
-#include <QDragEnterEvent> // Plan D2: cross-document page-transfer drops
-#include <QDragMoveEvent>
-#include <QDragLeaveEvent>
-#include <QDropEvent>
 #include "PageTransferMime.h"
 
 #include <QFileDialog>    // For insertImageFromDialog (Phase C.0.5)
 #include <QDesktopServices>  // For opening URLs (Phase C.4.3)
 #include <QUrl>              // For URL handling (Phase C.4.3)
-#include <QTextDocument>
-#include <QTextCursor>
-#include <QAbstractTextDocumentLayout>
 #include <QRegularExpression>
-#include <QMenu>             // For addLinkToSlot menu (Phase C.5.3 - temporary)
-#include "../ui/ThemeColors.h"
-#include <QInputDialog>      // For URL input dialog (Phase C.5.3 - temporary)
 
 
 // =============================================================================
