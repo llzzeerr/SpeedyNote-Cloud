@@ -4370,9 +4370,12 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 m_gpuOverlay->update();
             } else {
                 // Live stroke, cursor, selection or other overlay-only change:
-                // leave the Qt Quick canvas untouched and repaint just the
-                // affected overlay region on the CPU.
-                m_gpuOverlay->update(event->region());
+                // leave the Qt Quick canvas untouched. The overlay sits in the
+                // same widget backing store as this viewport, so the normal
+                // recursive repaint of the dirty region already repaints it
+                // with paintGpuOverlay(); asking for an extra overlay update
+                // here marks the region dirty again and makes every frame
+                // ping-pong between this paintEvent and the overlay forever.
             }
             return;
         }
