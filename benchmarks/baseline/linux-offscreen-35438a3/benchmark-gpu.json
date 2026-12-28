@@ -1,0 +1,1155 @@
+{
+    "meta": {
+        "app_build": "",
+        "app_version": "1.6.3",
+        "build_type": "release",
+        "cpu_arch": "x86_64",
+        "cpu_cores": 4,
+        "device_pixel_ratio": 1,
+        "env": {
+            "GITHUB_SHA": "35438a3d79e2c88a8fb2cfe9b9f7aa13eb2009d1",
+            "QSG_RHI_BACKEND": "",
+            "QT_QPA_PLATFORM": "offscreen",
+            "QT_QUICK_BACKEND": "",
+            "RUNNER_OS": "Linux",
+            "SPEEDYNOTE_GPU": ""
+        },
+        "gpu_active_observed": true,
+        "gpu_default_on": true,
+        "kernel": "7.0.0-1020-azure",
+        "os": "Ubuntu 24.04.5 LTS",
+        "peak_rss_mb": 105.96875,
+        "profiles": {
+            "heavy": {
+                "bundle_bytes": 4760583,
+                "images": 8,
+                "pages": 20,
+                "strokes": 4800,
+                "textboxes": 100
+            },
+            "light": {
+                "bundle_bytes": 65087,
+                "images": 1,
+                "pages": 3,
+                "strokes": 60,
+                "textboxes": 3
+            },
+            "standard": {
+                "bundle_bytes": 1207053,
+                "images": 4,
+                "pages": 12,
+                "strokes": 1200,
+                "textboxes": 36
+            }
+        },
+        "qt_version": "6.4.2",
+        "run_wall_ms": 4598.418525,
+        "schema": 1,
+        "timestamp": "2026-12-28T05:08:45Z",
+        "viewport_logical": [
+            1280,
+            800
+        ]
+    },
+    "results": [
+        {
+            "extra": {
+                "bundle_bytes": 65087,
+                "images": 1,
+                "pages": 3,
+                "strokes": 60,
+                "textboxes": 3
+            },
+            "max": 0.096304,
+            "mean": 0.045362,
+            "n": 5,
+            "p50": 0.030466,
+            "p95": 0.08593259999999998,
+            "profile": "light",
+            "stage": "load.bundle",
+            "suite": "open",
+            "total": 0.22680999999999998,
+            "unit": "ms"
+        },
+        {
+            "max": 3.7957549999999998,
+            "mean": 3.7957549999999998,
+            "n": 1,
+            "p50": 3.7957549999999998,
+            "p95": 3.7957549999999998,
+            "profile": "light",
+            "stage": "viewport.create",
+            "suite": "open",
+            "total": 3.7957549999999998,
+            "unit": "ms"
+        },
+        {
+            "max": 7.354934,
+            "mean": 7.354934,
+            "n": 1,
+            "p50": 7.354934,
+            "p95": 7.354934,
+            "profile": "light",
+            "stage": "attach.firstPaint",
+            "suite": "open",
+            "total": 7.354934,
+            "unit": "ms"
+        },
+        {
+            "max": 0.17941,
+            "mean": 0.15614133333333333,
+            "n": 3,
+            "p50": 0.154392,
+            "p95": 0.1769082,
+            "profile": "light",
+            "stage": "repaint.full",
+            "suite": "open",
+            "total": 0.46842399999999995,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "zoom": 1
+            },
+            "max": 2.2639329999999998,
+            "mean": 0.5065507,
+            "n": 20,
+            "p50": 0.35052649999999996,
+            "p95": 1.4747689500000005,
+            "profile": "light",
+            "stage": "pan.step",
+            "suite": "scroll",
+            "total": 10.131014,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "target_page": 2
+            },
+            "max": 3.592479,
+            "mean": 1.3794829999999998,
+            "n": 3,
+            "p50": 0.276596,
+            "p95": 3.2608907,
+            "profile": "light",
+            "stage": "pageJump",
+            "suite": "scroll",
+            "total": 4.138449,
+            "unit": "ms"
+        },
+        {
+            "max": 1.751733,
+            "mean": 0.65335225,
+            "n": 4,
+            "p50": 0.304523,
+            "p95": 1.5387218999999994,
+            "profile": "light",
+            "stage": "resize",
+            "suite": "scroll",
+            "total": 2.613409,
+            "unit": "ms"
+        },
+        {
+            "max": 4.626424,
+            "mean": 2.4843032999999997,
+            "n": 10,
+            "p50": 2.537033,
+            "p95": 4.5437401,
+            "profile": "light",
+            "stage": "step",
+            "suite": "zoom",
+            "total": 24.843033,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "samples_per_stroke": 40,
+                "strokes": 3
+            },
+            "max": 0.671389,
+            "mean": 0.051599400000000004,
+            "n": 120,
+            "p50": 0.042763999999999996,
+            "p95": 0.08175059999999996,
+            "profile": "light",
+            "stage": "pen.sample",
+            "suite": "write",
+            "total": 6.191928000000001,
+            "unit": "ms"
+        },
+        {
+            "max": 1.931323,
+            "mean": 1.5674759999999999,
+            "n": 3,
+            "p50": 1.733676,
+            "p95": 1.9115582999999998,
+            "profile": "light",
+            "stage": "pen.commit",
+            "suite": "write",
+            "total": 4.702427999999999,
+            "unit": "ms"
+        },
+        {
+            "max": 4.52985,
+            "mean": 3.631452,
+            "n": 3,
+            "p50": 3.5069709999999996,
+            "p95": 4.4275621,
+            "profile": "light",
+            "stage": "pen.strokeTotal",
+            "suite": "write",
+            "total": 10.894356,
+            "unit": "ms"
+        },
+        {
+            "max": 0.09324099999999999,
+            "mean": 0.00512490625,
+            "n": 32,
+            "p50": 0.0021735,
+            "p95": 0.0033048999999999986,
+            "profile": "light",
+            "stage": "marker.sample",
+            "suite": "write",
+            "total": 0.163997,
+            "unit": "ms"
+        },
+        {
+            "max": 2.409221,
+            "mean": 2.409221,
+            "n": 1,
+            "p50": 2.409221,
+            "p95": 2.409221,
+            "profile": "light",
+            "stage": "marker.commit",
+            "suite": "write",
+            "total": 2.409221,
+            "unit": "ms"
+        },
+        {
+            "max": 0.46086299999999997,
+            "mean": 0.059316749999999994,
+            "n": 24,
+            "p50": 0.028232,
+            "p95": 0.2747538499999994,
+            "profile": "light",
+            "stage": "eraser.sample",
+            "suite": "write",
+            "total": 1.4236019999999998,
+            "unit": "ms"
+        },
+        {
+            "max": 0.137187,
+            "mean": 0.137187,
+            "n": 1,
+            "p50": 0.137187,
+            "p95": 0.137187,
+            "profile": "light",
+            "stage": "eraser.commit",
+            "suite": "write",
+            "total": 0.137187,
+            "unit": "ms"
+        },
+        {
+            "max": 0.176315,
+            "mean": 0.13445549999999998,
+            "n": 24,
+            "p50": 0.1359595,
+            "p95": 0.1621752,
+            "profile": "light",
+            "stage": "switch",
+            "suite": "tools",
+            "total": 3.2269319999999997,
+            "unit": "ms"
+        },
+        {
+            "max": 0.003335,
+            "mean": 0.0019990666666666666,
+            "n": 15,
+            "p50": 0.0018729999999999999,
+            "p95": 0.002626599999999999,
+            "profile": "light",
+            "stage": "style",
+            "suite": "tools",
+            "total": 0.029986,
+            "unit": "ms"
+        },
+        {
+            "max": 1.8880979999999998,
+            "mean": 0.8293626,
+            "n": 5,
+            "p50": 0.633222,
+            "p95": 1.6423065999999997,
+            "profile": "light",
+            "stage": "undo",
+            "suite": "edit",
+            "total": 4.146813,
+            "unit": "ms"
+        },
+        {
+            "max": 1.504742,
+            "mean": 0.874146,
+            "n": 5,
+            "p50": 0.73192,
+            "p95": 1.389637,
+            "profile": "light",
+            "stage": "redo",
+            "suite": "edit",
+            "total": 4.37073,
+            "unit": "ms"
+        },
+        {
+            "max": 7.470276999999999,
+            "mean": 4.204238666666666,
+            "n": 3,
+            "p50": 2.7959929999999997,
+            "p95": 7.002848599999999,
+            "profile": "light",
+            "stage": "page",
+            "suite": "save",
+            "total": 12.612715999999999,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 65087
+            },
+            "max": 3.957087,
+            "mean": 3.7839165,
+            "n": 2,
+            "p50": 3.7839165,
+            "p95": 3.93976995,
+            "profile": "light",
+            "stage": "saveAs",
+            "suite": "save",
+            "total": 7.567833,
+            "unit": "ms"
+        },
+        {
+            "max": 1.8007369999999998,
+            "mean": 1.741284,
+            "n": 3,
+            "p50": 1.718383,
+            "p95": 1.7925015999999998,
+            "profile": "light",
+            "stage": "overwrite",
+            "suite": "save",
+            "total": 5.223852,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 76402,
+                "pages": 3
+            },
+            "max": 13.580461,
+            "mean": 13.580461,
+            "n": 1,
+            "p50": 13.580461,
+            "p95": 13.580461,
+            "profile": "light",
+            "stage": "pdf.direct",
+            "suite": "export",
+            "total": 13.580461,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 76402,
+                "pages": 3
+            },
+            "max": 13.275563,
+            "mean": 13.275563,
+            "n": 1,
+            "p50": 13.275563,
+            "p95": 13.275563,
+            "profile": "light",
+            "stage": "pdf.batch",
+            "suite": "export",
+            "total": 13.275563,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 22794
+            },
+            "max": 5.235278,
+            "mean": 5.235278,
+            "n": 1,
+            "p50": 5.235278,
+            "p95": 5.235278,
+            "profile": "light",
+            "stage": "snbx",
+            "suite": "export",
+            "total": 5.235278,
+            "unit": "ms"
+        },
+        {
+            "max": 0.150747,
+            "mean": 0.1461495,
+            "n": 2,
+            "p50": 0.1461495,
+            "p95": 0.15028725,
+            "profile": "light",
+            "stage": "viewport",
+            "suite": "close",
+            "total": 0.292299,
+            "unit": "ms"
+        },
+        {
+            "max": 1.3700189999999999,
+            "mean": 1.368647,
+            "n": 2,
+            "p50": 1.368647,
+            "p95": 1.3698818,
+            "profile": "light",
+            "stage": "document",
+            "suite": "close",
+            "total": 2.737294,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bundle_bytes": 1207053,
+                "images": 4,
+                "pages": 12,
+                "strokes": 1200,
+                "textboxes": 36
+            },
+            "max": 0.151447,
+            "mean": 0.09074966666666666,
+            "n": 3,
+            "p50": 0.07092699999999999,
+            "p95": 0.143395,
+            "profile": "standard",
+            "stage": "load.bundle",
+            "suite": "open",
+            "total": 0.27224899999999996,
+            "unit": "ms"
+        },
+        {
+            "max": 3.884919,
+            "mean": 3.884919,
+            "n": 1,
+            "p50": 3.884919,
+            "p95": 3.884919,
+            "profile": "standard",
+            "stage": "viewport.create",
+            "suite": "open",
+            "total": 3.884919,
+            "unit": "ms"
+        },
+        {
+            "max": 12.623071999999999,
+            "mean": 12.623071999999999,
+            "n": 1,
+            "p50": 12.623071999999999,
+            "p95": 12.623071999999999,
+            "profile": "standard",
+            "stage": "attach.firstPaint",
+            "suite": "open",
+            "total": 12.623071999999999,
+            "unit": "ms"
+        },
+        {
+            "max": 0.201182,
+            "mean": 0.162701,
+            "n": 3,
+            "p50": 0.15345,
+            "p95": 0.1964088,
+            "profile": "standard",
+            "stage": "repaint.full",
+            "suite": "open",
+            "total": 0.488103,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "zoom": 1
+            },
+            "max": 4.8886069999999995,
+            "mean": 0.68198555,
+            "n": 20,
+            "p50": 0.35253499999999993,
+            "p95": 2.8166114000000015,
+            "profile": "standard",
+            "stage": "pan.step",
+            "suite": "scroll",
+            "total": 13.639711,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "zoom": 2
+            },
+            "max": 2.5753109999999997,
+            "mean": 0.4937522,
+            "n": 20,
+            "p50": 0.2395955,
+            "p95": 2.24661005,
+            "profile": "standard",
+            "stage": "pan.step",
+            "suite": "scroll",
+            "total": 9.875043999999999,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "target_page": 2
+            },
+            "max": 6.59354,
+            "mean": 2.375941,
+            "n": 3,
+            "p50": 0.269355,
+            "p95": 5.9611215,
+            "profile": "standard",
+            "stage": "pageJump",
+            "suite": "scroll",
+            "total": 7.127823,
+            "unit": "ms"
+        },
+        {
+            "max": 1.848588,
+            "mean": 0.6937902499999999,
+            "n": 4,
+            "p50": 0.3248335,
+            "p95": 1.6248928499999995,
+            "profile": "standard",
+            "stage": "resize",
+            "suite": "scroll",
+            "total": 2.7751609999999998,
+            "unit": "ms"
+        },
+        {
+            "max": 6.022772,
+            "mean": 3.6277654999999998,
+            "n": 10,
+            "p50": 4.525316999999999,
+            "p95": 5.9487618499999995,
+            "profile": "standard",
+            "stage": "step",
+            "suite": "zoom",
+            "total": 36.277654999999996,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "samples_per_stroke": 40,
+                "strokes": 4
+            },
+            "max": 1.080454,
+            "mean": 0.06020274999999999,
+            "n": 160,
+            "p50": 0.043109499999999995,
+            "p95": 0.11596255,
+            "profile": "standard",
+            "stage": "pen.sample",
+            "suite": "write",
+            "total": 9.632439999999999,
+            "unit": "ms"
+        },
+        {
+            "max": 1.707867,
+            "mean": 1.1140192500000001,
+            "n": 4,
+            "p50": 0.9784855,
+            "p95": 1.6175542499999997,
+            "profile": "standard",
+            "stage": "pen.commit",
+            "suite": "write",
+            "total": 4.4560770000000005,
+            "unit": "ms"
+        },
+        {
+            "max": 4.00453,
+            "mean": 3.52212925,
+            "n": 4,
+            "p50": 3.6734125,
+            "p95": 3.97846135,
+            "profile": "standard",
+            "stage": "pen.strokeTotal",
+            "suite": "write",
+            "total": 14.088517,
+            "unit": "ms"
+        },
+        {
+            "max": 0.098909,
+            "mean": 0.005303281250000001,
+            "n": 32,
+            "p50": 0.002173,
+            "p95": 0.003305849999999999,
+            "profile": "standard",
+            "stage": "marker.sample",
+            "suite": "write",
+            "total": 0.16970500000000002,
+            "unit": "ms"
+        },
+        {
+            "max": 1.44346,
+            "mean": 1.44346,
+            "n": 1,
+            "p50": 1.44346,
+            "p95": 1.44346,
+            "profile": "standard",
+            "stage": "marker.commit",
+            "suite": "write",
+            "total": 1.44346,
+            "unit": "ms"
+        },
+        {
+            "max": 1.611092,
+            "mean": 0.18451525,
+            "n": 24,
+            "p50": 0.030380499999999998,
+            "p95": 1.1069077999999997,
+            "profile": "standard",
+            "stage": "eraser.sample",
+            "suite": "write",
+            "total": 4.428366,
+            "unit": "ms"
+        },
+        {
+            "max": 0.15982,
+            "mean": 0.15982,
+            "n": 1,
+            "p50": 0.15982,
+            "p95": 0.15982,
+            "profile": "standard",
+            "stage": "eraser.commit",
+            "suite": "write",
+            "total": 0.15982,
+            "unit": "ms"
+        },
+        {
+            "max": 0.163105,
+            "mean": 0.13686949999999998,
+            "n": 24,
+            "p50": 0.139034,
+            "p95": 0.16110299999999997,
+            "profile": "standard",
+            "stage": "switch",
+            "suite": "tools",
+            "total": 3.2848679999999995,
+            "unit": "ms"
+        },
+        {
+            "max": 0.002864,
+            "mean": 0.001979,
+            "n": 15,
+            "p50": 0.001823,
+            "p95": 0.0025902999999999994,
+            "profile": "standard",
+            "stage": "style",
+            "suite": "tools",
+            "total": 0.029685,
+            "unit": "ms"
+        },
+        {
+            "max": 2.092165,
+            "mean": 1.6772190000000002,
+            "n": 5,
+            "p50": 1.620015,
+            "p95": 2.0124452,
+            "profile": "standard",
+            "stage": "undo",
+            "suite": "edit",
+            "total": 8.386095000000001,
+            "unit": "ms"
+        },
+        {
+            "max": 2.258304,
+            "mean": 1.7218963999999999,
+            "n": 5,
+            "p50": 1.479865,
+            "p95": 2.2303119999999996,
+            "profile": "standard",
+            "stage": "redo",
+            "suite": "edit",
+            "total": 8.609482,
+            "unit": "ms"
+        },
+        {
+            "max": 4.583088,
+            "mean": 4.301405,
+            "n": 3,
+            "p50": 4.217489,
+            "p95": 4.5465281,
+            "profile": "standard",
+            "stage": "page",
+            "suite": "save",
+            "total": 12.904215,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 1207053
+            },
+            "max": 43.763664999999996,
+            "mean": 27.753137,
+            "n": 2,
+            "p50": 27.753137,
+            "p95": 42.1626122,
+            "profile": "standard",
+            "stage": "saveAs",
+            "suite": "save",
+            "total": 55.506274,
+            "unit": "ms"
+        },
+        {
+            "max": 1.983971,
+            "mean": 1.839715,
+            "n": 3,
+            "p50": 1.789971,
+            "p95": 1.9645709999999998,
+            "profile": "standard",
+            "stage": "overwrite",
+            "suite": "save",
+            "total": 5.519145,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 1130032,
+                "pages": 12
+            },
+            "max": 250.986132,
+            "mean": 250.986132,
+            "n": 1,
+            "p50": 250.986132,
+            "p95": 250.986132,
+            "profile": "standard",
+            "stage": "pdf.direct",
+            "suite": "export",
+            "total": 250.986132,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 1130032,
+                "pages": 12
+            },
+            "max": 249.20286199999998,
+            "mean": 249.20286199999998,
+            "n": 1,
+            "p50": 249.20286199999998,
+            "p95": 249.20286199999998,
+            "profile": "standard",
+            "stage": "pdf.batch",
+            "suite": "export",
+            "total": 249.20286199999998,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 367253
+            },
+            "max": 98.60108299999999,
+            "mean": 98.60108299999999,
+            "n": 1,
+            "p50": 98.60108299999999,
+            "p95": 98.60108299999999,
+            "profile": "standard",
+            "stage": "snbx",
+            "suite": "export",
+            "total": 98.60108299999999,
+            "unit": "ms"
+        },
+        {
+            "max": 0.147892,
+            "mean": 0.145694,
+            "n": 2,
+            "p50": 0.145694,
+            "p95": 0.1476722,
+            "profile": "standard",
+            "stage": "viewport",
+            "suite": "close",
+            "total": 0.291388,
+            "unit": "ms"
+        },
+        {
+            "max": 1.794106,
+            "mean": 1.667751,
+            "n": 2,
+            "p50": 1.667751,
+            "p95": 1.7814705,
+            "profile": "standard",
+            "stage": "document",
+            "suite": "close",
+            "total": 3.335502,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bundle_bytes": 4760583,
+                "images": 8,
+                "pages": 20,
+                "strokes": 4800,
+                "textboxes": 100
+            },
+            "max": 0.168323,
+            "mean": 0.125213,
+            "n": 2,
+            "p50": 0.125213,
+            "p95": 0.164012,
+            "profile": "heavy",
+            "stage": "load.bundle",
+            "suite": "open",
+            "total": 0.250426,
+            "unit": "ms"
+        },
+        {
+            "max": 3.899491,
+            "mean": 3.899491,
+            "n": 1,
+            "p50": 3.899491,
+            "p95": 3.899491,
+            "profile": "heavy",
+            "stage": "viewport.create",
+            "suite": "open",
+            "total": 3.899491,
+            "unit": "ms"
+        },
+        {
+            "max": 17.483397,
+            "mean": 17.483397,
+            "n": 1,
+            "p50": 17.483397,
+            "p95": 17.483397,
+            "profile": "heavy",
+            "stage": "attach.firstPaint",
+            "suite": "open",
+            "total": 17.483397,
+            "unit": "ms"
+        },
+        {
+            "max": 0.204418,
+            "mean": 0.15634533333333334,
+            "n": 3,
+            "p50": 0.135774,
+            "p95": 0.1975536,
+            "profile": "heavy",
+            "stage": "repaint.full",
+            "suite": "open",
+            "total": 0.469036,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "zoom": 1
+            },
+            "max": 8.947167,
+            "mean": 0.8663258124999998,
+            "n": 16,
+            "p50": 0.34252499999999997,
+            "p95": 2.56617675,
+            "profile": "heavy",
+            "stage": "pan.step",
+            "suite": "scroll",
+            "total": 13.861212999999998,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "zoom": 2
+            },
+            "max": 5.33659,
+            "mean": 0.8406046875,
+            "n": 16,
+            "p50": 0.23385699999999998,
+            "p95": 4.902805750000001,
+            "profile": "heavy",
+            "stage": "pan.step",
+            "suite": "scroll",
+            "total": 13.449675,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "target_page": 2
+            },
+            "max": 13.910696999999999,
+            "mean": 4.821773333333333,
+            "n": 3,
+            "p50": 0.28633,
+            "p95": 12.548260299999997,
+            "profile": "heavy",
+            "stage": "pageJump",
+            "suite": "scroll",
+            "total": 14.465319999999998,
+            "unit": "ms"
+        },
+        {
+            "max": 1.821798,
+            "mean": 0.6901175,
+            "n": 4,
+            "p50": 0.339701,
+            "p95": 1.6030271999999997,
+            "profile": "heavy",
+            "stage": "resize",
+            "suite": "scroll",
+            "total": 2.76047,
+            "unit": "ms"
+        },
+        {
+            "max": 7.200843,
+            "mean": 4.7623368,
+            "n": 10,
+            "p50": 6.442518,
+            "p95": 7.19945925,
+            "profile": "heavy",
+            "stage": "step",
+            "suite": "zoom",
+            "total": 47.623368,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "samples_per_stroke": 40,
+                "strokes": 4
+            },
+            "max": 0.728174,
+            "mean": 0.05174540000000001,
+            "n": 160,
+            "p50": 0.043149999999999994,
+            "p95": 0.08753954999999998,
+            "profile": "heavy",
+            "stage": "pen.sample",
+            "suite": "write",
+            "total": 8.279264000000001,
+            "unit": "ms"
+        },
+        {
+            "max": 1.9050939999999998,
+            "mean": 1.16347375,
+            "n": 4,
+            "p50": 0.9687454999999999,
+            "p95": 1.7838135999999996,
+            "profile": "heavy",
+            "stage": "pen.commit",
+            "suite": "write",
+            "total": 4.653895,
+            "unit": "ms"
+        },
+        {
+            "max": 3.8613950000000004,
+            "mean": 3.23328975,
+            "n": 4,
+            "p50": 3.2239045,
+            "p95": 3.8324988500000003,
+            "profile": "heavy",
+            "stage": "pen.strokeTotal",
+            "suite": "write",
+            "total": 12.933159,
+            "unit": "ms"
+        },
+        {
+            "max": 0.09994,
+            "mean": 0.0053905625,
+            "n": 32,
+            "p50": 0.002204,
+            "p95": 0.003799799999999998,
+            "profile": "heavy",
+            "stage": "marker.sample",
+            "suite": "write",
+            "total": 0.172498,
+            "unit": "ms"
+        },
+        {
+            "max": 1.440995,
+            "mean": 1.440995,
+            "n": 1,
+            "p50": 1.440995,
+            "p95": 1.440995,
+            "profile": "heavy",
+            "stage": "marker.commit",
+            "suite": "write",
+            "total": 1.440995,
+            "unit": "ms"
+        },
+        {
+            "max": 2.216155,
+            "mean": 0.34238233333333334,
+            "n": 24,
+            "p50": 0.0335855,
+            "p95": 2.0815715999999993,
+            "profile": "heavy",
+            "stage": "eraser.sample",
+            "suite": "write",
+            "total": 8.217176,
+            "unit": "ms"
+        },
+        {
+            "max": 0.162234,
+            "mean": 0.162234,
+            "n": 1,
+            "p50": 0.162234,
+            "p95": 0.162234,
+            "profile": "heavy",
+            "stage": "eraser.commit",
+            "suite": "write",
+            "total": 0.162234,
+            "unit": "ms"
+        },
+        {
+            "max": 0.16007,
+            "mean": 0.12692654166666664,
+            "n": 24,
+            "p50": 0.1273915,
+            "p95": 0.15768404999999996,
+            "profile": "heavy",
+            "stage": "switch",
+            "suite": "tools",
+            "total": 3.0462369999999996,
+            "unit": "ms"
+        },
+        {
+            "max": 0.002714,
+            "mean": 0.0019274666666666664,
+            "n": 15,
+            "p50": 0.001942,
+            "p95": 0.0025249999999999995,
+            "profile": "heavy",
+            "stage": "style",
+            "suite": "tools",
+            "total": 0.028911999999999997,
+            "unit": "ms"
+        },
+        {
+            "max": 3.9073529999999996,
+            "mean": 3.1811332,
+            "n": 5,
+            "p50": 3.089823,
+            "p95": 3.814964,
+            "profile": "heavy",
+            "stage": "undo",
+            "suite": "edit",
+            "total": 15.905666,
+            "unit": "ms"
+        },
+        {
+            "max": 3.239049,
+            "mean": 2.3397384,
+            "n": 5,
+            "p50": 2.065484,
+            "p95": 3.119359,
+            "profile": "heavy",
+            "stage": "redo",
+            "suite": "edit",
+            "total": 11.698692,
+            "unit": "ms"
+        },
+        {
+            "max": 7.960494,
+            "mean": 7.6391279999999995,
+            "n": 3,
+            "p50": 7.559190999999999,
+            "p95": 7.9203637,
+            "profile": "heavy",
+            "stage": "page",
+            "suite": "save",
+            "total": 22.917384,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 4760583
+            },
+            "max": 28.609019,
+            "mean": 28.609019,
+            "n": 1,
+            "p50": 28.609019,
+            "p95": 28.609019,
+            "profile": "heavy",
+            "stage": "saveAs",
+            "suite": "save",
+            "total": 28.609019,
+            "unit": "ms"
+        },
+        {
+            "max": 1.9985739999999999,
+            "mean": 1.836327,
+            "n": 3,
+            "p50": 1.7760799999999999,
+            "p95": 1.9763245999999999,
+            "profile": "heavy",
+            "stage": "overwrite",
+            "suite": "save",
+            "total": 5.508981,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 4166353,
+                "pages": 20
+            },
+            "max": 1015.617621,
+            "mean": 1015.617621,
+            "n": 1,
+            "p50": 1015.617621,
+            "p95": 1015.617621,
+            "profile": "heavy",
+            "stage": "pdf.direct",
+            "suite": "export",
+            "total": 1015.617621,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 4166353,
+                "pages": 20
+            },
+            "max": 1030.2622629999998,
+            "mean": 1030.2622629999998,
+            "n": 1,
+            "p50": 1030.2622629999998,
+            "p95": 1030.2622629999998,
+            "profile": "heavy",
+            "stage": "pdf.batch",
+            "suite": "export",
+            "total": 1030.2622629999998,
+            "unit": "ms"
+        },
+        {
+            "extra": {
+                "bytes": 1397570
+            },
+            "max": 409.973888,
+            "mean": 409.973888,
+            "n": 1,
+            "p50": 409.973888,
+            "p95": 409.973888,
+            "profile": "heavy",
+            "stage": "snbx",
+            "suite": "export",
+            "total": 409.973888,
+            "unit": "ms"
+        },
+        {
+            "max": 0.17383099999999999,
+            "mean": 0.163901,
+            "n": 2,
+            "p50": 0.163901,
+            "p95": 0.17283799999999996,
+            "profile": "heavy",
+            "stage": "viewport",
+            "suite": "close",
+            "total": 0.327802,
+            "unit": "ms"
+        },
+        {
+            "max": 1.8457729999999999,
+            "mean": 1.8256379999999999,
+            "n": 2,
+            "p50": 1.8256379999999999,
+            "p95": 1.8437595,
+            "profile": "heavy",
+            "stage": "document",
+            "suite": "close",
+            "total": 3.6512759999999997,
+            "unit": "ms"
+        }
+    ],
+    "validation_failures": [
+    ],
+    "warnings": [
+    ]
+}

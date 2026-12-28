@@ -28,8 +28,6 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-        with:
-          ref: feat/ui-font-and-text-modes
 
       # Runs first so any toolchain issue fails within seconds, before the
       # ~2.8 GB Qt cache restore.
@@ -98,6 +96,14 @@ jobs:
             echo "ERROR: Qt6Svg not found in the iOS Qt install."
             exit 1
           fi
+          for mod in Qt6Quick Qt6QuickWidgets; do
+            if [ ! -d "${QT_IOS}/lib/cmake/${mod}" ]; then
+              echo "ERROR: ${mod} not found in the iOS Qt install."
+              echo "Add 'modules: qtdeclarative' to the install-qt-action step."
+              exit 1
+            fi
+            echo "OK: ${mod} present"
+          done
           echo "OK: Qt iOS toolchain present"
 
       - name: Record toolchain identity

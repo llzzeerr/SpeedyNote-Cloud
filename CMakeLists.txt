@@ -36,6 +36,11 @@ option(SPEEDYNOTE_ENABLE_WINDOWS_INK_OCR "Enable Windows Ink handwriting recogni
 option(SPEEDYNOTE_ENABLE_MLKIT_INK_OCR "Enable ML Kit Digital Ink OCR (Android/iOS)" OFF)
 option(SPEEDYNOTE_ENABLE_VISION_OCR "Enable Apple Vision OCR (macOS)" OFF)
 option(SPEEDYNOTE_ENABLE_PADDLE_OCR "Enable PaddleOCR raster OCR (Linux, via vendored ONNX Runtime)" OFF)
+# Opt-in builds (nightly / release packages) turn the GPU compositor on without
+# requiring an environment variable, which mobile platforms cannot set anyway.
+# SPEEDYNOTE_GPU=0 still forces the original CPU path. When OFF, the GPU path
+# only runs with SPEEDYNOTE_GPU=1 (CI / developer opt-in).
+option(SPEEDYNOTE_GPU_DEFAULT_ON "Enable GPU background compositing by default (SPEEDYNOTE_GPU=0 disables)" OFF)
 
 if(ENABLE_DEBUG_OUTPUT)
     add_compile_definitions(SPEEDYNOTE_DEBUG)
@@ -1217,6 +1222,39 @@ if(NOT ANDROID AND NOT IOS AND NOT OHOS AND ENABLE_DEBUG_OUTPUT)
     )
 endif()
 
+# End-to-end benchmark harness (`speedynote --benchmark`, see benchmarks/README.md).
+# Available in both Debug and Release desktop builds so release artefacts can be
+# measured directly; excluded on mobile targets where there is no CLI surface.
+set(BENCH_SOURCES "")
+if(NOT ANDROID AND NOT IOS AND NOT OHOS)
+    set(BENCH_SOURCES
+        source/bench/BenchmarkRunner.cpp
+    )
+endif()
+
+# ============================================================================
+# Optional GPU background compositor (Layer 1, Qt Quick scene graph)
+# ============================================================================
+# Found only when the Qt installation ships Qt Quick / QuickWidgets
+# (qtdeclarative). Linux distro packages need `qt6-declarative-dev`; macOS/iOS
+# install-qt-action needs `modules: qtdeclarative`. Without it the code is
+# compiled out and the pure-CPU painter path remains the only path.
+set(GPU_SOURCES "")
+set(GPU_LIBS "")
+if(QT_VERSION_MAJOR EQUAL 6 AND NOT OHOS)
+    find_package(Qt6 QUIET COMPONENTS Quick QuickWidgets)
+    if(TARGET Qt6::Quick AND TARGET Qt6::QuickWidgets)
+        set(GPU_SOURCES
+            source/gpu/GpuBackgroundItem.cpp
+            source/gpu/GpuOverlayWidget.cpp
+        )
+        set(GPU_LIBS Qt6::Quick Qt6::QuickWidgets)
+        message(STATUS "GPU background compositor: Qt Quick/QuickWidgets found")
+    else()
+        message(STATUS "GPU background compositor: Qt Quick/QuickWidgets not found - CPU only")
+    endif()
+endif()
+
 # ============================================================================
 # Main Application Sources
 # ============================================================================
@@ -1249,6 +1287,8 @@ set(APP_SOURCES
     ${MACOS_PLATFORM_SOURCES}
     ${HARMONY_PLATFORM_SOURCES}
     ${DESKTOP_ONLY_SOURCES}
+    ${BENCH_SOURCES}
+    ${GPU_SOURCES}
         ${QMARKDOWNTEXTEDIT_SOURCES}
     ${QMARKDOWNTEXTEDIT_MOC_SOURCES}
         ${QMARKDOWNTEXTEDIT_UI_HEADERS}
@@ -1456,6 +1496,16 @@ else()
     add_executable(speedynote ${APP_SOURCES})
 endif()
 
+# Layer-1 GPU background compositor is opt-in at runtime (SPEEDYNOTE_GPU=1);
+# this only makes the optional code path available in the binary.
+if(GPU_LIBS)
+    target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_HAS_QUICK)
+    if(SPEEDYNOTE_GPU_DEFAULT_ON)
+        target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_GPU_DEFAULT_ON=1)
+    endif()
+    message(STATUS "GPU background compositor: enabled (${GPU_LIBS})")
+endif()
+
 # ============================================================================
 # Version Defines (single source of truth: project(VERSION ...) above)
 # ============================================================================
@@ -1521,11 +1571,13 @@ if(WIN32)
         target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_HAS_WINDOWS_INK)
         list(APPEND PLATFORM_LIBS windowsapp)
     endif()
+    list(APPEND PLATFORM_LIBS ${GPU_LIBS})
     target_link_libraries(speedynote ${PLATFORM_LIBS})
 
 elseif(IOS)
     target_link_libraries(speedynote PRIVATE
         Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Concurrent Qt${QT_VERSION_MAJOR}::Xml Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Svg
+        ${GPU_LIBS}
         ${MUPDF_LIBRARIES}
         z
         "-framework UIKit"
@@ -1584,11 +1636,13 @@ elseif(APPLE)
             "-framework Vision" "-framework CoreGraphics" "-framework Foundation")
         message(STATUS "Apple Vision OCR: linking Vision/CoreGraphics/Foundation")
     endif()
+    list(APPEND PLATFORM_LIBS ${GPU_LIBS})
     target_link_libraries(speedynote ${PLATFORM_LIBS})
 
 elseif(ANDROID)
     target_link_libraries(speedynote PRIVATE
         Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Concurrent Qt${QT_VERSION_MAJOR}::Xml Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Svg
+        ${GPU_LIBS}
         ${MUPDF_LIBRARIES}
         log z
     )
@@ -1664,6 +1718,7 @@ elseif(UNIX)
             BUILD_WITH_INSTALL_RPATH FALSE)
         message(STATUS "PaddleOCR raster OCR: linking ${ONNXRUNTIME_LIB}")
     endif()
+    list(APPEND PLATFORM_LIBS ${GPU_LIBS})
     target_link_libraries(speedynote ${PLATFORM_LIBS})
 endif()
 

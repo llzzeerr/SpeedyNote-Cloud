@@ -18,7 +18,37 @@
 #include <QPainter>
 #include <QPolygonF>
 #include <QPixmap>
+#include <QImage>
 #include <QtMath>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+// Fast transparent clear for 32-bit ARGB images: for premultiplied formats
+// "transparent" is all-zero, so zeroing the whole scanline buffer (including
+// stride padding) hits the platform memset instead of Qt's per-pixel fill loop.
+inline void clearImageToTransparent(QImage& image)
+{
+    if (image.isNull()) {
+        return;
+    }
+    const QImage::Format fmt = image.format();
+    const bool zeroIsTransparent =
+        fmt == QImage::Format_ARGB32_Premultiplied
+        || fmt == QImage::Format_RGBA8888_Premultiplied;
+    if (!zeroIsTransparent || !image.isDetached()) {
+        image.fill(Qt::transparent);
+        return;
+    }
+    const int bpl = image.bytesPerLine();
+    if (bpl <= 0 || image.height() <= 0) {
+        return;
+    }
+    // isDetached() means this QImage is the sole holder of the buffer, so
+    // writing through the (non-detaching) const pointer is safe here.
+    std::memset(const_cast<uchar*>(image.constBits()), 0,
+                size_t(bpl) * size_t(image.height()));
+}
 
 /**
  * @brief A single vector layer containing strokes.
@@ -268,6 +298,11 @@ public:
         qreal startCapRadius = 0;       ///< Radius of start cap
         QPointF endCapCenter;           ///< Center of end cap ellipse
         qreal endCapRadius = 0;         ///< Radius of end cap
+        // Cached fill outline with the round caps folded in (see
+        // strokeFillOutline). Building it per draw allocated a new QPolygonF
+        // and ran 24 trig calls for every stroke of every tile/zoom step.
+        QPolygonF fillOutline;
+        bool fillOutlineValid = false;
     };
     
     /**
@@ -401,8 +436,8 @@ public:
         // and export paths in MainWindow) see a clean painter state on return,
         // matching the contract of renderExcluding.
         painter.save();
-        for (const auto& stroke : m_strokes) {
-            renderStroke(painter, stroke);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            renderStrokeAt(painter, i);
         }
         painter.restore();
     }
@@ -420,8 +455,81 @@ public:
      * where the caps overlap the stroke body.
      */
     static void renderStroke(QPainter& painter, const VectorStroke& stroke) {
-        StrokePolygonResult poly = buildStrokePolygon(stroke);
-        
+        renderStrokeWithPolygon(painter, stroke, buildStrokePolygon(stroke));
+    }
+
+    /**
+     * @brief Attach the round end caps to the body polygon as one outline.
+     *
+     * buildStrokePolygon() emits the body outline plus two cap centres so the
+     * PDF exporter can emit separate bezier caps. For painter fills the caps
+     * used to be two extra drawEllipse() calls per stroke (each tessellating a
+     * path), which dominated dense pages: 2 extra paint operations per stroke,
+     * ~480 per page in the heavy benchmark. Folding the semicircles into the
+     * outline turns the whole stroke into a single simple polygon draw whose
+     * coverage is identical (no overlapping AA at body/cap joins either).
+     */
+    static QPolygonF strokeFillOutline(const StrokePolygonResult& poly) {
+        if (!poly.hasRoundCaps || poly.polygon.size() < 4
+            || poly.startCapRadius <= 0.0 || poly.endCapRadius <= 0.0) {
+            return poly.polygon;
+        }
+        const int n = poly.polygon.size() / 2;
+        if (n < 2) {
+            return poly.polygon;
+        }
+        const QPointF startLeft = poly.polygon.at(0);
+        const QPointF endLeft = poly.polygon.at(n - 1);
+
+        const auto unitPerp = [](const QPointF& center, const QPointF& left) {
+            const QPointF v = left - center;
+            const qreal len = qSqrt(v.x() * v.x() + v.y() * v.y());
+            if (len < 1e-9) {
+                return QPointF(0.0, 1.0);
+            }
+            return v / len;
+        };
+        const QPointF startPerp = unitPerp(poly.startCapCenter, startLeft);
+        const QPointF endPerp = unitPerp(poly.endCapCenter, endLeft);
+        // Tangent reconstructed from the left normal: perp = (-ty, tx).
+        const QPointF startTangent(startPerp.y(), -startPerp.x());
+        const QPointF endTangent(endPerp.y(), -endPerp.x());
+
+        constexpr int kCapSegments = 12;
+        QPolygonF outline;
+        outline.reserve(2 * n + 2 * kCapSegments + 2);
+        // Left edge forward.
+        for (int i = 0; i < n; ++i) {
+            outline << poly.polygon.at(i);
+        }
+        // End cap: theta 0 (left) -> pi (right) through +tangent.
+        for (int k = 1; k <= kCapSegments; ++k) {
+            const qreal theta = qreal(k) * M_PI / qreal(kCapSegments);
+            outline << poly.endCapCenter
+                + poly.endCapRadius * (qCos(theta) * endPerp + qSin(theta) * endTangent);
+        }
+        // Right edge backward (right[n-1] was just emitted by the cap arc).
+        for (int i = n + 1; i < 2 * n; ++i) {
+            outline << poly.polygon.at(i);
+        }
+        // Start cap: theta pi (right) -> 2*pi (left) through -tangent.
+        for (int k = 1; k < kCapSegments; ++k) {
+            const qreal theta = M_PI + qreal(k) * M_PI / qreal(kCapSegments);
+            outline << poly.startCapCenter
+                + poly.startCapRadius * (qCos(theta) * startPerp + qSin(theta) * startTangent);
+        }
+        return outline;
+    }
+
+    /**
+     * @brief Render a stroke with a pre-built polygon (see buildStrokePolygon).
+     *
+     * Callers that draw the same stroke more than once (tile rasters, incremental
+     * tile patches, zoom-cache rebuilds) can build the polygon once and reuse it
+     * instead of re-running Catmull-Rom smoothing for every destination.
+     */
+    static void renderStrokeWithPolygon(QPainter& painter, const VectorStroke& stroke,
+                                        const StrokePolygonResult& poly) {
         if (poly.isSinglePoint) {
             // Single point - draw a dot (no alpha compounding issue)
             painter.setPen(Qt::NoPen);
@@ -433,6 +541,16 @@ public:
         if (poly.polygon.isEmpty()) {
             return;
         }
+
+        // Caps folded into the body outline: one filled polygon per stroke.
+        // Use the cached outline when the polygon came from cachedStrokePolygon();
+        // ad-hoc polygons (renderStroke with a temporary result) build it once.
+        QPolygonF outlineFallback;
+        if (!poly.fillOutlineValid) {
+            outlineFallback = strokeFillOutline(poly);
+        }
+        const QPolygonF& outline = poly.fillOutlineValid ? poly.fillOutline
+                                                         : outlineFallback;
         
         // Check if we need special handling for semi-transparent strokes with round caps
         // The issue: polygon body + cap ellipses overlap, causing alpha compounding
@@ -444,7 +562,7 @@ public:
             // Calculate bounding rect for the temp buffer
             QRectF bounds = stroke.boundingBox;
             if (bounds.isEmpty() || !bounds.isValid()) {
-                bounds = poly.polygon.boundingRect();
+                bounds = outline.boundingRect();
             }
             qreal maxRadius = qMax(poly.startCapRadius, poly.endCapRadius);
             bounds.adjust(-maxRadius - 2, -maxRadius - 2, maxRadius + 2, maxRadius + 2);
@@ -463,15 +581,17 @@ public:
             if (bufW <= 0 || bufH <= 0 || bufW > 10000 || bufH > 10000) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(stroke.color);
-                painter.drawPolygon(poly.polygon, Qt::WindingFill);
-                painter.drawEllipse(poly.startCapCenter, poly.startCapRadius, poly.startCapRadius);
-                painter.drawEllipse(poly.endCapCenter, poly.endCapRadius, poly.endCapRadius);
+                painter.drawPolygon(outline, Qt::WindingFill);
                 return;
             }
             
-            QPixmap tempBuffer(bufW, bufH);
+            // QImage instead of QPixmap: this is a throwaway raster scratch
+            // buffer, and QPixmap construction goes through the platform
+            // backing store for no benefit (one buffer per semi-transparent
+            // stroke per rasterised tile).
+            QImage tempBuffer(bufW, bufH, QImage::Format_ARGB32_Premultiplied);
             tempBuffer.setDevicePixelRatio(dpr);
-            tempBuffer.fill(Qt::transparent);
+            clearImageToTransparent(tempBuffer);
             
             // Transform chain: input coords → device logical coords (xform)
             //                  → buffer coords (translate by -mappedBounds.topLeft)
@@ -485,30 +605,23 @@ public:
             tempPainter.setPen(Qt::NoPen);
             tempPainter.setBrush(opaqueColor);
             
-            tempPainter.drawPolygon(poly.polygon, Qt::WindingFill);
-            tempPainter.drawEllipse(poly.startCapCenter, poly.startCapRadius, poly.startCapRadius);
-            tempPainter.drawEllipse(poly.endCapCenter, poly.endCapRadius, poly.endCapRadius);
+            tempPainter.drawPolygon(outline, Qt::WindingFill);
             tempPainter.end();
             
             // Blit in device logical coordinates (bypass the input→output transform)
             painter.save();
             painter.resetTransform();
             painter.setOpacity(strokeAlpha / 255.0);
-            painter.drawPixmap(mappedBounds.topLeft(), tempBuffer);
+            painter.drawImage(mappedBounds.topLeft(), tempBuffer);
             painter.restore();
         } else {
             // Standard rendering for opaque strokes (no alpha compounding issue)
             painter.setPen(Qt::NoPen);
             painter.setBrush(stroke.color);
             
-            // Draw filled polygon with WindingFill to handle self-intersections
-            painter.drawPolygon(poly.polygon, Qt::WindingFill);
-            
-            // Draw round end caps
-            if (poly.hasRoundCaps) {
-                painter.drawEllipse(poly.startCapCenter, poly.startCapRadius, poly.startCapRadius);
-                painter.drawEllipse(poly.endCapCenter, poly.endCapRadius, poly.endCapRadius);
-            }
+            // Single filled outline (body + folded round caps), WindingFill to
+            // handle self-intersections.
+            painter.drawPolygon(outline, Qt::WindingFill);
         }
     }
     
@@ -554,6 +667,7 @@ public:
         }
         
         QJsonArray strokesArray = obj["strokes"].toArray();
+        layer.m_strokes.reserve(strokesArray.size());
         for (const auto& val : strokesArray) {
             layer.m_strokes.append(VectorStroke::fromJson(val.toObject()));
         }
@@ -886,9 +1000,9 @@ public:
         // DocumentViewport::renderPage) fills its area with the leaked color.
         painter.save();
         painter.setRenderHint(QPainter::Antialiasing, true);
-        for (const VectorStroke& stroke : m_strokes) {
-            if (!excludeIds.contains(stroke.id)) {
-                renderStroke(painter, stroke);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (!excludeIds.contains(m_strokes[i].id)) {
+                renderStrokeAt(painter, i);
             }
         }
         painter.restore();
@@ -909,11 +1023,121 @@ public:
     void renderDirectClipped(QPainter& painter, const QRectF& clipRect) const {
         if (!visible || m_strokes.isEmpty()) return;
         painter.setRenderHint(QPainter::Antialiasing, true);
-        for (const auto& s : m_strokes) {
-            if (s.boundingBox.intersects(clipRect)) {
-                renderStroke(painter, s);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (m_strokes[i].boundingBox.intersects(clipRect)) {
+                renderStrokeAt(painter, i);
             }
         }
+    }
+
+    /**
+     * @brief Direct-tier render into the raster image the painter is using,
+     *        split into horizontal device bands drawn concurrently.
+     *
+     * Each band is a zero-copy QImage view over its own scanlines of `target`,
+     * so bands write disjoint pixels: rasterisation of a dense page's strokes
+     * parallelises across cores without extra image memory or any change to
+     * pixel output (every pixel still receives its strokes in layer order).
+     * Falls back to the sequential path when the target is not a plain
+     * detached raster image, the ink is sparse, or the area is small.
+     */
+    void renderDirectIntoImage(QPainter& painter, QImage& target,
+                               const QRectF& clipRect) const {
+        if (!visible || m_strokes.isEmpty()) return;
+        painter.save();
+        painter.setClipRect(clipRect, Qt::IntersectClip);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const bool rasterTarget = !target.isNull() && target.isDetached()
+            && (target.format() == QImage::Format_ARGB32_Premultiplied
+                || target.format() == QImage::Format_RGBA8888_Premultiplied
+                || target.format() == QImage::Format_RGB32);
+        // combinedTransform() includes the target's device-pixel scaling (the
+        // focus cache maps logical page units to physical cache pixels through
+        // its devicePixelRatio); band views are DPR-1 images backed by the
+        // target's scanlines, so their world transform is that full mapping.
+        const QTransform world = painter.combinedTransform();
+        const QRect deviceClip = world.mapRect(clipRect).toAlignedRect()
+                                     .intersected(target.rect());
+        const int maxThreads = qBound(2, int(std::thread::hardware_concurrency()), 4);
+        if (!rasterTarget || maxThreads < 2 || deviceClip.height() < 64
+            || qint64(deviceClip.width()) * deviceClip.height() < 96 * 96) {
+            renderDirectClipped(painter, clipRect);
+            painter.restore();
+            return;
+        }
+
+        struct VisibleStroke {
+            int index;
+            QRectF deviceBounds;
+        };
+        QVector<VisibleStroke> visibleStrokes;
+        visibleStrokes.reserve(m_strokes.size());
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            const QRectF& bbox = m_strokes[i].boundingBox;
+            if (!bbox.intersects(clipRect)) continue;
+            visibleStrokes.append({i, world.mapRect(bbox)});
+        }
+        if (visibleStrokes.size() < 24) {
+            renderDirectClipped(painter, clipRect);
+            painter.restore();
+            return;
+        }
+
+        // Refresh the polygon cache for the strokes the bands will draw (and
+        // only those: building polygons for off-clip strokes was pure waste on
+        // sparse pages) before workers read it.
+        for (const VisibleStroke& vs : visibleStrokes) {
+            cachedStrokePolygon(vs.index);
+        }
+
+        const int bandCount = maxThreads;
+        const int totalH = deviceClip.height();
+        const int bandTop = deviceClip.top();
+        uchar* const base = target.bits();
+        const int bpl = target.bytesPerLine();
+        const int targetW = target.width();
+        const QImage::Format fmt = target.format();
+        const QPainter::RenderHints hints = painter.renderHints();
+
+        auto renderBand = [&](int band) {
+            const int y0 = bandTop + (totalH * band) / bandCount;
+            const int y1 = bandTop + (totalH * (band + 1)) / bandCount;
+            if (y1 <= y0) return;
+            QImage view(base + qsizetype(y0) * bpl, targetW, y1 - y0, bpl, fmt);
+            if (view.isNull()) return;
+            QPainter bp(&view);
+            if (!bp.isActive()) return;
+            bp.setTransform(QTransform::fromTranslate(0.0, -qreal(y0)) * world);
+            bp.setRenderHints(hints);
+            bp.setClipRect(clipRect, Qt::ReplaceClip);
+            const QRectF bandRect(0.0, qreal(y0), qreal(targetW), qreal(y1 - y0));
+            for (const VisibleStroke& vs : visibleStrokes) {
+                if (!vs.deviceBounds.intersects(bandRect)) continue;
+                renderStrokeWithPolygon(bp, m_strokes.at(vs.index),
+                                        m_polyCache.at(vs.index));
+            }
+            bp.end();
+        };
+
+        std::vector<std::thread> workers;
+        workers.reserve(size_t(bandCount - 1));
+        int started = 1;
+        try {
+            for (; started < bandCount; ++started) {
+                workers.emplace_back([&renderBand, started]() { renderBand(started); });
+            }
+        } catch (...) {
+            // Thread creation failed: finish the remaining bands inline.
+            for (int b = started; b < bandCount; ++b) {
+                renderBand(b);
+            }
+        }
+        renderBand(0);
+        for (std::thread& worker : workers) {
+            worker.join();
+        }
+        painter.restore();
     }
 
     /**
@@ -930,10 +1154,10 @@ public:
                                       const QRectF& clipRect) const {
         if (!visible || m_strokes.isEmpty()) return;
         painter.setRenderHint(QPainter::Antialiasing, true);
-        for (const auto& s : m_strokes) {
-            if (excludeIds.contains(s.id)) continue;
-            if (s.boundingBox.intersects(clipRect)) {
-                renderStroke(painter, s);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (excludeIds.contains(m_strokes[i].id)) continue;
+            if (m_strokes[i].boundingBox.intersects(clipRect)) {
+                renderStrokeAt(painter, i);
             }
         }
     }
@@ -1022,7 +1246,73 @@ public:
     }
 
 private:
+    /**
+     * @brief Exact fingerprint of the geometry inputs of a stroke.
+     *
+     * Bit-exact over baseThickness and every point's position/pressure so any
+     * mutation - whether through addStroke/removeStroke/replaceStroke or a
+     * direct write through the non-const strokes() accessor - invalidates the
+     * cached polygon on the next render. Hashing raw doubles is cheap compared
+     * with rebuilding the smoothed ribbon.
+     */
+    static quint64 strokeGeometryFingerprint(const VectorStroke& stroke) {
+        quint64 h = 1469598103934665603ULL;
+        auto mix = [&h](quint64 value) {
+            h ^= value;
+            h *= 1099511628211ULL;
+        };
+        auto mixReal = [&mix](qreal value) {
+            quint64 bits = 0;
+            static_assert(sizeof(qreal) == sizeof(quint64), "qreal must be 64-bit");
+            std::memcpy(&bits, &value, sizeof(bits));
+            mix(bits);
+        };
+        mixReal(stroke.baseThickness);
+        mix(quint64(stroke.points.size()));
+        for (const StrokePoint& pt : stroke.points) {
+            mixReal(pt.pos.x());
+            mixReal(pt.pos.y());
+            mixReal(pt.pressure);
+        }
+        return h == 0 ? 1 : h;
+    }
+
+    /**
+     * @brief Polygon for stroke `index`, cached by geometry fingerprint.
+     *
+     * Tile rasterisation (GPU), zoom-cache rebuilds, focus cache patches and
+     * direct-tier redraws all call renderStroke repeatedly on the same stroke.
+     * Without this cache Catmull-Rom subdivision and the variable-width ribbon
+     * polygon were rebuilt for every tile a stroke touched.
+     */
+    const StrokePolygonResult& cachedStrokePolygon(int index) const {
+        if (m_polyCache.size() != m_strokes.size()) {
+            m_polyCache.resize(m_strokes.size());
+            m_polyFingerprints.resize(m_strokes.size());
+            // QVector::resize default-initialises new quint64 entries to 0,
+            // which never matches strokeGeometryFingerprint().
+        }
+        const quint64 fp = strokeGeometryFingerprint(m_strokes[index]);
+        if (m_polyFingerprints[index] != fp) {
+            m_polyCache[index] = buildStrokePolygon(m_strokes[index]);
+            // Build the folded outline now so worker bands only read it.
+            m_polyCache[index].fillOutline = strokeFillOutline(m_polyCache[index]);
+            m_polyCache[index].fillOutlineValid = true;
+            m_polyFingerprints[index] = fp;
+        }
+        return m_polyCache[index];
+    }
+
+    /// Render stroke `index` using its cached polygon.
+    void renderStrokeAt(QPainter& painter, int index) const {
+        renderStrokeWithPolygon(painter, m_strokes[index], cachedStrokePolygon(index));
+    }
+
     QVector<VectorStroke> m_strokes;  ///< All strokes in this layer
+    /// Geometry cache (see cachedStrokePolygon). Mutable so const render paths
+    /// can reuse it; fingerprints guarantee it never serves stale geometry.
+    mutable QVector<StrokePolygonResult> m_polyCache;
+    mutable QVector<quint64> m_polyFingerprints;
     
     // ===== Curve Smoothing =====
     
@@ -1221,8 +1511,8 @@ private:
 
         p.setCompositionMode(QPainter::CompositionMode_SourceOver);
         p.setClipRect(rect);
-        for (const auto& s : m_strokes) {
-            if (s.boundingBox.intersects(rect)) renderStroke(p, s);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (m_strokes[i].boundingBox.intersects(rect)) renderStrokeAt(p, i);
         }
     }
 
@@ -1241,7 +1531,7 @@ private:
         applyCachePainterScale(cachePainter, m_cacheZoom * m_cacheDpr / m_cacheDivisor);
         
         for (int i = m_pendingStrokeStart; i < m_strokes.size(); ++i) {
-            renderStroke(cachePainter, m_strokes[i]);
+            renderStrokeAt(cachePainter, i);
         }
         
         m_pendingStrokeStart = -1;
@@ -1322,14 +1612,32 @@ private:
     void rebuildFocusCache(qreal zoom, qreal dpr,
                            const QRectF& focusRect,
                            const QSize& physicalSize) const {
-        m_focusCache = QPixmap(physicalSize);
-        m_focusCache.setDevicePixelRatio(zoom * dpr);
-        m_focusCache.fill(Qt::transparent);
-
         m_focusZoom = zoom;
         m_focusDpr  = dpr;
         m_focusRect = focusRect;
         m_focusCacheDirty = false;
+
+        const bool useParallelImage = m_strokes.size() >= 48
+            && physicalSize.width() > 0 && physicalSize.height() > 0;
+        if (useParallelImage) {
+            // Render into a parallel QImage, then hand the pixels to QPixmap.
+            QImage image(physicalSize, QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(zoom * dpr);
+            clearImageToTransparent(image);
+            {
+                QPainter p(&image);
+                beginFocusPainter(p);
+                p.setClipRect(focusRect);
+                renderDirectIntoImage(p, image, focusRect);
+            }
+            m_focusCache = QPixmap::fromImage(image);
+            m_focusCache.setDevicePixelRatio(zoom * dpr);
+            return;
+        }
+
+        m_focusCache = QPixmap(physicalSize);
+        m_focusCache.setDevicePixelRatio(zoom * dpr);
+        m_focusCache.fill(Qt::transparent);
 
         if (m_strokes.isEmpty()) return;
 
@@ -1337,9 +1645,9 @@ private:
         beginFocusPainter(p);
         // Cull to the visible rect so per-stroke renderStroke can early-exit.
         p.setClipRect(focusRect);
-        for (const auto& stroke : m_strokes) {
-            if (stroke.boundingBox.intersects(focusRect)) {
-                renderStroke(p, stroke);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (m_strokes[i].boundingBox.intersects(focusRect)) {
+                renderStrokeAt(p, i);
             }
         }
     }
@@ -1354,7 +1662,7 @@ private:
         p.setClipRect(m_focusRect);
         for (int i = m_focusPendingStrokeStart; i < m_strokes.size(); ++i) {
             if (m_strokes[i].boundingBox.intersects(m_focusRect)) {
-                renderStroke(p, m_strokes[i]);
+                renderStrokeAt(p, i);
             }
         }
         m_focusPendingStrokeStart = -1;
@@ -1376,24 +1684,48 @@ private:
         qreal cacheDpr = rawScale;
 #endif
         
-        m_strokeCache = QPixmap(physicalSize);
-        m_strokeCache.setDevicePixelRatio(cacheDpr);
-        m_strokeCache.fill(Qt::transparent);
-        
         if (m_strokes.isEmpty()) {
+            m_strokeCache = QPixmap(physicalSize);
+            m_strokeCache.setDevicePixelRatio(cacheDpr);
+            m_strokeCache.fill(Qt::transparent);
             m_strokeCacheDirty = false;
             m_cacheZoom = zoom;
             m_cacheDpr = dpr;
             m_cacheDivisor = divisor;
             return;
         }
+
+        if (m_strokes.size() >= 48 && physicalSize.width() > 0
+            && physicalSize.height() > 0) {
+            QImage image(physicalSize, QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(cacheDpr);
+            image.fill(Qt::transparent);
+            {
+                QPainter cachePainter(&image);
+                cachePainter.setRenderHint(QPainter::Antialiasing, true);
+                applyCachePainterScale(cachePainter, rawScale);
+                renderDirectIntoImage(cachePainter, image,
+                                      QRectF(QPointF(0, 0), size));
+            }
+            m_strokeCache = QPixmap::fromImage(image);
+            m_strokeCache.setDevicePixelRatio(cacheDpr);
+            m_strokeCacheDirty = false;
+            m_cacheZoom = zoom;
+            m_cacheDpr = dpr;
+            m_cacheDivisor = divisor;
+            return;
+        }
+
+        m_strokeCache = QPixmap(physicalSize);
+        m_strokeCache.setDevicePixelRatio(cacheDpr);
+        m_strokeCache.fill(Qt::transparent);
         
         QPainter cachePainter(&m_strokeCache);
         cachePainter.setRenderHint(QPainter::Antialiasing, true);
         applyCachePainterScale(cachePainter, rawScale);
         
-        for (const auto& stroke : m_strokes) {
-            renderStroke(cachePainter, stroke);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            renderStrokeAt(cachePainter, i);
         }
         
         m_strokeCacheDirty = false;

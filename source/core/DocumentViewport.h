@@ -35,9 +35,12 @@ enum class TouchGestureMode {
 #include "../objects/TextBoxObject.h"
 #include "../strokes/VectorStroke.h"
 #include "../pdf/PdfProvider.h"
+#include "../gpu/GpuBackgroundScene.h"
 #include "../pdf/PdfSearchEngine.h"
 #include <functional>
+#include <atomic>
 #include <QImage>
+#include <QRegion>
 #include <QStack>
 #include <QMap>
 #include <QSet>
@@ -54,6 +57,10 @@ class OcrTextObject;
 class TextBoxFormatBar;
 class ZoomWindowPanel;
 class QTouchEvent;
+class QQuickWidget;
+class GpuBackgroundItem;
+class GpuOverlayWidget;
+class QPainter;
 
 // ============================================================================
 // UndoAction - Unified undo action for both paged and edgeless modes
@@ -388,6 +395,8 @@ class DocumentViewport : public QWidget {
     
     // Allow test class to access private members
     friend class DocumentViewportTests;
+    friend class GpuBackgroundItem;
+    friend class GpuOverlayWidget;
     
 public:
     // ===== Handle Hit Types (for lasso selection) =====
@@ -1218,6 +1227,40 @@ public:
      * @brief Check if performance instrumentation is currently active.
      */
     bool isBenchmarking() const { return m_perf.isEnabled(); }
+
+    /**
+     * @brief True when the GPU compositor canvas currently drives this
+     *        viewport's backgrounds (false on the CPU painter path).
+     *
+     * Read-only diagnostic used by the benchmark harness.
+     */
+    bool gpuCompositingActive() const { return gpuBaseInUse(); }
+
+    /// GPU pipeline diagnostics sampled by benchmarks/tests: entry counts for
+    /// our own paint/overlay paths and for the Qt Quick scene-graph item, plus
+    /// the time spent inside the item's updatePaintNode(). `framesSwapped`
+    /// counts actual presented Qt Quick frames.
+    struct GpuDiagStats {
+        quint64 paintEvents = 0;
+        quint64 overlayPaints = 0;
+        quint64 sceneSyncs = 0;
+        quint64 sceneSyncNs = 0;
+        quint64 textureUploads = 0;
+        quint64 framesSwapped = 0;
+        quint64 tileBuilds = 0;
+        quint64 tileBuildCalls = 0;
+        quint64 tileBuildNs = 0;
+        quint64 sceneBuildCalls = 0;
+        quint64 sceneBuildNs = 0;
+        quint64 firstShowCount = 0;
+        quint64 firstShowNs = 0;
+        quint64 tileStrokeNs = 0;
+        quint64 tileObjectNs = 0;
+        quint64 tileSetupNs = 0;
+        quint64 tileEditNs = 0;
+        quint64 tileEditCalls = 0;
+    };
+    GpuDiagStats gpuDiagStats() const;
     
     /**
      * @brief Get rolling paint statistics for one class of frames.
@@ -2388,7 +2431,6 @@ public:
     /// Create the text-format bar and inline editor on the first idle event-loop
     /// turn so the first text input does not pay the one-off QFontComboBox
     /// platform-font enumeration cost.
-    void prewarmTextBoxControls();
     void syncTextBoxFormatBar();
     /**
      * @brief Whether a viewport point belongs to one of the child widgets the
@@ -5593,7 +5635,8 @@ private:
      * @brief Bookkeeping after cuts: dirty flags, OCR, and freeing emptied tiles.
      * @param cutTargets The targets in which at least one stroke was cut.
      */
-    void finishEraserCuts(const QVector<EraserTarget>& cutTargets);
+    void finishEraserCuts(const QVector<EraserTarget>& cutTargets,
+                          const QRectF* pagedDirtyLocal = nullptr);
 
     /**
      * @brief Turn the buffered eraser actions into undo entries.
@@ -5718,6 +5761,123 @@ private:
      */
     QVector<TileSegment> splitStrokeIntoTileSegments(const QVector<StrokePoint>& points) const;
     
+    // ===== GPU background layer (Layer 1) =====
+    void initGpuBackgroundIfRequested();
+    bool gpuBaseInUse() const;
+    void syncGpuChildrenGeometry();
+    QVector<GpuBackgroundLayer> buildGpuBackgroundLayers(qreal dpr);
+    /// Cached layer list handed to the scene graph so an update does not
+    /// rebuild backgrounds and tiles a second/third time.
+    QVector<GpuBackgroundLayer> gpuSceneLayers(qreal dpr);
+    /// Cheap hash of everything that affects the GPU background/tile layers.
+    /// The scene graph is only refreshed when this changes (plus explicit
+    /// dirty flags), so overlay-only repaints (live strokes, cursors) never
+    /// re-render the full Qt Quick canvas.
+    quint64 computeGpuSceneSignature(qreal dpr);
+    QPixmap resolveGpuPdfPixmap(Page* page, qreal dpi);
+    /// Paint the not-yet-migrated document content and interactive overlays
+    /// on top of the GPU background canvas (used by GpuOverlayWidget).
+    void paintGpuOverlay(QPainter& painter, const QRect& dirtyRect,
+                         const QRegion& dirtyRegion);
+    // Layer 2/3: static page content (ink/text/objects) is cached as
+    // document-space tiles, rasterised on demand by the CPU and composited
+    // by the GPU. Panning/scrolling only move existing tile textures; edits
+    // re-rasterise only tiles intersecting the page's dirty region.
+    bool gpuTileContentUsable() const;
+    qreal gpuPixelRatio() const;
+    QString gpuTileStructuralKey(Page* page, int pageIndex, int col, int row,
+                                 int scaleKey) const;
+    void renderGpuTileContentInto(QPainter& painter, Page* page, int pageIndex,
+                                  const QRectF& tileRect);
+    QVector<GpuBackgroundLayer> buildGpuTileLayers(qreal dpr);
+    void clearGpuTiles();
+    void evictGpuTiles(quint64 frameSerial);
+    bool gpuBackendEnvironmentAllowed() const;
+    void disableGpuRendering(const QString& reason);
+    void paintScene(QPainter& painter, const QRect& dirtyRect,
+                    const QRegion& dirtyRegion, bool overlayOnly,
+                    bool allowFastPaths);
+
+    struct GpuTileEntry {
+        QImage image;
+        QString textureKey;
+        QString structuralKey;
+        quint64 pageRevision = 0;
+        quint64 lastUsed = 0;
+        int pageIndex = -1;
+        int scaleKey = 0;
+        QRectF pageLocalRect;
+        quint64 documentGeneration = 0;
+        bool darkMode = false;
+        // Non-null when `image` is a zero-copy view into a group raster shared
+        // with sibling tiles. The view keeps the raster alive through its
+        // cleanup function; these fields let the byte budget count the shared
+        // backing once instead of once per tile.
+        const void* sharedRasterKey = nullptr;
+        qint64 sharedRasterBytes = 0;
+    };
+    /// Append a freshly committed stroke on top of cached tiles when the
+    /// active layer is topmost and nothing renders above it. Returns the hash
+    /// keys of patched entries so the caller can stamp the new revision.
+    QVector<QString> appendStrokeIntoGpuTiles(Page* page, int pageIndex,
+                                              const VectorStroke& stroke,
+                                              quint64 expectedRevision);
+    /// Re-render a page-local region into the cached tiles that cover it.
+    /// Used after a deletion/modification when the tile pixels inside the
+    /// region can be regenerated from the current page content; returns the
+    /// hash keys of patched entries so the caller can stamp their revision.
+    QVector<QString> patchGpuTilesWithPageContent(Page* page, int pageIndex,
+                                                  const QRectF& pageLocalRegion,
+                                                  quint64 expectedRevision);
+    /// Give `entry.image` a tight, privately owned buffer before in-place
+    /// painting (copies existing pixels through the raster pool so the edit
+    /// does not pay a fresh QImage::copy() allocation on every commit).
+    void makeGpuTileWritable(GpuTileEntry& entry);
+    void markGpuAwareSegDirty(const UndoAction::StrokeSegment& seg);
+
+    QQuickWidget* m_gpuCanvas = nullptr;
+    GpuBackgroundItem* m_gpuItem = nullptr;
+    GpuOverlayWidget* m_gpuOverlay = nullptr;
+    bool m_gpuOverlayPass = false;
+    bool m_gpuContentOnlyPass = false;
+    bool m_gpuSkipStaticContent = false;
+    bool m_gpuTileRenderActive = false;
+    QRectF m_gpuTileRenderRect;
+    QImage* m_gpuTileTargetImage = nullptr;
+    bool m_gpuTileContentActive = false;
+    bool m_gpuContentRenderUsable = false;
+    bool m_gpuLastContentActive = false;
+    bool m_gpuFailed = false;
+    bool m_gpuShuttingDown = false;
+    QHash<QString, GpuTileEntry> m_gpuTiles;
+    quint64 m_gpuTileFrameSerial = 0;
+    quint64 m_gpuTileVersionSerial = 0;
+    QRegion m_gpuContentPendingRegion;
+    quint64 m_gpuTileBuilds = 0;
+    quint64 m_gpuTileReuses = 0;
+    quint64 m_gpuTileEvictions = 0;
+    QVector<GpuBackgroundLayer> m_gpuFrameLayers;
+    quint64 m_gpuFrameLayersSignature = 0;
+    qreal m_gpuFrameLayersDpr = 0.0;
+    bool m_gpuFrameLayersValid = false;
+    quint64 m_gpuSceneSignature = 0;
+    bool m_gpuSceneSignatureValid = false;
+    bool m_gpuSceneDirty = true;
+    quint64 m_gpuDiagPaintEvents = 0;
+    quint64 m_gpuDiagOverlayPaints = 0;
+    std::atomic<quint64> m_gpuDiagFramesSwapped{0};
+    quint64 m_gpuDiagTileBuildCalls = 0;
+    quint64 m_gpuDiagTileBuildNs = 0;
+    quint64 m_gpuDiagSceneBuildCalls = 0;
+    quint64 m_gpuDiagSceneBuildNs = 0;
+    quint64 m_gpuDiagFirstShowCount = 0;
+    quint64 m_gpuDiagFirstShowNs = 0;
+    quint64 m_gpuDiagTileStrokeNs = 0;
+    quint64 m_gpuDiagTileObjectNs = 0;
+    quint64 m_gpuDiagTileSetupNs = 0;
+    quint64 m_gpuDiagTileEditNs = 0;
+    quint64 m_gpuDiagTileEditCalls = 0;
+
     // ===== Rendering Helpers (Task 1.3.3) =====
     
     /**

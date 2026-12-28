@@ -2277,3 +2277,403 @@ O. v61/v62（2026-12-27）：Sideloadly 丢数据修复 + 云端按需下载 PDF
      public/main 合并后触发单测 run 52079509840（main 的 Linux 核心 + macOS 全量）全部 success；
      Pages 已重新构建成功，本地 main 已同步并切换。三个旧分支（feat/pdf-canvas-margins、
      fix/rightmost-file-manager-list、fix/text-font-paste-assets）已完全包含在 main 中。
+
+P. GPU 渐进式迁移（feat/gpu-rendering，2026-12-27，全程仅 Linux CI，未占用 macOS/iPadOS runner）
+   - 架构定位：原生平台 GPU 合成（Qt Quick 场景图 / QQuickWidget + QSG 节点），Qt 6.4.2 Linux
+     与 Qt 6.9.3 的 QQuickWidget/QSG API 均确认兼容；CPU QPainter 路径完整保留，运行期开关
+     SPEEDYNOTE_GPU（空/0/false/off 关闭；其他非空值启用），编译期宏 SPEEDYNOTE_HAS_QUICK。
+     CMake 可选查找 Qt6::Quick + Qt6::QuickWidgets（Ubuntu 需 qt6-declarative-dev；macOS/iOS
+     的 install-qt-action 后续需加 modules: qtdeclarative；无该模块时自动退回纯 CPU 编译）。
+   - 第一层（77b3c44/f773397/1c4df1f/3c018e4）：DocumentViewport 在底层嵌入透明鼠标的
+     QQuickWidget，GpuBackgroundItem 用 QSG 节点绘制视口底色、各页纸色、PDF（纹理缓存）、
+     自定义背景（纹理缓存）、Grid/Lines 线层（间距随缩放）；GpuOverlayWidget 透明覆盖层
+     通过 paintGpuOverlay→paintScene(overlayOnly) 继续 CPU 画文字/墨迹/交互叠层。
+     grabOpaqueViewport GPU 模式下用 CPU paintScene(allowFastPaths=false) 渲染保证快照像素一致；
+     纹理按 key 缓存、陈旧 content 纹理即时淘汰，PDF 纹理沿用原缓存/异步 dpi 策略。
+     文件：source/gpu/{GpuBackgroundScene.h,GpuBackgroundItem.h/.cpp,GpuOverlayWidget.h/.cpp}、
+     DocumentViewport 增加 GPU 初始化/几何同步/buildGpuBackgroundLayers/resolveGpuPdfPixmap。
+   - 第二层（5875ffe）：静态页内容（墨迹+文字+对象）改为视口尺寸透明纹理缓存
+     （ensureGpuContentImage→renderGpuContentInto 复用 renderPage 内容段，跳过背景/叠层/边框），
+     经 GPU 画在背景之上；覆盖层在纹理可用时只画当前笔画/选区/文本选区/搜索高亮/橡皮光标/
+     缩放框等交互叠层，renderPage 跳过静态内容。手势/选区/对象拖拽/内联文本/橡皮实时擦除/
+     滚动期间自动退回 CPU 路径；内容缓存 key = 文档代数+revision+缩放+平移+视口尺寸+dpr+暗色。
+   - 第三层（3b87158）：内容纹理支持脏区局部失效。仅 document revision 变化且视口变换/尺寸/
+     dpr 不变、并有局部 paint dirty region（且面积≤视口 3/4）时，在已有 QImage 上清空该
+     区域后局部重绘并重新上传；否则全量重建。无变更的 repaint 清空累积脏区，避免脏区膨胀。
+   - 单元测试（DocumentViewportTests.h）：testGpuBackgroundLayers（背景层类型/矩形映射/缩放
+     间距/textureKey 变化/PDF 无源退化/edgeless/无 GPU 时 overlay no-op）与
+     testGpuContentTextureCache（尺寸、墨迹像素、缓存复用、revision 局部更新计数与像素、
+     无脏区回退全量、缩放失效）。test.yml Linux job 安装 qt6-declarative-dev 并 grep 新测试。
+   - Linux CI 验证：run 52085706027（层 1，78 passed）、52086857230（层 2，79 passed）、
+     52087622127（层 3，79 passed）均 success；Configure 日志确认 Qt Quick/QuickWidgets
+     找到并启用 SPEEDYNOTE_HAS_QUICK。本次未触发任何 macOS/iPadOS/Android/Windows 构建。
+   - 待办（全平台阶段）：build-darwin.yml / build-ios.yml 的 install-qt-action 增加
+     modules: qtdeclarative；build-linux.yml 的 Debian12 容器安装 qt6-declarative-dev 并把
+     libQt6Quick6/libQt6QuickWidgets6 纳入 .deb Depends 审计；给测试设备提供启用方式
+     （Mac 用 SPEEDYNOTE_GPU=1 启动，iPad nightly 可加 CMake 选项默认开启或编译期开关）；
+     真机验证 Metal(iOS/macOS)/D3D11(Windows)/Vulkan/Linux 下 GPU 画面与 CPU 像素/性能对比，
+     达标后再发 nightly-*，稳定版 v1.6.3-v55 保持冻结。后续可选：墨迹真正 GPU 顶点/着色器、
+     文字字形图集（当前以视口纹理+局部更新替代，跨版本更稳）。
+
+Q. GPU 迁移第二阶段（feat/gpu-rendering，2026-12-27）：文档空间瓦片缓存 + 运行期 RHI 回退
+   - 运行期回退（98a28b5）：启用前拒绝 QT_QUICK_BACKEND=software / QSG_RHI_BACKEND=software；
+     QQuickWidget 场景图 signal 监听（sceneGraphInitialized 检查 graphicsApi 是否为
+     Software/Null/Unknown；sceneGraphError；sceneGraphInvalidated 且 canvas 可见视为设备丢失），
+     通过队列槽调用 disableGpuRendering 永久切回 CPU（隐藏 canvas/overlay、清瓦片、update）。
+     避免 GPU 驱动失败时出现空白画布。
+   - 取代第二/三层的“整张视口内容纹理”：静态页内容（墨迹+文字+对象）改为文档空间 512px 瓦片
+     （buildGpuTileLayers，QImage 直接上传，GpuBackgroundLayer 新增 image 字段）。每瓦片按
+     effectiveScale=dpr*zoom 量化 1/1000 档位栅格化；GPU 只做位置/缩放合成，所以平移/滚动
+     复用已有纹理不再重绘（测试验证 pan 不增加 build 次数）。缩放档位变化才重建新档瓦片，
+     回到旧档可命中缓存。
+   - 局部更新：Page 新增运行期 contentRevision（Page.h，不序列化），Document::markPageDirty
+     递增已加载页的 contentRevision。编辑时按文档/页/档位/网格 key 查找瓦片，仅重建与
+     m_gpuContentPendingRegion 映射到页局部后相交的瓦片；不相交瓦片沿用旧图像并只更新
+     revision 戳；无脏区或脏区过大才重建该页全部可见瓦片。瓦片级替换即实现局部 CPU 光栅化
+     与局部纹理上传；未使用瓦片纹理在 GpuBackgroundItem 重建节点时立即释放，CPU 侧瓦片 LRU
+     上限 96（evictGpuTiles）。
+   - 瓦片可用状态 gpuTileContentUsable：平移/滚动（isScrolling）不再排除，GPU 瓦片可在滚动中
+     复用；缩放手势、套索/选区、对象拖拽/缩放、内联文本编辑、橡皮实时擦除仍回退 CPU overlay
+     （与之前语义一致）。renderPage 在 m_gpuTileRenderActive 时强制 Direct tier 并把
+     m_gpuTileRenderRect 作为 focusRect，逐瓦片裁切绘制；背景/叠层/边框由 contentOnly 标志跳过。
+   - 测试：testGpuTileContentCache（瓦片尺寸/键前缀/墨迹像素、未变帧复用、平移零重建、
+     缩放新档与回旧档复用、脏区仅重建 1 个受影响瓦片且其余复用、无脏区全量重建）；
+     testGpuRuntimeGuard（env 预检 software 回退、GPU 关闭标志、disableGpuRendering 幂等锁存）。
+     test.yml Linux 日志 grep 已更新。Linux CI run 52096167245 → build success、
+     Results: 80 passed, 0 failed（耗时 3m47s）；未触发任何 macOS/iPadOS runner。
+   - 明确不再迁移（保留 CPU）：PDF 光栅化（MuPDF 无 GPU 后端，维持缓存+异步渲染）；交互叠层
+     （选区/光标/文本选择/缩放框，小区域 QPainter 更快）；导出/截图/CPU 回退金标准。
+     暂缓（需要真机 GPU 视觉验证后再做）：墨迹 GPU 顶点缓冲+着色器（跨层 z 序/半透明叠加/
+     抗锯齿与 CPU 像素一致性风险大，当前瓦片已避免 pan 重绘）、文字字形图集（排版必须 CPU，
+     瓦片+Qt 字体缓存已大幅减少重绘，边际收益低于风险）。
+
+R. 全平台 GPU 构建配置与首轮跨平台验证（feat/gpu-rendering，2026-12-27，提交 1176c05/830dfe5/808477e）
+   - 编译期默认开启：CMakeLists 新增 option SPEEDYNOTE_GPU_DEFAULT_ON（默认 OFF，仅 GPU_LIBS
+     存在时定义 SPEEDYNOTE_GPU_DEFAULT_ON=1）。gpuBackendEnvironmentAllowed() 在未设
+     SPEEDYNOTE_GPU 时读该默认值：发行/ nightly 包默认开 GPU，SPEEDYNOTE_GPU=0/false/off
+     仍强制回 CPU；CI/开发构建保持 opt-in（SPEEDYNOTE_GPU=1）。compile-mac.sh、
+     ios/build-device.sh、build-package.sh、android/build-speedynote.sh、build-windows.yml
+     的全部发布构建传 -DSPEEDYNOTE_GPU_DEFAULT_ON=ON。testGpuRuntimeGuard 增加未设开关时
+     按编译期默认值断言。
+   - 重要核实：Qt 6.9.3 在线仓库里 qtdeclarative 属于 **base 归档**（mac desktop / ios /
+     android / linux desktop 的 base 包 DownloadableArchives 均含 qtdeclarative），不是
+     aqtinstall 的 addons 模块；给 install-qt-action 传 modules: qtdeclarative 或给 aqt
+     --modules 加 qtdeclarative 会被判为未知模块而失败。因此 macOS/iOS/Android 无需也无法
+     加该模块（base 已带 QtQuick/Qml/QuickWidgets）；已在 darwin/ios/ios-intel 的 Verify
+     步骤加 Qt6Quick/Qt6QuickWidgets 存在性硬校验（缺失会明确报错而不是静默降级 CPU）。
+     Android Dockerfile 未改（base 已含）。build-ios-intel.yml 去掉写死的
+     ref: feat/ui-font-and-text-modes，改按 dispatch 的分支检出。
+   - 各平台显式补装 Quick 的地方（发行版 Qt 拆包了）：Windows MSYS2 两个 job 增加
+     mingw-w64-clang-{x86_64,aarch64}-qt6-declarative（已核对包名存在）；Linux deb 两个
+     Debian12 容器 apt 增加 qt6-declarative-dev，build-package.sh 的 .deb Depends 增加
+     libqt6quick6t64|libqt6quick6、libqt6qml6t64|libqt6qml6、
+     libqt6quickwidgets6t64|libqt6quickwidgets6、libqt6opengl6t64|libqt6opengl6、
+     qml6-module-qtquick（detect_deb_runtime_deps skip 掉对应 SONAME 避免只写 Debian 名），
+     build deps 加 qt6-declarative-dev；Fedora RPM job dnf 增加 qt6-qtdeclarative-devel，
+     rpm 运行时 Requires 加 qt6-qtdeclarative。
+   - 修复 CPU-only 编译（808477e）：disableGpuRendering() 里 m_gpuCanvas->hide() /
+     m_gpuOverlay->hide() 原先未包 SPEEDYNOTE_HAS_QUICK，未装 Qt Quick 的环境（RPM 首次、
+     Arch/Alpine 等）会报 incomplete type QQuickWidget/GpuOverlayWidget；已加 ifdef。曾临时加
+     qpa/qplatformintegration.h 的 RhiBasedRendering 预检，因 Linux qt6-base-dev 不发 qpa 头
+     已移除，运行期仍由 sceneGraphInitialized/Error/Invalidated 回退兜底。
+   - 首轮跨平台 workflow_dispatch 结果（ref feat/gpu-rendering，均只产 artifact，不建 release，
+     未动 main 与稳定版 v1.6.3-v55）：
+     * Linux 单测（808477e，run 52099805172）success：80 passed, 0 failed。
+     * Linux 打包（808477e，run 52099849608）success：deb amd64 / deb arm64 / rpm 三个 job
+       全过；Configure 显示 Quick/QuickWidgets found + GPU enabled；deb Depends 含 quick/qml/
+       quickwidgets/opengl/qml6-module-qtquick 并通过 DT_NEEDED 审计；RPM 含
+       qt6-qtdeclarative 依赖。
+     * Windows（830dfe5，run 52098982480）x86_64 + ARM64 均 success：Configure 启用
+       Qt6::Quick/Qt6::QuickWidgets，windeployqt 拷出 Qt6Quick.dll/Qt6QuickWidgets.dll 等。
+     * macOS x86_64（830dfe5，run 52098996497 job 161095...）success：bundle 含 QtQml/
+       QtQmlMeta/QtQmlModels/QtQmlWorkerScript/QtQuick/QtQuickWidgets 等 15 个 framework。
+     * Android（830dfe5，run 52099022635）success：arm32 + arm64 APK 均含
+       libQt6Quick/libQt6Qml/libQt6QuickWidgets/libQt6QmlMeta/libQt6QmlModels 等 .so；
+       顺手确认 Docker 镜像本身已有 qtdeclarative（未重建镜像）。
+     * macOS arm64 与 iPadOS 两个 macos-latest job 在排队 15 分钟未拿到 runner 被 GitHub
+       取消（11:04:47→11:19:47、11:04:55→11:19:55）；已对两者 rerun --failed 重新排队，
+       结果待补记。macos-15-intel 池（macOS x86_64 构建）约 10 分钟即完成。
+   - 仍未做（需要真机/桌面实跑）：macOS（Metal）/ Windows（D3D11）/ Linux / Android / iPadOS
+     上默认开启 GPU 后的真实画面正确性、窗口叠加透明性、滚动缩放帧时间与 CPU 像素一致性对比；
+     达到标准后再决定合并 main 并打 nightly-* 发布。当前 main 仍是 v1.6.3-v55 稳定版。
+   - 重跑结果补记：macOS arm64 rerun（run 52098996497）success，bundle 同样含 QtQml/QtQuick/
+     QtQuickWidgets 等 15 个 framework，arm64 DMG ~67MB 上传成功；macos-latest 的 iOS 主
+     工作流（build-ios.yml）第二次排队 15 分钟仍被取消（11:22:24→11:37:25，未拿到 runner）。
+     改用既有 build-ios-intel.yml（macos-15-intel，run 52102783239）从 feat/gpu-rendering
+     触发成功：Configure 显示 Qt6::Quick/Qt6::QuickWidgets 找到 + GPU enabled；.ipa/.deb
+     生成并审计通过；Qt for iOS 为静态链接（IPA 内只有 ~90MB speedynote 主二进制，
+     无 Frameworks 目录），Quick/Qml/QuickWidgets 已链入二进制。至此 Linux(deb amd64/arm64
+     +rpm)、Windows(x64/arm64)、macOS(x64/arm64)、Android(arm32/arm64)、iPadOS 全部完成一次
+     带 GPU 层的构建验证（均只产 artifact，未建 release，未动 main/v55）。
+   - 结论与后续：代码与构建配置已可做全平台构建；剩下只有真机/桌面实跑验证 GPU 画面与性能
+     （Metal/D3D11/OpenGL/Vulkan）以及主 iOS workflow 在 macos-latest 排队被取消的问题
+     （可用 intel fallback 或等 runner）。验证达标前不合并 main、不发 nightly-*。
+
+S. 首次 GPU nightly 发布（nightly-20261227-8，2026-12-27，用户明确指示“发release nightly”）
+   - 标签：nightly-20261227-8 轻量标签指向 808477e（避开 [skip ci] 的记录提交，与 nightly-7
+     同样的打标惯例），推送 public；未合并 main，v1.6.3-v55 稳定版保持冻结。
+   - 五个构建 workflow 全部 success：
+     * Linux Build 52105521215（deb amd64 5m7s / deb arm64 3m55s / rpm 6m19s）。
+     * Windows 52105521199（x86_64 5m8s / ARM64 6m29s）。
+     * Android 52105521239（arm32 + arm64 7m25s）。
+     * iPadOS 52105521262（.ipa + .deb 7m21s）。
+     * macOS 52105521225（x86_64 10m7s；arm64 前三次尝试均在 macos-latest 排队 15 分钟
+       未拿到 runner 被取消，第四次 rerun 拿到 runner 后 3m54s 成功）。
+   - 发布结果：GitHub Release nightly-20261227-8 已生成（prerelease=true，非 draft），共 11 个
+     资产，文件名均带 -nightly-20261227-8 后缀（Linux deb amd64/arm64 + rpm、Windows
+     amd64/arm64 installer、Android arm32/arm64 APK、iPadOS ipa + iphoneos-arm64 deb、
+     macOS x86_64/arm64 DMG）；docs/nightly.json 已由清单 workflow 刷新到该 tag。
+   - 仍待真机/桌面实测：各平台默认开启 GPU（SPEEDYNOTE_GPU_DEFAULT_ON=ON）后的 Metal /
+     D3D11 / OpenGL 画面正确性、透明叠层与滚动缩放性能；可用 SPEEDYNOTE_GPU=0 对比 CPU。
+     macos-latest arm64 runner 排队严重，必要时继续 rerun 或复用 intel fallback。
+
+T. 端到端 benchmark 基准建设（2026-12-27，用户要求先建立可量化基准）
+   - 背景：用户实验 nightly-20261227-8 的 V8 体感变卡，明确要求“先不要提交也不要测试，
+     先审计”；随后要求不能零散改代码，先建立覆盖完整用户流程（打开→滚动缩放→写字→
+     切工具→撤销/重做→保存→导出→关闭）的可量化 benchmark 作为后续所有改动（含换 AI）
+     的基准。
+   - 实现：
+     * source/bench/BenchmarkRunner.h/.cpp（桌面 Release/Debug 都编入，移动端排除）：
+       CLI `speedynote --benchmark[=suite,...] --benchmark-profiles=... --benchmark-out file.json`。
+     * 三档确定性 fixture（固定种子 LCG，页 816×1056，背景 None/Lines/Grid 轮换）：
+       light 3页×20笔×1文本框+1图；standard 12页×100笔×3文本框+4图；
+       heavy 20页×240笔×5文本框+8图。
+     * 9 个 suite：open(load.bundle / viewport.create / attach.firstPaint / repaint.full)、
+       scroll(pan.step@1.0 和 2.0、pageJump、resize)、zoom(step 序列)、
+       write(pen.sample / pen.commit / pen.strokeTotal、marker、eraser；QMouseEvent 模拟
+       并校验落笔数 / 擦除 digest)、tools(switch 8 种 ToolType、style)、edit(undo/redo)、
+       save(page / saveAs / overwrite)、export(pdf.direct / pdf.batch / snbx)、
+       close(viewport / document)。
+     * 输出：stdout `[BENCH] suite/stage[profile] n= mean= p50= p95= max= ms extra=...`；
+       JSON(schema 1) 含 meta(app_version/app_build/qt_version/os/cpu_arch/cpu_cores/
+       build_type/env/gpu_default_on/gpu_active_observed/peak_rss_mb/run_wall_ms/profiles)、
+       results、warnings、validation_failures；退出码 0 成功 / 1 校验失败 / 2 参数或 fixture 失败。
+     * DocumentViewport.h 新增只读诊断 gpuCompositingActive()（benchmark 记录实际是否走
+       GPU 合成，不改变运行行为）。
+     * Main.cpp 在 QApplication 创建后、翻译/QSettings/通知初始化之前分发 --benchmark；
+       CMakeLists.txt 新增 BENCH_SOURCES（NOT ANDROID AND NOT IOS AND NOT OHOS 时加入
+       APP_SOURCES，Release 可用）。
+     * .github/workflows/benchmark.yml：Linux ubuntu-24.04，Release 且
+       SPEEDYNOTE_GPU_DEFAULT_ON=ON；先以 SPEEDYNOTE_GPU=0 跑 CPU 基线，再以默认配置跑
+       GPU 路径（offscreen，若平台无场景图则按运行期回退逻辑落到 CPU，meta.
+       gpu_active_observed 记录实际路径），上传 JSON+日志 artifact 并写入 job summary；
+       只占用 Linux runner。
+     * benchmarks/README.md：档位/suite/口径与限制/JSON schema/对比脚本/CI/扩展指南。
+   - 后续：以 CI 产物为基线再处理 V8 卡顿（逐项验证优化前后数据）；未获进一步指示前
+     不改 GPU 渲染行为，不合并 main，不动稳定版 v1.6.3-v55。
+
+U. benchmark 首次跑通并产出基线（2026-12-27，commit ba773a7 → efe6603）
+   - ba773a7 首跑：Debug/Release 编译通过、Linux 单测 success，但 benchmark CPU 基线因
+     我写错两处校验期望而 exit 1（write 的 beforePen 已含 warm-up 笔画却又 +1；save 的
+     bundle 懒加载，未先访问 page 0 就 savePage(0)）。efe6603 修正校验、并在所有测量前
+     加一次不入账的 viewport warm-up（避免 light 首档吸收进程级字体/Quick/首次绘制初始化，
+     原先 viewport.create 首档 165ms、后续档 10ms）。同时 README 补懒加载说明、修正对比
+     脚本 key（不再把含 bytes 的整个 extra 放进 key，否则 snbx 等行对不上）。
+   - CI rerun（run 52119182306，Ubuntu 24.04 / Qt 6.4.2 / Release / offscreen）success：
+     CPU 基线（SPEEDYNOTE_GPU=0）与默认 GPU 路径（gpu_active_observed=true，offscreen 下
+     Qt Quick 场景图确实启用，走软件/llvmpipe）各 83 行，validation_failures=[]、warnings=[]，
+     wall 5.4s / 7.6s，peak RSS 96.2 / 122.1 MB。产物已存入仓库
+     benchmarks/baseline/linux-offscreen-efe6603/（cpu/gpu JSON+日志+SUMMARY.md）。
+   - 关键数据（mean，CPU → GPU）：
+     * 写字：pen.sample light 0.12→1.38 / standard 0.25→1.47 / heavy 0.39→1.49 ms；
+       pen.commit light 1.93→9.63 / standard 3.04→17.52 / heavy 3.36→36.65 ms；
+       pen.strokeTotal light 6.67→64.93 / standard 12.97→76.43 / heavy 18.78→96.03 ms；
+       marker.commit 2.42→7.27 / 3.27→20.11 / 3.47→44.59；eraser.commit heavy 2.87→22.66；
+     * 撤销/重做：undo standard 2.92→10.49 / heavy 4.14→19.66；redo standard 2.63→9.88 /
+       heavy 3.15→19.15；
+     * 打开：attach.firstPaint 8.55→13.25 / 15.02→24.97 / 31.56→45.89（GPU 慢 1.5-1.7x），
+       viewport.create 约 +2ms；repaint.full 反而 2.08→0.75 / 2.75→0.74 / 3.21→0.74
+       （GPU 快 3-4x）；
+     * 滚动/缩放：pan.step standard 1.82→1.46 / 1.59→1.34，zoom step standard 9.09→6.41 /
+       heavy 23.05→18.63（GPU 略快或持平）；pageJump/resize 基本持平；
+     * 保存/导出/加载两次运行一致（saveAs standard 7.87→8.05，pdf.direct standard
+       224.99→223.71 / heavy 904.96→900.92，snbx heavy 364.29→363.98），未被 GPU 影响。
+   - 结论：benchmark 能力已就绪，且第一次对比就量化了用户反馈的 V8“写字卡”：GPU 路径在
+     写字/抬笔/撤销/首次挂载上比 CPU 路径慢 4-13 倍，只在静态整窗重绘上有 3-4 倍收益；
+     后续优化目标明确为把 write/edit/firstPaint 拉回接近 CPU 基线同时保留 repaint/滚动收益。
+     未改任何 GPU 渲染行为；未合并 main，稳定版 v1.6.3-v55 保持不动。
+
+V. 基线 HTML 审计报告（2026-12-28，commit 待提交）
+   - 用户要求“整理成 html 给我审计，详细一些，从每一处 benchmark”。生成
+     benchmarks/baseline/linux-offscreen-efe6603/REPORT.html（自包含，无外链）与生成器
+     benchmarks/render_report.py（仅用标准库；命令：python3 benchmarks/render_report.py <baseline-dir>）。
+   - 报告内容：元数据对照（逐项 env 差异）、三档 fixture、标准/亮/重三档可切换的全局倍率点图
+     （对数刻度、1.0x 参考线、红=慢/绿=快/灰=±15%）、9 个 suite 的文字解读 + 全部 83 行明细
+     （n、输入/输出、CPU/GPU mean/p50/p95/max、平均倍数、p95 倍数、µs 基线/单次样本标记）、
+     校验与警告（0/0）、口径与限制、审计重点 6 项、复现命令与原始产物链接。支持按 stage/suite
+     搜索与按档位/判定筛选。
+   - 只整理数据，未改任何渲染/benchmark 逻辑；未合并 main，稳定版未动。
+
+W. GPU 路径逐项优化 opt1–opt6（2026-12-28，commit b94b630 → 7088926）
+   - 目标（用户）：按 benchmark 逐项把每个环节都做快，CPU 与 GPU 都要快；每轮只用 Linux CI
+     验证（SpeedyNote Benchmarks + Unit Tests），不占用 macOS/iPadOS runner。
+   - 结论先行：GPU 路径从 baseline 的 wall 7.58s / RSS 122.1MB 降到 3.74s / 119.7MB；
+     CPU 路径 5.40s → 4.06s / 96.2 → 90.2MB；全部 83 行 validation_failures=[]、warnings=[]。
+   - 各轮改动与量化结果（mean，CPU / GPU）：
+     * opt1–opt3（b94b630 / 1f9b6b3 / 5f577fb / 967059c）：按 benchmark 定位热点并收敛
+       小图/场景图重复更新，去除每次重绘的无效工作。
+     * opt4（1feee42）：修复 paintEvent overlay-only 分支重复调用 m_gpuOverlay->update()
+       造成的 overlay↔viewport ping-pong 反馈环（overlay 与 viewport 共享 backing store，
+       递归重绘已覆盖 overlay）。pen.sample GPU 1.38→0.08–0.12 ms/点（CPU 0.17–0.56），
+       pen.strokeTotal 20–59 → 3.1–6.6 ms，tools/style 0.24–0.70 → ~1.6 µs，
+       marker.sample → ~4 µs。
+     * opt5（5ac0509）：
+       - VectorLayer 笔画多边形几何缓存（buildStrokePolygon 结果按 index + 几何指纹缓存，
+         新增 renderStrokeWithPolygon / cachedStrokePolygon / renderStrokeAt），所有
+         render* 与 appendStrokeIntoGpuTiles 复用；
+       - buildGpuTileLayers 改为三 pass：先判定 reuse/pending，再按组一次性光栅化
+         （renderGpuTileContentInto 对组 union 渲染后按瓦片切片 copy，整数像素时整页一组
+         或按行分组，<=512*5120 px），最后生成 GpuBackgroundLayer（textureGroup=plan.key）；
+       - 删除 DocumentViewport 构造里的 prewarmTextBoxControls（QTimer::singleShot 预创建
+         TextBoxFormatBar/InlineTextBoxEditor 及 QFontComboBox 枚举字体库），改为已有
+         ensure* 惰性创建。
+       结果：open/viewport.create 15–20 ms → CPU 1.3–1.6 / GPU 2.8–4.2 ms；
+       close/viewport ~550–680 ms → 60–90 / 160–180 µs；open/repaint.full GPU 109–141 µs
+       （0.07–0.12× CPU）；写/擦/撤销/工具切换 GPU 全面快于 CPU。
+     * 诊断（92e6cb2）：GpuDiagStats 增加 tileBuilds/Calls/Ns、sceneBuildCalls/Ns、
+       firstShowCount/Ns；定位到 open.attach sceneSyncMs≈2.7 ms（首次纹理上传与场景图创建）、
+       scroll.resize 增量几乎全来自 QQuickWidget 几何/场景图重建（tileBuildMs 仅 0.19 ms）、
+       zoom.step heavy tileBuildMs 90.7 ms（8 次 build、每次 80 瓦片；非整数物理瓦片步长
+       回退逐瓦片产生 30–95 ms 尖峰）。
+     * opt6（7088926）：gpuTileLogicalForScale(rasterScale) 把瓦片逻辑步长吸附整数设备像素
+       （logical=qMin(512,512/rasterScale)，pitchPx=qBound(1,qRound(logical*rasterScale),512)），
+       恢复 512 逻辑上限；瓦片缓存加 48MB 字节预算（kMaxGpuTileCacheBytes，evictGpuTiles
+       同时按条目数与 totalBytes 淘汰）；appendStrokeIntoGpuTiles / patchGpuTilesWithPageContent
+       共用同一 grid 计算。结果：瓦片数 12→6、sceneSyncMs 2.7→0.8 ms、textureUploads 12→6、
+       zoom/step heavy 21.7 → 11.1 ms（GPU 0.64× CPU）、standard 7.1 → 5.3 ms、light 3.4 → 3.6 ms；
+       scroll/pan.step GPU 0.48–1.24× CPU；scroll/pageJump 0.97–1.37×；
+       save/export 与基线一致。
+   - 数据归档：benchmarks/baseline/linux-offscreen-7088926/（CPU/GPU JSON、日志、SUMMARY.md），
+     README 已补充基线说明与对比方法。
+   - 仍待处理（下一轮）：scroll/resize GPU 慢 1–3 ms（QQuickWidget setGeometry/场景图固定
+     成本）、open/viewport.create 的 +1.5–2 ms、open/attach.firstPaint light/standard
+     1.10–1.34×、zoom/step 绝对成本（瓦片组内 stroke/object 光栅化，8.5 ms/步）、
+     pen.commit/marker.commit 的 1–1.5 ms 级提交成本、close/viewport GPU 2–2.8×（~165µs）；
+     另需补半透明 marker 增量 append 与瓦片组切片像素一致性单测。
+
+X. GPU/CPU 并行光栅化与 resize 优化 opt7–opt9（2026-12-28，commit 68b37e9 → 783d37d）
+   - opt7（68b37e9）：
+     * VectorLayer 新增 strokeFillOutline：把圆形端帽并入笔画轮廓，每条笔画由 1 次
+       drawPolygon + 2 次 drawEllipse 变为单次 drawPolygon；半透明笔画临时缓冲由 QPixmap
+       改为 QImage。
+     * DocumentViewport::syncGpuChildrenGeometry 改为 GPU 画布只增不减（父控件裁剪，
+       层矩形仍以画布左上角为原点），视口缩小时不再触发 QQuickWidget 重建场景图表面：
+       scroll/resize 的 sceneSyncs 5→0，GPU 1.1–1.6 ms → 0.50–0.53 ms（0.41–0.96× CPU）。
+   - 诊断（7759dd4）：GpuDiagStats 增加 tileStrokeNs / tileObjectNs，瓦片光栅化拆分笔画与
+     对象耗时；重页 zoom 步骤中笔画约 72%、对象约 11%、其余为瓦片图像分配/切片。
+   - opt8（48f98d6）：VectorLayer::renderDirectIntoImage —— GPU 瓦片组目标 QImage 按设备行
+     切最多 4 条水平带，每带用零拷贝 QImage 视图在独立线程绘制（像素互不重叠，每像素仍按
+     原顺序合成），按笔画设备包围盒裁剪到带；在 DocumentViewport::renderGroup 设置目标图像
+     指针，renderPage 的 Direct 瓦片分支调用。heavy zoom 10 步 tileStrokeMs 96.7 → 25.7 ms
+     （约 3.8×），tileBuildMs 134.6 → 63.3（同机噪声下）。
+   - opt9（783d37d）：CPU 笔画缓存重建（rebuildStrokeCache / rebuildFocusCache）在笔画数 ≥48
+     时同样走分带并行 QImage 渲染再交给 QPixmap（combinedTransform 包含 DPR 缩放）。
+   - CI（run 52214372105 Benches / 52214371887 Unit Tests success）结果（mean，ms）：
+     * 总体：GPU wall 7.58→3.60 s（-52%）、RSS 122.1→119.1 MB；CPU wall 5.40→3.99 s
+       （-26%）、RSS 96.2→90.1 MB；validation_failures=[]、warnings=[]。
+     * zoom/step：light 3.59 GPU（0.88× CPU）/3.85 基线；standard 5.26→3.99 GPU（0.87×）/
+       7.12 CPU→4.58；heavy 18.63→4.92 GPU（0.71×）/17.19 CPU→6.96（CPU -60%）。
+     * open/attach.firstPaint：standard GPU 14.74→13.34（1.06× CPU）；heavy 24.80→17.08
+       （1.09×）；light 9.98→11.70（1.46×）；open/repaint.full GPU 0.15 ms。
+     * scroll/resize GPU 0.52–0.64 ms；scroll/pageJump 1.37/2.48/4.22 ms（0.89–1.02×）；
+       scroll/pan.step GPU 0.46–0.92 ms（0.48–0.91×）。
+     * write/pen.strokeTotal GPU 2.96/2.80/2.77 ms（0.20–0.61× CPU）；pen.commit GPU
+       0.83/1.34/1.34 ms；marker.commit GPU 1.04/1.09/1.13 ms；eraser.commit 0.10–0.22 ms；
+       edit/undo GPU 0.49/1.40/2.27；redo 0.47/0.97/1.88；tools/switch GPU 0.10–0.12 ms；
+       close/document GPU 1.5–2.0 ms；save/export 与基线一致。
+   - 数据归档：benchmarks/baseline/linux-offscreen-783d37d/（CPU/GPU JSON、日志、SUMMARY.md）。
+   - 仍待处理：open/viewport.create 的 QQuickWidget 构造固定成本（GPU 2.8–4.0 vs CPU
+     1.3–2.0 ms）、open/attach.firstPaint light（1.46×）、close/viewport（~0.15 vs ~0.06 ms）；
+     绝对耗时上 zoom heavy 与重页瓦片中的文本框对象光栅化、以及瓦片图像分配/切片开销。
+
+XI. GPU 瓦片零拷贝与池化 opt10–opt13（2026-12-28，commit 40c8588 → 35438a3）
+   - opt10（56e3adc → 40c8588）：
+     * 纹理上传仅在非 RGBA8888_Premultiplied/ARGB32_Premultiplied 时转换格式。
+     * 恢复零拷贝瓦片视图（SharedTileRaster + QImage(groupBits + offY*bpl + offX*4, ...)），
+       修复 0ce86ae 的启动崩溃：releaseSharedTileRaster 中 QAtomicInt::deref() 语义用反，
+       改为 if (!backing->refCount.deref())；移除临时崩溃回溯诊断。
+   - 诊断（ef4bd23）：GpuDiagStats 增加 tileSetupNs（组光栅缓冲分配+fill）、
+     tileEditNs/tileEditCalls（appendStrokeIntoGpuTiles / patchGpuTilesWithPageContent 的
+     QPainter 绘制）；VectorLayer::renderDirectIntoImage 分带并行阈值 48→24 条可见笔画，
+     且只为 clip 内可见笔画刷新多边形缓存。
+   - opt11（aff598e）：GpuRasterPool —— 瓦片组光栅像素缓冲有界复用池（12 MB 上限，按最小
+     可容纳槽复用，std::mutex 保护；瓦片视图最后一个引用释放时归还槽）。zoom/step tileSetupMs
+     ~13.4 → ~10.9 ms；open/attach light tileSetupMs 2.07 → 0.11 ms。
+   - opt12（36c701c）：DocumentViewport::makeGpuTileWritable —— 编辑共享瓦片前将像素拷入池中
+     紧致私有缓冲（bytesPerLine == width*4），避免 QPainter 触发 QImage COW detach 并让
+     QSGPlainTexture 免行拷贝；write/pen light tileEditMs 3.94 → 0.34 ms（每瓦片 ~0.45 → ~0.04 ms），
+     marker light 0.93 → 0.46 ms。
+   - 单测（58fe4f7，修复 35438a3）：新增 testGpuTilePoolAndEdit，覆盖池槽复用像素正确性、
+     makeGpuTileWritable 紧致 pitch/像素/格式不变、绘制不 detach 与幂等。
+   - CI（run 52228863508 Benchmarks / 52228863499 Unit Tests success）：归档跑在慢机
+     （CPU wall 5.02 s vs 基线 3.99 s），以同次 GPU/CPU 比值评估：
+     * open/attach.firstPaint 1.46/1.06/1.09× → 0.79/0.93/0.92×（三种 profile 均低于 CPU）；
+       zoom/step 0.88/0.87/0.71× → 0.64/0.66/0.55×；scroll/pan.step 0.36–0.65×；
+       write/pen.commit 0.84/0.39/0.35×；write/marker.commit 1.07/0.46/0.39×；
+       edit/undo 比值与基线持平（0.48/0.57/0.78×）。
+     * 同功能快跑（36c701c，run 52227382929）：GPU wall 3.31 s / CPU 3.79 s / GPU RSS 104.1 MB
+       （基线 3.60 s / 3.99 s / 119.1 MB）；open/attach light 11.70 → 5.74 ms、heavy 17.08 →
+       13.94 ms；zoom/step light 3.59 → 2.09、standard 3.99 → 3.00、heavy 4.92 → 3.72 ms；
+       pen.commit standard 1.34 → 0.72、heavy 1.34 → 0.61 ms；scroll/pan heavy 0.92 → 0.58 ms。
+   - 数据归档：benchmarks/baseline/linux-offscreen-35438a3/（CPU/GPU JSON、日志、SUMMARY.md）。
+   - 仍待处理：open/viewport.create GPU ~2.0–2.1× CPU（~3–4 ms，QQuickWidget 固定构造成本）；
+     zoom/step heavy 剩余 tileStrokeMs 14.9–19.1 ms、tileObjectMs 7.7–12.2 ms（文本框/图片
+     对象每瓦片重放）；close/document GPU 略高于 CPU；marker.commit light 单样本噪声。
+
+XII. 渲染微优化 opt14–opt15（2026-12-28，commit 0298668 → 6cf5667）
+   - opt14（0298668）：clearImageToTransparent 辅助（VectorLayer.h）——对
+     ARGB32_Premultiplied/RGBA8888_Premultiplied 的独立 QImage 用整缓冲 memset 清零
+     （含 stride padding）代替 Qt 逐像素 fill；用于 GPU 瓦片组光栅与 CPU focus cache
+     并行渲染缓冲。
+   - opt15（6cf5667）：StrokePolygonResult 缓存折叠端帽后的填充轮廓 fillOutline（在
+     cachedStrokePolygon 刷新时一次性构建，工作线程只读），renderStrokeWithPolygon 直接
+     复用，避免每条笔画每次绘制（每个瓦片/每次缩放）都新分配 QPolygonF 并做 24 次三角
+     函数；半透明笔画临时缓冲同样改 memset 清零。
+   - CI（run 52231206527 Benchmarks / 52231206418 Unit Tests success）对比 35438a3 归档跑：
+     * GPU wall 4.60 → 4.41 s（CPU wall 5.80 s，同属慢机样本，以比值看）；
+     * open/attach.firstPaint GPU/CPU 0.79/0.93/0.92× → 0.74/0.95/0.78×
+       （heavy GPU 17.48 → 14.53 ms，tileBuildMs 8.00 → 5.81，tileSetupMs 1.76 → 0.11）；
+     * zoom/step 0.64/0.66/0.55× → 0.68/0.64/0.60×（heavy GPU 4.76 → 4.94 ms 噪声内）；
+     * scroll/pan.step heavy 0.87 → 0.84 ms（0.36× CPU）；resize heavy 0.69 → 0.62 ms；
+       write/pen.commit heavy 1.16 → 1.10 ms；edit/undo heavy 3.18 → 3.03 ms；
+       open/viewport.create 3.80 → 3.57 ms（~2.05× CPU 固定成本）。
+   - 结论：attach 与 zoom 的瓦片建立/笔画光栅有小幅收益，其余在噪声内持平；
+     未另建基线目录，最新归档基线仍为 linux-offscreen-35438a3（opt10–opt13）。
+
+XIII. 导出路径优化 opt16–opt24（2026-12-28，commit d135f1e → 851b142）
+   - opt16（d135f1e）：PdfContentWriter 8 KiB 批量写 + `%.4f` 整数格式化；PdfExportDiag /
+     PdfDiagTimer（SPEEDYNOTE_BENCH_DIAG=1 打印 `[BENCH][pdf-diag]`）；SNBX 打包已压缩 PDF
+     成员直存 + MZ_DEFAULT_COMPRESSION；SnbxExportDiag（`[BENCH][snbx-diag]`）；BenchmarkRunner
+     自动置位 SPEEDYNOTE_BENCH_DIAG。heavy PDF 842 ms（save 729 占 87%）、SNBX heavy 273 ms。
+   - opt17（fccef6a，run 52234563996 / 52234563981）：PDF 页面流并行预压缩
+     （precompressOutputPageStreams，`pdf_update_stream(compressed=1)` 让 MuPDF save 原样输出）；
+     Document::needsMaterialization 无 !primary 时快速返回 false。PDF heavy 842 → 336 ms、
+     standard 208 → 92、light 11.4 → 7.2；SNBX heavy 273 → 153；PDF 体积不变（4168107 B）。
+   - 诊断（9b45290，run 52235175528 / 52235175481；2c5cffb，run 52237483956 / 52237484013）：
+     PdfExportDiag 增加 pageLoadNs/modCheckNs/streams/raw→comp KB；Document::loadPageFromDisk
+     `[BENCH][page-load]` 分阶段；heavy 每页 ~3.4 ms（parse ~1.9、fromJson ~0.68、images ~1.0）。
+   - opt18（01eae49，run 52236093645 / 52236093727）：页面流 deflate level 1（streamKb heavy
+     10787→4625，体积 +17.5%：4168107→4901352）；Page/VectorLayer/VectorStroke fromJson reserve。
+     PDF heavy 337 → 154 ms（precompress 248 → 45.6）、standard 91 → 43.7、light 6.4 → 4.3。
+   - opt19（7946b65，run 52236744759 / 52236744675）：SNBX 收集 → 并行 raw deflate（tdefl，≤4 线程）
+     → 顺序写 ZIP（已压缩用 MZ_ZIP_FLAG_COMPRESSED_DATA + rawSize/crc）；packNs 诊断。
+     SNBX heavy 159 → 55 ms（pack 51.8）、standard 37.7 → 13.4、light 1.7 → 1.2，体积不变 1412354 B。
+   - opt21（0ce4061 编译失败缺 <deque>/<condition_variable>/<mutex>，run 52238299569 failure；
+     27572fb 修复并合并，run 52238780121 / 52238780244）：BackgroundPageStreamCompressor 后台
+     压缩与页面构建重叠（主线程独占 MuPDF，≤3 worker，finish 幂等 + 主线程兜底）；
+     Document::prewarmPageJson 并行预热后续页 JSON。PDF heavy 154 → 115.2 ms（load 79.6 → 41.7、
+     precompress 45.6 → 6.0、buildPages 107.5）、standard 43.8 → 32.8（load 22.6 → 12.5）；
+     light 4.3 → 5.7 略退化，RSS 104.7 → 130.9 MB。
+   - opt23（8b00e3f，run 52239572360 / 52239572394）：totalPages < 4 不启 worker，预热仅
+     total >= 5 且分块 6 → 3；消除 light 线程启动回归（慢机 7.6 ms，同机对比 ~6 ms 水平）。
+   - opt24（851b142，run 52240455872 / 52240455893 success）：worker 压缩后立即释放原始流
+     （Task::rawBytes，~0.54 MB/页）；RSS 回落 125.9 → 116.8 MB（GPU）/ 102.7 → 95.8 MB（CPU），
+     耗时保持（heavy PDF 135.9 / 120.6 ms、SNBX 60.3 ms，standard 40.2 / 15.8，light 6.1 / 1.5）。
+   - 归档跑（851b142）对比上一轮基线 35438a3 GPU：PDF heavy 1015.62 → 135.95 ms（~7.5×）、
+     standard 250.99 → 40.20（~6.2×）、light 13.58 → 6.10；SNBX heavy 409.97 → 60.28（~6.8×）、
+     standard 98.60 → 15.78、light 5.24 → 1.53；进程 wall CPU 5.02 → 3.50 s、GPU 4.60 → 2.26 s；
+     校验 validation_failures=[] warnings=[]；导出之外交互指标无回归（saveAs heavy 397 ms
+     与 save/page light 均值 25.08 ms 为单点噪声，opt23 同项 24.4 / p50 3.11 ms）。
+   - 数据归档：benchmarks/baseline/linux-offscreen-851b142/（CPU/GPU JSON、日志、SUMMARY.md）。
+   - 仍待优化：open/viewport.create GPU ~2× CPU（固定构造 3.5–3.9 ms）；zoom/step tileObjectMs /
+     tileStrokeMs（~15–20 ms）；SNBX pack heavy 56 ms（降 level 换体积）；PDF buildPages 剩余 ~44 ms。

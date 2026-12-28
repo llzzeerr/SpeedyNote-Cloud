@@ -567,6 +567,10 @@ static void applyAndroidFonts(QApplication& app)
 }
 #endif
 
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS) && !defined(Q_OS_HARMONY)
+#include "bench/BenchmarkRunner.h"
+#endif
+
 // Test includes (desktop debug builds only)
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS) && defined(SPEEDYNOTE_DEBUG)
 #include "core/PageTests.h"
@@ -1245,6 +1249,15 @@ int main(int argc, char* argv[])
     QApplication app(argc, argv);
     app.setOrganizationName("SpeedyNote");
     app.setApplicationName("App");
+
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS) && !defined(Q_OS_HARMONY)
+    // End-to-end benchmark harness: runs headless, prints [BENCH] lines and
+    // optionally writes JSON, then exits. Dispatched before translations,
+    // tool settings and notifications so the numbers do not depend on them.
+    if (Bench::isBenchmarkInvocation(argc, argv)) {
+        return Bench::run(argc, argv);
+    }
+#endif
 
 #ifdef Q_OS_WIN
     applyWindowsPalette(app);

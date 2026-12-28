@@ -160,6 +160,9 @@ if [ "${REBUILD}" = false ]; then
         "-DCMAKE_BUILD_TYPE=${BUILD_CONFIG}"
         "-DMUPDF_INCLUDE_DIR=${MUPDF_DIR}/include"
         "-DMUPDF_LIBRARIES=${MUPDF_DIR}/lib/libmupdf.a;${MUPDF_DIR}/lib/libmupdf-third.a"
+        # iPadOS cannot set SPEEDYNOTE_GPU in the environment, so packages
+        # default the GPU compositor on; SPEEDYNOTE_GPU=0 still forces CPU.
+        "-DSPEEDYNOTE_GPU_DEFAULT_ON=ON"
     )
 
     if [ -n "${TEAM_ID}" ]; then

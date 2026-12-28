@@ -50,7 +50,7 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config \
-            qt6-base-dev libqt6svg6-dev \
+            qt6-base-dev qt6-declarative-dev libqt6svg6-dev \
             libmupdf-dev libmujs-dev \
             libasound2-dev libfreetype-dev libharfbuzz-dev \
             libjpeg-dev libopenjp2-7-dev libjbig2dec0-dev libgumbo-dev
@@ -73,7 +73,7 @@ jobs:
           set -eu
           BIN=build-tests/speedynote
           "$BIN" --test-viewport-unit | tee /tmp/viewport-tests.log
-          grep -E 'testPencilTapLogic|testLaserTabletPointerEvent|testZoomWindowLogic|testZoomWindowPaintNoReentry|testZoomWindowPageRegionRender|testZoomGestureDpiBudget|testPdfBannerCloudButton|testPdfWarningState|=== Results' /tmp/viewport-tests.log
+          grep -E 'testPencilTapLogic|testLaserTabletPointerEvent|testZoomWindowLogic|testZoomWindowPaintNoReentry|testZoomWindowPageRegionRender|testZoomGestureDpiBudget|testPdfBannerCloudButton|testPdfWarningState|testGpuBackgroundLayers|testGpuTileContentCache|testGpuRuntimeGuard|=== Results' /tmp/viewport-tests.log
 
       # In-process WebDAV test server; covers the on-demand cloud PDF restore
       # path without needing a macOS runner (the full suite also runs there).

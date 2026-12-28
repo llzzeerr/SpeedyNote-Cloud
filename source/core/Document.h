@@ -1540,6 +1540,16 @@ public:
      * @return True if page is loaded, false if on disk or invalid index.
      */
     bool isPageLoaded(int index) const;
+
+    /**
+     * @brief Pre-parse the JSON for not-yet-loaded pages, in parallel.
+     *
+     * The parsed objects are consumed by page()/loadPageFromDisk(), so lazy
+     * page loads skip the JSON parse on the calling thread. Callers should
+     * pass a bounded window of upcoming indices (e.g. the next few export
+     * pages), not the whole document, to bound memory use.
+     */
+    void prewarmPageJson(const QVector<int>& indices);
     
     /**
      * @brief Get indices of all currently loaded pages.
@@ -1634,6 +1644,15 @@ public:
      * @param index 0-based page index.
      */
     void markPageDirty(int index);
+
+    /**
+     * @brief Mark a page as dirty while recording the changed area.
+     *
+     * GPU tile caches use the page-local rectangle to rebuild only the
+     * intersecting tiles. An unknown / empty rectangle falls back to the
+     * whole-page behaviour of markPageDirty().
+     */
+    void markPageDirtyRect(int index, const QRectF& pageLocalRect);
     
     /**
      * @brief Check if a page is dirty.
@@ -2069,6 +2088,10 @@ private:
     /// Currently loaded pages. Key: page UUID, Value: Page object.
     /// Mutable for lazy loading in const methods like page().
     mutable std::map<QString, std::unique_ptr<Page>> m_loadedPages;
+
+    /// Page JSON objects parsed ahead of time by prewarmPageJson(), keyed by
+    /// page UUID. Entries are erased as loadPageFromDisk() consumes them.
+    mutable QHash<QString, QJsonObject> m_preparsedPageJson;
     
     /// Pages that have been modified since last save.
     mutable std::set<QString> m_dirtyPages;

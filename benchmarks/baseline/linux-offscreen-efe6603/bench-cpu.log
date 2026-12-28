@@ -1,0 +1,104 @@
+[BENCH] building fixture 'light'...
+saveUnsavedImages: wrote missing asset "42bf4d35e4cab196df29a85984fa334c255282e28b0c87f64fb71d6d3a91a4b2.png" for object "5102fcc9-c0bc-4a3d-9cfc-bc36621c7f6e"
+[BENCH] fixture 'light': 3 pages, 60 strokes, 3 textboxes, 1 images, 65087 bytes
+[BENCH] building fixture 'standard'...
+saveUnsavedImages: wrote missing asset "2b6c782be86e518b1b759ac2321cec346dae3cb8da3009aa0e0db96d9dfae10b.png" for object "62b697af-7c27-42ff-90d1-84c5076ac7f5"
+saveUnsavedImages: wrote missing asset "01bfc1dd96dadceaa14f52d6ff585ece73a822fc1eeeced8f2dbba984d1f637a.png" for object "be4ead93-3d64-4cc2-96ee-b5e1ee020e2e"
+saveUnsavedImages: wrote missing asset "42bf4d35e4cab196df29a85984fa334c255282e28b0c87f64fb71d6d3a91a4b2.png" for object "3ef13673-362d-4379-a310-b2e1633120cf"
+saveUnsavedImages: wrote missing asset "719ea51a9a050c0f3ab71704427e596ea21a5788092fbe6462372cd6d9155732.png" for object "b37c2253-211b-40d4-a9cf-e0218c25e414"
+[BENCH] fixture 'standard': 12 pages, 1200 strokes, 36 textboxes, 4 images, 1207053 bytes
+[BENCH] building fixture 'heavy'...
+saveUnsavedImages: wrote missing asset "42bf4d35e4cab196df29a85984fa334c255282e28b0c87f64fb71d6d3a91a4b2.png" for object "c538a844-6a17-40b6-a9a2-69ef9e2d3b50"
+saveUnsavedImages: wrote missing asset "7aa31e7ca835a6dd102cc94c907a7ad36a5fa6ec92fcfa38d67a22780e5e71d6.png" for object "a070d0be-27ed-4932-b854-deedb6bb759e"
+saveUnsavedImages: wrote missing asset "719ea51a9a050c0f3ab71704427e596ea21a5788092fbe6462372cd6d9155732.png" for object "8d319532-ca0b-4b9b-9453-b9234b55d764"
+saveUnsavedImages: wrote missing asset "2b6c782be86e518b1b759ac2321cec346dae3cb8da3009aa0e0db96d9dfae10b.png" for object "fdc59558-38bc-45ec-a769-747003b5059b"
+saveUnsavedImages: wrote missing asset "c0d471dca1593db9c36a88d4d5fd12993549ff41c41168bdca78947dc0a8aca7.png" for object "5d5dd8a7-00ab-47a4-aa77-2705f0b3a90f"
+saveUnsavedImages: wrote missing asset "f44eff3b5132ae59fbf4b4d4000e26eadf591346e7d4671e3365ec1cfd7ca969.png" for object "706fd992-09b5-4722-9f1c-bff1f9378b72"
+saveUnsavedImages: wrote missing asset "cad406cf0122a54af233e7e07570bb79f5115e4092be54779b37eed812a1fad2.png" for object "8baa2148-4f7d-4cfc-8db6-5b2def77f1fe"
+saveUnsavedImages: wrote missing asset "01bfc1dd96dadceaa14f52d6ff585ece73a822fc1eeeced8f2dbba984d1f637a.png" for object "99d10565-2ea1-4210-be5e-51747d7d0e33"
+[BENCH] fixture 'heavy': 20 pages, 4800 strokes, 100 textboxes, 8 images, 4760583 bytes
+[BENCH] open/load.bundle[light] n=5 mean=0.032ms p50=0.019ms p95=0.072ms max=0.083ms extra={"bundle_bytes":65087,"images":1,"pages":3,"strokes":60,"textboxes":3}
+[BENCH] open/viewport.create[light] n=1 mean=10.586ms p50=10.586ms p95=10.586ms max=10.586ms
+[BENCH] open/attach.firstPaint[light] n=1 mean=8.545ms p50=8.545ms p95=8.545ms max=8.545ms
+[BENCH] open/repaint.full[light] n=3 mean=2.078ms p50=2.027ms p95=2.182ms max=2.199ms
+[BENCH] scroll/pan.step[light] n=20 mean=0.953ms p50=0.922ms p95=1.457ms max=2.044ms extra={"zoom":1}
+[BENCH] scroll/pageJump[light] n=3 mean=1.933ms p50=1.462ms p95=2.785ms max=2.932ms extra={"target_page":2}
+[BENCH] scroll/resize[light] n=4 mean=0.944ms p50=0.729ms p95=1.512ms max=1.650ms
+[BENCH] zoom/step[light] n=10 mean=3.875ms p50=3.480ms p95=7.064ms max=7.285ms
+[BENCH] write/pen.sample[light] n=120 mean=0.118ms p50=0.110ms p95=0.150ms max=0.309ms extra={"samples_per_stroke":40,"strokes":3}
+[BENCH] write/pen.commit[light] n=3 mean=1.931ms p50=1.933ms p95=1.979ms max=1.984ms
+[BENCH] write/pen.strokeTotal[light] n=3 mean=6.665ms p50=6.597ms p95=6.800ms max=6.823ms
+[BENCH] write/marker.sample[light] n=32 mean=0.007ms p50=0.002ms p95=0.004ms max=0.157ms
+[BENCH] write/marker.commit[light] n=1 mean=2.421ms p50=2.421ms p95=2.421ms max=2.421ms
+[BENCH] write/eraser.sample[light] n=24 mean=0.097ms p50=0.087ms p95=0.123ms max=0.210ms
+[BENCH] write/eraser.commit[light] n=1 mean=1.799ms p50=1.799ms p95=1.799ms max=1.799ms
+[BENCH] tools/switch[light] n=24 mean=1.593ms p50=1.622ms p95=1.836ms max=2.386ms
+[BENCH] tools/style[light] n=15 mean=0.001ms p50=0.001ms p95=0.002ms max=0.002ms
+[BENCH] edit/undo[light] n=5 mean=1.702ms p50=1.731ms p95=1.759ms max=1.759ms
+[BENCH] edit/redo[light] n=5 mean=1.717ms p50=1.724ms p95=1.837ms max=1.856ms
+[BENCH] save/page[light] n=3 mean=2.003ms p50=2.218ms p95=2.231ms max=2.233ms
+[BENCH] save/saveAs[light] n=2 mean=2.629ms p50=2.629ms p95=2.699ms max=2.706ms extra={"bytes":65087}
+[BENCH] save/overwrite[light] n=3 mean=0.957ms p50=0.927ms p95=1.041ms max=1.053ms
+[BENCH] export/pdf.direct[light] n=1 mean=13.431ms p50=13.431ms p95=13.431ms max=13.431ms extra={"bytes":76402,"pages":3}
+[BENCH] export/pdf.batch[light] n=1 mean=11.826ms p50=11.826ms p95=11.826ms max=11.826ms extra={"bytes":76402,"pages":3}
+[BENCH] export/snbx[light] n=1 mean=3.930ms p50=3.930ms p95=3.930ms max=3.930ms extra={"bytes":22766}
+[BENCH] close/viewport[light] n=2 mean=0.275ms p50=0.275ms p95=0.278ms max=0.279ms
+[BENCH] close/document[light] n=2 mean=0.694ms p50=0.694ms p95=0.747ms max=0.753ms
+[BENCH] open/load.bundle[standard] n=3 mean=0.069ms p50=0.057ms p95=0.104ms max=0.109ms extra={"bundle_bytes":1207053,"images":4,"pages":12,"strokes":1200,"textboxes":36}
+[BENCH] open/viewport.create[standard] n=1 mean=10.300ms p50=10.300ms p95=10.300ms max=10.300ms
+[BENCH] open/attach.firstPaint[standard] n=1 mean=15.019ms p50=15.019ms p95=15.019ms max=15.019ms
+[BENCH] open/repaint.full[standard] n=3 mean=2.753ms p50=2.792ms p95=2.799ms max=2.799ms
+[BENCH] scroll/pan.step[standard] n=20 mean=1.818ms p50=1.531ms p95=3.093ms max=7.124ms extra={"zoom":1}
+[BENCH] scroll/pan.step[standard] n=20 mean=1.588ms p50=1.521ms p95=2.151ms max=2.194ms extra={"zoom":2}
+[BENCH] scroll/pageJump[standard] n=3 mean=4.006ms p50=2.037ms p95=7.407ms max=8.004ms extra={"target_page":2}
+[BENCH] scroll/resize[standard] n=4 mean=1.291ms p50=1.281ms p95=1.400ms max=1.419ms
+[BENCH] zoom/step[standard] n=10 mean=9.087ms p50=8.487ms p95=13.905ms max=14.427ms
+[BENCH] write/pen.sample[standard] n=160 mean=0.248ms p50=0.238ms p95=0.297ms max=0.486ms extra={"samples_per_stroke":40,"strokes":4}
+[BENCH] write/pen.commit[standard] n=4 mean=3.042ms p50=3.064ms p95=3.157ms max=3.165ms
+[BENCH] write/pen.strokeTotal[standard] n=4 mean=12.969ms p50=12.988ms p95=13.062ms max=13.070ms
+[BENCH] write/marker.sample[standard] n=32 mean=0.007ms p50=0.002ms p95=0.004ms max=0.155ms
+[BENCH] write/marker.commit[standard] n=1 mean=3.274ms p50=3.274ms p95=3.274ms max=3.274ms
+[BENCH] write/eraser.sample[standard] n=24 mean=0.268ms p50=0.229ms p95=0.512ms max=0.727ms
+[BENCH] write/eraser.commit[standard] n=1 mean=2.480ms p50=2.480ms p95=2.480ms max=2.480ms
+[BENCH] tools/switch[standard] n=24 mean=2.358ms p50=2.450ms p95=2.571ms max=2.658ms
+[BENCH] tools/style[standard] n=15 mean=0.001ms p50=0.001ms p95=0.002ms max=0.002ms
+[BENCH] edit/undo[standard] n=5 mean=2.916ms p50=2.939ms p95=3.002ms max=3.014ms
+[BENCH] edit/redo[standard] n=5 mean=2.633ms p50=2.662ms p95=2.727ms max=2.731ms
+[BENCH] save/page[standard] n=3 mean=4.349ms p50=4.263ms p95=4.616ms max=4.655ms
+[BENCH] save/saveAs[standard] n=2 mean=7.865ms p50=7.865ms p95=8.009ms max=8.025ms extra={"bytes":1207053}
+[BENCH] save/overwrite[standard] n=3 mean=1.137ms p50=0.913ms p95=1.525ms max=1.593ms
+[BENCH] export/pdf.direct[standard] n=1 mean=224.985ms p50=224.985ms p95=224.985ms max=224.985ms extra={"bytes":1130032,"pages":12}
+[BENCH] export/pdf.batch[standard] n=1 mean=225.273ms p50=225.273ms p95=225.273ms max=225.273ms extra={"bytes":1130032,"pages":12}
+[BENCH] export/snbx[standard] n=1 mean=86.143ms p50=86.143ms p95=86.143ms max=86.143ms extra={"bytes":367258}
+[BENCH] close/viewport[standard] n=2 mean=0.321ms p50=0.321ms p95=0.356ms max=0.360ms
+[BENCH] close/document[standard] n=2 mean=0.877ms p50=0.877ms p95=0.939ms max=0.946ms
+[BENCH] open/load.bundle[heavy] n=2 mean=0.082ms p50=0.082ms p95=0.103ms max=0.105ms extra={"bundle_bytes":4760583,"images":8,"pages":20,"strokes":4800,"textboxes":100}
+[BENCH] open/viewport.create[heavy] n=1 mean=10.688ms p50=10.688ms p95=10.688ms max=10.688ms
+[BENCH] open/attach.firstPaint[heavy] n=1 mean=31.556ms p50=31.556ms p95=31.556ms max=31.556ms
+[BENCH] open/repaint.full[heavy] n=3 mean=3.208ms p50=3.264ms p95=3.360ms max=3.371ms
+[BENCH] scroll/pan.step[heavy] n=16 mean=2.835ms p50=1.878ms p95=6.039ms max=17.667ms extra={"zoom":1}
+[BENCH] scroll/pan.step[heavy] n=16 mean=2.103ms p50=2.124ms p95=2.379ms max=2.399ms extra={"zoom":2}
+[BENCH] scroll/pageJump[heavy] n=3 mean=8.299ms p50=2.569ms p95=18.087ms max=19.811ms extra={"target_page":2}
+[BENCH] scroll/resize[heavy] n=4 mean=1.791ms p50=1.776ms p95=1.940ms max=1.968ms
+[BENCH] zoom/step[heavy] n=10 mean=23.051ms p50=18.691ms p95=45.787ms max=56.642ms
+[BENCH] write/pen.sample[heavy] n=160 mean=0.386ms p50=0.358ms p95=0.508ms max=3.268ms extra={"samples_per_stroke":40,"strokes":4}
+[BENCH] write/pen.commit[heavy] n=4 mean=3.355ms p50=3.332ms p95=3.674ms max=3.691ms
+[BENCH] write/pen.strokeTotal[heavy] n=4 mean=18.778ms p50=18.291ms p95=20.422ms max=20.793ms
+[BENCH] write/marker.sample[heavy] n=32 mean=0.007ms p50=0.002ms p95=0.005ms max=0.155ms
+[BENCH] write/marker.commit[heavy] n=1 mean=3.474ms p50=3.474ms p95=3.474ms max=3.474ms
+[BENCH] write/eraser.sample[heavy] n=24 mean=0.472ms p50=0.352ms p95=0.995ms max=1.606ms
+[BENCH] write/eraser.commit[heavy] n=1 mean=2.866ms p50=2.866ms p95=2.866ms max=2.866ms
+[BENCH] tools/switch[heavy] n=24 mean=2.865ms p50=2.928ms p95=3.326ms max=3.510ms
+[BENCH] tools/style[heavy] n=15 mean=0.001ms p50=0.001ms p95=0.002ms max=0.002ms
+[BENCH] edit/undo[heavy] n=5 mean=4.137ms p50=4.075ms p95=4.416ms max=4.492ms
+[BENCH] edit/redo[heavy] n=5 mean=3.151ms p50=3.077ms p95=3.356ms max=3.360ms
+[BENCH] save/page[heavy] n=3 mean=8.675ms p50=8.680ms p95=8.902ms max=8.926ms
+[BENCH] save/saveAs[heavy] n=1 mean=16.854ms p50=16.854ms p95=16.854ms max=16.854ms extra={"bytes":4760583}
+[BENCH] save/overwrite[heavy] n=3 mean=0.989ms p50=0.943ms p95=1.082ms max=1.098ms
+[BENCH] export/pdf.direct[heavy] n=1 mean=904.958ms p50=904.958ms p95=904.958ms max=904.958ms extra={"bytes":4166353,"pages":20}
+[BENCH] export/pdf.batch[heavy] n=1 mean=903.007ms p50=903.007ms p95=903.007ms max=903.007ms extra={"bytes":4166353,"pages":20}
+[BENCH] export/snbx[heavy] n=1 mean=364.288ms p50=364.288ms p95=364.288ms max=364.288ms extra={"bytes":1397464}
+[BENCH] close/viewport[heavy] n=2 mean=0.405ms p50=0.405ms p95=0.433ms max=0.436ms
+[BENCH] close/document[heavy] n=2 mean=1.123ms p50=1.123ms p95=1.254ms max=1.268ms
+[BENCH] wrote benchmark-cpu.json
+[BENCH] done: 83 rows, wall=5396.9ms, gpuActive=false, peakRss=96.2MB, failures=0, warnings=0

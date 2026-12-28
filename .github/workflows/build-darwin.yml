@@ -59,10 +59,11 @@ jobs:
       # limit. SpeedyNote needs only Core, Gui, Widgets, Concurrent, Xml,
       # Network and Svg.
       #
-      # No `modules:` is requested. Qt Svg, Qt Tools and Qt Translations are
-      # essentials bundled in the Qt 6 desktop base archives, and naming a
-      # module aqtinstall does not recognise is a hard error. The verification
-      # step below asserts they actually arrived instead of assuming it.
+      # No `modules:` is requested. Qt Svg, Qt Tools, Qt Translations and the
+      # Qt Quick archive (qtdeclarative: QtQml, QtQuick, QtQuickWidgets) are
+      # essentials bundled in the Qt 6 desktop base archives; naming a module
+      # aqtinstall does not recognise is a hard error. The verification step
+      # below asserts Quick actually arrived instead of assuming it.
       #
       # The default mac desktop arch (clang_64) is universal, so the same
       # archive serves both runners.
@@ -108,6 +109,17 @@ jobs:
             exit 1
           fi
           echo "OK: Qt6Svg present"
+
+          # Qt Quick / QuickWidgets drive the GPU background compositor; without
+          # them CMake silently builds the CPU-only fallback, so fail loudly.
+          for mod in Qt6Quick Qt6QuickWidgets; do
+            if [ ! -d "${QT_ROOT_DIR}/lib/cmake/${mod}" ]; then
+              echo "ERROR: ${mod} not found in the Qt install."
+              echo "Add 'modules: qtdeclarative' to the install-qt-action step."
+              exit 1
+            fi
+            echo "OK: ${mod} present"
+          done
 
           # Qt's own catalogs supply the standard dialog button strings.
           # Missing ones only degrade the UI, so warn rather than fail.
