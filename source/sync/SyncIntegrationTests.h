@@ -1968,9 +1968,10 @@ inline bool testBaselineSkipsPropfind()
     const RunResult first = runSync(configFor(server));
     ok &= check(first.summary.success,
                 QStringLiteral("upload succeeded: ") + first.summary.error);
-    // stat + notes listing (404) + pdfs listing (404); the old engine added a
-    // recursive PROPFIND for the notebook folder after the upload.
-    ok &= check(server.propfindCount() == 3,
+    // stat + notes listing (404) + pdfs listing (404) + trash listing (404);
+    // the old engine added a recursive PROPFIND for the notebook folder after
+    // the upload.
+    ok &= check(server.propfindCount() == 4,
                 QStringLiteral("upload listing only issued %1 PROPFINDs")
                     .arg(server.propfindCount()));
 
@@ -1984,16 +1985,17 @@ inline bool testBaselineSkipsPropfind()
     ok &= check(second.summary.success && second.summary.uploaded == 1,
                 QStringLiteral("single-file update uploaded: %1")
                     .arg(second.summary.uploaded));
-    // stat + recursive notes tree (notes, notebook folder, pages) + pdfs 404.
-    ok &= check(server.propfindCount() == 5,
-                QStringLiteral("update issued %1 PROPFINDs, expected 5")
+    // stat + recursive notes tree (notes, notebook folder, pages) + pdfs 404 +
+    // trash 404.
+    ok &= check(server.propfindCount() == 6,
+                QStringLiteral("update issued %1 PROPFINDs, expected 6")
                     .arg(server.propfindCount()));
 
     server.resetCounters();
     const RunResult third = runSync(configFor(server));
     ok &= check(third.summary.success && third.summary.uploaded == 0,
                 QStringLiteral("converged run uploads nothing"));
-    ok &= check(server.propfindCount() == 5,
+    ok &= check(server.propfindCount() == 6,
                 QStringLiteral("no-op listing issued %1 PROPFINDs")
                     .arg(server.propfindCount()));
     return ok;
