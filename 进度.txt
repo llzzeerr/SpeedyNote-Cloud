@@ -2619,3 +2619,23 @@ XI. GPU 瓦片零拷贝与池化 opt10–opt13（2026-12-28，commit 40c8588 →
    - 仍待处理：open/viewport.create GPU ~2.0–2.1× CPU（~3–4 ms，QQuickWidget 固定构造成本）；
      zoom/step heavy 剩余 tileStrokeMs 14.9–19.1 ms、tileObjectMs 7.7–12.2 ms（文本框/图片
      对象每瓦片重放）；close/document GPU 略高于 CPU；marker.commit light 单样本噪声。
+
+XII. 渲染微优化 opt14–opt15（2026-12-28，commit 0298668 → 6cf5667）
+   - opt14（0298668）：clearImageToTransparent 辅助（VectorLayer.h）——对
+     ARGB32_Premultiplied/RGBA8888_Premultiplied 的独立 QImage 用整缓冲 memset 清零
+     （含 stride padding）代替 Qt 逐像素 fill；用于 GPU 瓦片组光栅与 CPU focus cache
+     并行渲染缓冲。
+   - opt15（6cf5667）：StrokePolygonResult 缓存折叠端帽后的填充轮廓 fillOutline（在
+     cachedStrokePolygon 刷新时一次性构建，工作线程只读），renderStrokeWithPolygon 直接
+     复用，避免每条笔画每次绘制（每个瓦片/每次缩放）都新分配 QPolygonF 并做 24 次三角
+     函数；半透明笔画临时缓冲同样改 memset 清零。
+   - CI（run 52231206527 Benchmarks / 52231206418 Unit Tests success）对比 35438a3 归档跑：
+     * GPU wall 4.60 → 4.41 s（CPU wall 5.80 s，同属慢机样本，以比值看）；
+     * open/attach.firstPaint GPU/CPU 0.79/0.93/0.92× → 0.74/0.95/0.78×
+       （heavy GPU 17.48 → 14.53 ms，tileBuildMs 8.00 → 5.81，tileSetupMs 1.76 → 0.11）；
+     * zoom/step 0.64/0.66/0.55× → 0.68/0.64/0.60×（heavy GPU 4.76 → 4.94 ms 噪声内）；
+     * scroll/pan.step heavy 0.87 → 0.84 ms（0.36× CPU）；resize heavy 0.69 → 0.62 ms；
+       write/pen.commit heavy 1.16 → 1.10 ms；edit/undo heavy 3.18 → 3.03 ms；
+       open/viewport.create 3.80 → 3.57 ms（~2.05× CPU 固定成本）。
+   - 结论：attach 与 zoom 的瓦片建立/笔画光栅有小幅收益，其余在噪声内持平；
+     未另建基线目录，最新归档基线仍为 linux-offscreen-35438a3（opt10–opt13）。
