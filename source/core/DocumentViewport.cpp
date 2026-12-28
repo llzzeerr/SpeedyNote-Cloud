@@ -3860,6 +3860,27 @@ namespace {
 constexpr int kGpuTilePixels = 512;
 constexpr int kGpuTileScaleQuantization = 1000;
 constexpr int kMaxGpuTileCacheEntries = 96;
+constexpr qint64 kMaxGpuTileCacheBytes = qint64(48) * 1024 * 1024;
+// Logical tile pitch (page units) for a raster scale. Up to 512 logical pixels
+// so a page needs few textures, and snapped so every tile spans a whole number
+// of device pixels: tile borders then land on exact pixel boundaries, which
+// lets buildGpuTileLayers() rasterise a group of tiles in one pass and slice
+// them without sub-pixel drift, and keeps patchGpuTilesWithPageContent()'s
+// snapped pixel clear exact.
+qreal gpuTileLogicalForScale(qreal rasterScale)
+{
+    if (rasterScale <= 0.0) {
+        return 0.0;
+    }
+    const qreal logical = qMin(qreal(512.0),
+                               qreal(kGpuTilePixels) / rasterScale);
+    if (logical <= 0.0) {
+        return 0.0;
+    }
+    qreal pitchPx = qRound(logical * rasterScale);
+    pitchPx = qBound(qreal(1.0), pitchPx, qreal(kGpuTilePixels));
+    return pitchPx / rasterScale;
+}
 constexpr qreal kGpuTileMinScale = 0.05;
 constexpr qreal kGpuTileMaxScale = 64.0;
 
@@ -3898,7 +3919,12 @@ void DocumentViewport::clearGpuTiles()
 
 void DocumentViewport::evictGpuTiles(quint64 frameSerial)
 {
-    while (m_gpuTiles.size() > kMaxGpuTileCacheEntries) {
+    qint64 totalBytes = 0;
+    for (auto it = m_gpuTiles.constBegin(); it != m_gpuTiles.constEnd(); ++it) {
+        totalBytes += it.value().image.sizeInBytes();
+    }
+    while (m_gpuTiles.size() > kMaxGpuTileCacheEntries
+           || totalBytes > kMaxGpuTileCacheBytes) {
         auto oldest = m_gpuTiles.end();
         for (auto it = m_gpuTiles.begin(); it != m_gpuTiles.end(); ++it) {
             if (it.value().lastUsed == frameSerial) {
@@ -3912,6 +3938,7 @@ void DocumentViewport::evictGpuTiles(quint64 frameSerial)
         if (oldest == m_gpuTiles.end()) {
             break;  // every cached tile is on screen
         }
+        totalBytes -= oldest.value().image.sizeInBytes();
         m_gpuTiles.erase(oldest);
         ++m_gpuTileEvictions;
     }
@@ -3976,10 +4003,12 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
         m_gpuTileContentActive = false;
         return layers;
     }
-    // At low raster scales keep tiles at most 256 logical pixels so a single
-    // stroke/undo only re-rasterises a small region (512 physical pixels at
-    // DPR 2 / zoom 2+ stays unchanged).
-    const qreal tileLogical = qMin(qreal(256.0), qreal(kGpuTilePixels) / rasterScale);
+    const qreal tileLogical = gpuTileLogicalForScale(rasterScale);
+    if (tileLogical <= 0.0) {
+        m_gpuContentPendingRegion = QRegion();
+        m_gpuTileContentActive = false;
+        return layers;
+    }
 
     const QRectF viewportRect(rect());
     const QRectF visibleDoc = visibleRect();
@@ -4334,8 +4363,10 @@ QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int page
         if (tileScale <= 0.0) {
             continue;
         }
-        const qreal tileLogical = qMin(qreal(256.0),
-                                       qreal(kGpuTilePixels) / tileScale);
+        const qreal tileLogical = gpuTileLogicalForScale(tileScale);
+        if (tileLogical <= 0.0) {
+            continue;
+        }
         const int col = qRound(entry.pageLocalRect.x() / tileLogical);
         const int row = qRound(entry.pageLocalRect.y() / tileLogical);
         const QRectF gridRect(col * tileLogical, row * tileLogical,
@@ -4408,8 +4439,10 @@ QVector<QString> DocumentViewport::patchGpuTilesWithPageContent(
         if (tileScale <= 0.0) {
             continue;
         }
-        const qreal tileLogical = qMin(qreal(256.0),
-                                       qreal(kGpuTilePixels) / tileScale);
+        const qreal tileLogical = gpuTileLogicalForScale(tileScale);
+        if (tileLogical <= 0.0) {
+            continue;
+        }
         const int col = qRound(entry.pageLocalRect.x() / tileLogical);
         const int row = qRound(entry.pageLocalRect.y() / tileLogical);
         const QRectF gridRect(col * tileLogical, row * tileLogical,
