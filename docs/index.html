@@ -281,7 +281,7 @@
     if (assets.length === 0) throw new Error('no assets');
     const firstLine = String(release.body || '').split('\n').find(l => l.trim()) || '';
     return { tag: String(release.tag_name), publishedAt: release.published_at || '',
-             note: firstLine.slice(0, 180), assets };
+             note: firstLine.split('。')[0].slice(0, 120), assets };
   }
 
   function formatDate(iso) {

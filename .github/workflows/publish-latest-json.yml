@@ -91,7 +91,7 @@ jobs:
             gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
               --json tagName,publishedAt,body,assets \
               --jq '{tag: .tagName, publishedAt: .publishedAt,
-                     note: ((.body // "") | split("\n") | map(select(length > 0)) | .[0] // "" | .[0:180]),
+                     note: ((.body // "") | split("\n") | map(select(length > 0)) | .[0] // "" | split("。")[0] | .[0:120]),
                      assets: [.assets[] | {name: .name, size: .size}]}' \
               > "$out"
             echo "wrote $out"
