@@ -1278,6 +1278,7 @@ set(APP_SOURCES
         source/MainWindow.cpp
         source/MainWindowShortcuts.cpp
         source/MainWindowSearchAndOcr.cpp
+        source/MainWindowPageTransfer.cpp
     source/ControlPanelDialog.cpp
     source/ui/dialogs/KeyCaptureDialog.cpp
     source/ui/dialogs/PageRangeSelectDialog.cpp
