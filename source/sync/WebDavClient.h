@@ -48,6 +48,16 @@ public:
                                         const QString& error, int httpStatus)>;
     using ProgressFn = std::function<void(qint64 received, qint64 total)>;
 
+    /// Result of one PUT, including the identity headers the server reported
+    /// so the sync baseline can be recorded without a follow-up PROPFIND.
+    struct UploadResult {
+        bool ok = false;
+        QString error;
+        int status = 0;
+        QString etag;
+        qint64 mtimeMs = 0;
+    };
+
     explicit WebDavClient(QObject* parent = nullptr);
 
     void setConfig(const Config& config);
@@ -72,6 +82,10 @@ public:
 
     void uploadFile(const QString& relPath, const QString& localPath,
                     ProgressFn progress, Done done);
+
+    /// Upload variant that also reports ETag / Last-Modified from the reply.
+    void uploadFile(const QString& relPath, const QString& localPath,
+                    ProgressFn progress, std::function<void(const UploadResult&)> done);
 
     /// Create one collection. Existing collections are treated as success.
     void makeCollection(const QString& relDir, Done done);
