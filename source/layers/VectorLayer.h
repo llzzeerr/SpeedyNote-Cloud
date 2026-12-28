@@ -1011,6 +1011,7 @@ public:
 
         const bool rasterTarget = !target.isNull() && target.isDetached()
             && (target.format() == QImage::Format_ARGB32_Premultiplied
+                || target.format() == QImage::Format_RGBA8888_Premultiplied
                 || target.format() == QImage::Format_RGB32);
         // combinedTransform() includes the target's device-pixel scaling (the
         // focus cache maps logical page units to physical cache pixels through

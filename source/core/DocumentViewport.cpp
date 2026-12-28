@@ -64,6 +64,7 @@ bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include <set>        // For touched-container tracking (Phase M.9)
 #include <QDateTime>  // For timestamp
 #include <QUuid>      // For stroke IDs
+#include <QAtomicInt>
 #include <QSet>       // For efficient ID lookup in eraseAt
 #include <QClipboard>     // For clipboard access (O2.4)
 #include <QGuiApplication> // For clipboard access (O2.4)
@@ -3893,6 +3894,25 @@ qreal gpuTileLogicalForScale(qreal rasterScale)
 constexpr qreal kGpuTileMinScale = 0.05;
 constexpr qreal kGpuTileMaxScale = 64.0;
 
+// Backing store shared by the tile views sliced out of one GPU tile-group
+// raster. The group image is uploaded tile by tile as RGBA8888 textures; the
+// views write nothing, so slicing them out costs no copy at all, and the
+// QImage cleanup hook keeps the group raster alive exactly as long as any
+// view (or a texture still holding one) references it.
+struct SharedTileRaster {
+    QImage image;
+    QAtomicInt refCount {0};
+    qint64 bytes = 0;
+};
+
+void releaseSharedTileRaster(void* info)
+{
+    auto* backing = static_cast<SharedTileRaster*>(info);
+    if (backing->refCount.deref()) {
+        delete backing;
+    }
+}
+
 // Tight page-local bounds of a stroke's rendered ink. The stored boundingBox
 // pads the centre line by baseThickness*2 for culling, which is far wider than
 // the actual ribbon; dirtying the real ink (plus an antialias margin) keeps a
@@ -3928,9 +3948,18 @@ void DocumentViewport::clearGpuTiles()
 
 void DocumentViewport::evictGpuTiles(quint64 frameSerial)
 {
+    auto entryBytes = [](const GpuTileEntry& entry) -> qint64 {
+        return entry.sharedRasterKey ? qint64(0) : entry.image.sizeInBytes();
+    };
     qint64 totalBytes = 0;
+    QSet<const void*> countedBackings;
     for (auto it = m_gpuTiles.constBegin(); it != m_gpuTiles.constEnd(); ++it) {
-        totalBytes += it.value().image.sizeInBytes();
+        const GpuTileEntry& entry = it.value();
+        totalBytes += entryBytes(entry);
+        if (entry.sharedRasterKey && !countedBackings.contains(entry.sharedRasterKey)) {
+            countedBackings.insert(entry.sharedRasterKey);
+            totalBytes += entry.sharedRasterBytes;
+        }
     }
     while (m_gpuTiles.size() > kMaxGpuTileCacheEntries
            || totalBytes > kMaxGpuTileCacheBytes) {
@@ -3947,7 +3976,21 @@ void DocumentViewport::evictGpuTiles(quint64 frameSerial)
         if (oldest == m_gpuTiles.end()) {
             break;  // every cached tile is on screen
         }
-        totalBytes -= oldest.value().image.sizeInBytes();
+        totalBytes -= entryBytes(oldest.value());
+        if (oldest.value().sharedRasterKey) {
+            const void* key = oldest.value().sharedRasterKey;
+            bool stillShared = false;
+            for (auto it = m_gpuTiles.constBegin(); it != m_gpuTiles.constEnd(); ++it) {
+                if (it == oldest) continue;
+                if (it.value().sharedRasterKey == key) {
+                    stillShared = true;
+                    break;
+                }
+            }
+            if (!stillShared) {
+                totalBytes -= oldest.value().sharedRasterBytes;
+            }
+        }
         m_gpuTiles.erase(oldest);
         ++m_gpuTileEvictions;
     }
@@ -4196,7 +4239,10 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
             if (gx <= 0 || gy <= 0) {
                 return;
             }
-            QImage groupImage(gx, gy, QImage::Format_ARGB32_Premultiplied);
+            // Rasterise directly in RGBA8888 premultiplied: that is the
+            // format the texture upload wants, so GpuBackgroundItem no longer
+            // has to convert (and copy) every tile before uploading it.
+            QImage groupImage(gx, gy, QImage::Format_RGBA8888_Premultiplied);
             if (groupImage.isNull()) {
                 return;
             }
@@ -4216,9 +4262,14 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 renderGpuTileContentInto(painter, page, pageIdx, groupRect);
                 m_gpuTileTargetImage = prevTarget;
             }
+            SharedTileRaster* sharedRaster = nullptr;
+            const int groupBpl = groupImage.bytesPerLine();
+            uchar* const groupBits = groupImage.bits();
             for (int pi : group) {
                 TilePlan& plan = plans[pi];
                 QImage tileImage;
+                const void* rasterKey = nullptr;
+                qint64 rasterBytes = 0;
                 if (group.size() == 1) {
                     tileImage = groupImage;
                 } else {
@@ -4231,13 +4282,32 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                         || slice.right() >= gx || slice.bottom() >= gy) {
                         continue;
                     }
-                    tileImage = groupImage.copy(slice);
+                    // Zero-copy view: the tile's pixels are the group raster's
+                    // scanlines at the slice offset. Painting on the view later
+                    // (incremental commit/patch) triggers Qt's copy-on-write
+                    // detach, so the shared raster stays untouched for any
+                    // sibling tile or in-flight texture upload.
+                    if (!sharedRaster) {
+                        sharedRaster = new SharedTileRaster;
+                        sharedRaster->image = groupImage;
+                        sharedRaster->bytes = groupImage.sizeInBytes();
+                    }
+                    sharedRaster->refCount.ref();
+                    tileImage = QImage(groupBits + qsizetype(offY) * groupBpl
+                                           + qsizetype(offX) * 4,
+                                       plan.pxW, plan.pxH, groupBpl,
+                                       QImage::Format_RGBA8888_Premultiplied,
+                                       &releaseSharedTileRaster, sharedRaster);
+                    rasterKey = sharedRaster;
+                    rasterBytes = sharedRaster->bytes;
                 }
                 if (tileImage.isNull()) {
                     continue;
                 }
                 GpuTileEntry fresh;
                 fresh.image = tileImage;
+                fresh.sharedRasterKey = rasterKey;
+                fresh.sharedRasterBytes = rasterBytes;
                 fresh.pageRevision = pageRevision;
                 fresh.textureKey = QStringLiteral("tile:%1:%2")
                     .arg(plan.key).arg(++m_gpuTileVersionSerial);
@@ -4405,6 +4475,11 @@ QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int page
         VectorLayer::renderStrokeWithPolygon(painter, stroke, strokePoly);
         painter.end();
 
+        // Painting may have detached the view into a private buffer; the tile
+        // no longer necessarily aliases the shared group raster.
+        entry.sharedRasterKey = nullptr;
+        entry.sharedRasterBytes = 0;
+
         // New key so the Qt Quick item uploads the updated pixels; the old
         // texture for this tile group is dropped by GpuBackgroundItem.
         entry.textureKey = QStringLiteral("tile:%1:%2")
@@ -4515,6 +4590,9 @@ QVector<QString> DocumentViewport::patchGpuTilesWithPageContent(
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         renderGpuTileContentInto(painter, page, pageIndex, snapped);
         painter.end();
+
+        entry.sharedRasterKey = nullptr;
+        entry.sharedRasterBytes = 0;
 
         entry.textureKey = QStringLiteral("tile:%1:%2")
             .arg(entry.structuralKey).arg(++m_gpuTileVersionSerial);

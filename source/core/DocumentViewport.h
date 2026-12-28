@@ -5806,6 +5806,12 @@ private:
         QRectF pageLocalRect;
         quint64 documentGeneration = 0;
         bool darkMode = false;
+        // Non-null when `image` is a zero-copy view into a group raster shared
+        // with sibling tiles. The view keeps the raster alive through its
+        // cleanup function; these fields let the byte budget count the shared
+        // backing once instead of once per tile.
+        const void* sharedRasterKey = nullptr;
+        qint64 sharedRasterBytes = 0;
     };
     /// Append a freshly committed stroke on top of cached tiles when the
     /// active layer is topmost and nothing renders above it. Returns the hash
