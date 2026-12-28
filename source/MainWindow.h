@@ -550,7 +550,7 @@ private:
      * For operations that span both panes (iteration, search), use
      * m_splitViewManager->forEachTabManager() or leftTabManager()/rightTabManager().
      */
-    inline TabManager* tabManager() const;
+    TabManager* tabManager() const;
 
     // Note: returnToLauncher() removed - obsolete, replaced by toggleLauncher()
     
