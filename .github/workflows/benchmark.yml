@@ -15,6 +15,14 @@ on:
       - 'fix/**'
       - 'main'
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Runner scope (linux-only skips macOS and Windows jobs)'
+        type: choice
+        default: all
+        options:
+          - all
+          - linux-only
 
 permissions:
   contents: read
@@ -140,6 +148,7 @@ jobs:
 
   benchmark-macos:
     name: End-to-end benchmarks (macOS, offscreen)
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'linux-only'
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -259,6 +268,7 @@ jobs:
 
   benchmark-windows:
     name: End-to-end benchmarks (Windows, offscreen)
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'linux-only'
     runs-on: windows-latest
     timeout-minutes: 60
 

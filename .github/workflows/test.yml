@@ -18,6 +18,14 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Runner scope (linux-only skips the queued macOS job)'
+        type: choice
+        default: all
+        options:
+          - all
+          - linux-only
 
 permissions:
   contents: read
@@ -126,7 +134,7 @@ jobs:
   # on every feature-branch push.
   unit-tests:
     name: Offscreen unit tests (macOS, full)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.scope != 'linux-only'
     runs-on: macos-latest
     timeout-minutes: 90
 
