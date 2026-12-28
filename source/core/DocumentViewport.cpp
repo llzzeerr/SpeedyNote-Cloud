@@ -440,13 +440,11 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     // Initialize PDF cache capacity based on default layout mode
     updatePdfCacheCapacity();
 
-    // Build the text-format bar and inline editor on the first idle event-loop
-    // turn. Both are otherwise created lazily on the very first text input,
-    // and TextBoxFormatBar's QFontComboBox enumerates the whole platform font
-    // database on construction — that one-off cost made the first text box
-    // noticeably slower than later ones. Prebuilding off the input path keeps
-    // first input as fast as subsequent ones without delaying this constructor.
-    QTimer::singleShot(0, this, &DocumentViewport::prewarmTextBoxControls);
+    // Text-box formatting widgets are created on demand (syncTextBoxFormatBar /
+    // startInlineTextEdit). They used to be prewarmed on the first idle turn,
+    // but TextBoxFormatBar's QFontComboBox enumerates the platform font
+    // database on construction, adding ~10 ms to every document open even when
+    // the session never touches a text box.
 
     initGpuBackgroundIfRequested();
     startZoomBenchIfRequested();
@@ -4034,6 +4032,23 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
         const int rowStart = qFloor((visibleLocal.top() + eps) / tileLogical);
         const int rowEnd = qFloor((visibleLocal.bottom() - eps) / tileLogical);
 
+        struct TilePlan {
+            int col = 0;
+            int row = 0;
+            QString key;
+            QRectF tileRect;
+            QRectF tileVp;
+            int pxW = 0;
+            int pxH = 0;
+            bool valid = false;
+            bool pending = false;
+            QImage image;
+            QString textureKey;
+        };
+        QVector<TilePlan> plans;
+
+        // First pass: classify cached vs needing rasterisation, reuse valid
+        // tiles and collect every visible tile in row-major order.
         for (int row = rowStart; row <= rowEnd; ++row) {
             for (int col = colStart; col <= colEnd; ++col) {
                 const QRectF gridRect(col * tileLogical, row * tileLogical,
@@ -4053,6 +4068,12 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
 
                 const QString key =
                     gpuTileStructuralKey(page, pageIdx, col, row, scaleKey);
+                TilePlan plan;
+                plan.col = col;
+                plan.row = row;
+                plan.key = key;
+                plan.tileRect = tileRect;
+                plan.tileVp = tileVp;
                 auto it = m_gpuTiles.find(key);
                 bool reused = false;
                 if (it != m_gpuTiles.end() && !it->image.isNull()) {
@@ -4067,55 +4088,162 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                         reused = true;
                     }
                 }
+                if (reused) {
+                    it->lastUsed = frameSerial;
+                    ++m_gpuTileReuses;
+                    plan.valid = true;
+                    plan.image = it->image;
+                    plan.textureKey = it->textureKey;
+                } else {
+                    plan.pending = true;
+                    plan.pxW = qBound(1, qCeil(tileRect.width() * rasterScale - eps),
+                                      kGpuTilePixels);
+                    plan.pxH = qBound(1, qCeil(tileRect.height() * rasterScale - eps),
+                                      kGpuTilePixels);
+                }
+                plans.append(plan);
+            }
+        }
 
-                if (!reused) {
-                    const int pxW = qBound(1, qCeil(tileRect.width() * rasterScale - eps),
-                                           kGpuTilePixels);
-                    const int pxH = qBound(1, qCeil(tileRect.height() * rasterScale - eps),
-                                           kGpuTilePixels);
-                    QImage image(pxW, pxH, QImage::Format_ARGB32_Premultiplied);
-                    if (image.isNull()) {
+        // Second pass: rasterise the pending tiles of this page.
+        //
+        // Rendering each tile through renderPage() re-walks every layer and
+        // object for every tile (and re-clips every stroke crossing a tile
+        // boundary), so a zoom step or first paint paid the page's traversal
+        // cost once per tile. Instead rasterise a group of pending tiles in
+        // one pass and slice the tiles out of that image.
+        //
+        // When a tile's pixel pitch is integral (all DPR2 scales and DPR1
+        // scales that are multiples of 1/4 of a pixel) tile boundaries land
+        // on exact device pixels, so slices match clipped per-tile rasterisation
+        // bit for bit; fractional scales keep the per-tile path so sub-pixel
+        // phase stays identical to patchGpuTilesWithPageContent().
+        const qreal pxPerTileReal = tileLogical * rasterScale;
+        const int pxPerTilePitch = qRound(pxPerTileReal);
+        const bool integralTiles = qAbs(pxPerTileReal - pxPerTilePitch) < 1e-6;
+        QVector<int> pendingIdx;
+        pendingIdx.reserve(plans.size());
+        for (int i = 0; i < plans.size(); ++i) {
+            if (plans[i].pending) {
+                pendingIdx.append(i);
+            }
+        }
+
+        auto renderGroup = [&](const QVector<int>& group) {
+            if (group.isEmpty()) {
+                return;
+            }
+            QRectF groupRect = plans[group.first()].tileRect;
+            for (int gi = 1; gi < group.size(); ++gi) {
+                groupRect = groupRect.united(plans[group[gi]].tileRect);
+            }
+            const int gx = qCeil(groupRect.width() * rasterScale - eps);
+            const int gy = qCeil(groupRect.height() * rasterScale - eps);
+            if (gx <= 0 || gy <= 0) {
+                return;
+            }
+            QImage groupImage(gx, gy, QImage::Format_ARGB32_Premultiplied);
+            if (groupImage.isNull()) {
+                return;
+            }
+            groupImage.fill(Qt::transparent);
+            {
+                QPainter painter(&groupImage);
+                if (!painter.isActive()) {
+                    return;
+                }
+                painter.setRenderHint(QPainter::Antialiasing, true);
+                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                painter.scale(rasterScale, rasterScale);
+                painter.translate(-groupRect.x(), -groupRect.y());
+                painter.setClipRect(groupRect);
+                renderGpuTileContentInto(painter, page, pageIdx, groupRect);
+            }
+            for (int pi : group) {
+                TilePlan& plan = plans[pi];
+                QImage tileImage;
+                if (group.size() == 1) {
+                    tileImage = groupImage;
+                } else {
+                    const int offX = qRound((plan.tileRect.x() - groupRect.x())
+                                            * rasterScale);
+                    const int offY = qRound((plan.tileRect.y() - groupRect.y())
+                                            * rasterScale);
+                    const QRect slice(offX, offY, plan.pxW, plan.pxH);
+                    if (slice.left() < 0 || slice.top() < 0
+                        || slice.right() >= gx || slice.bottom() >= gy) {
                         continue;
                     }
-                    image.fill(Qt::transparent);
-                    {
-                        QPainter painter(&image);
-                        if (!painter.isActive()) {
-                            continue;
-                        }
-                        painter.setRenderHint(QPainter::Antialiasing, true);
-                        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                        painter.scale(rasterScale, rasterScale);
-                        painter.translate(-tileRect.x(), -tileRect.y());
-                        painter.setClipRect(tileRect);
-                        renderGpuTileContentInto(painter, page, pageIdx, tileRect);
-                    }
-                    GpuTileEntry fresh;
-                    fresh.image = image;
-                    fresh.pageRevision = pageRevision;
-                    fresh.textureKey = QStringLiteral("tile:%1:%2")
-                        .arg(key).arg(++m_gpuTileVersionSerial);
-                    fresh.structuralKey = key;
-                    fresh.pageIndex = pageIdx;
-                    fresh.scaleKey = scaleKey;
-                    fresh.pageLocalRect = tileRect;
-                    fresh.documentGeneration = m_documentGeneration;
-                    fresh.darkMode = m_isDarkMode;
-                    it = m_gpuTiles.insert(key, fresh);
-                    ++m_gpuTileBuilds;
-                } else {
-                    ++m_gpuTileReuses;
+                    tileImage = groupImage.copy(slice);
                 }
-                it->lastUsed = frameSerial;
-
-                GpuBackgroundLayer layer;
-                layer.kind = GpuBackgroundLayer::Kind::Texture;
-                layer.rect = tileVp;
-                layer.image = it->image;
-                layer.textureKey = it->textureKey;
-                layer.textureGroup = key;
-                layers.append(layer);
+                if (tileImage.isNull()) {
+                    continue;
+                }
+                GpuTileEntry fresh;
+                fresh.image = tileImage;
+                fresh.pageRevision = pageRevision;
+                fresh.textureKey = QStringLiteral("tile:%1:%2")
+                    .arg(plan.key).arg(++m_gpuTileVersionSerial);
+                fresh.structuralKey = plan.key;
+                fresh.pageIndex = pageIdx;
+                fresh.scaleKey = scaleKey;
+                fresh.pageLocalRect = plan.tileRect;
+                fresh.documentGeneration = m_documentGeneration;
+                fresh.darkMode = m_isDarkMode;
+                fresh.lastUsed = frameSerial;
+                m_gpuTiles.insert(plan.key, fresh);
+                ++m_gpuTileBuilds;
+                plan.valid = true;
+                plan.pending = false;
+                plan.image = fresh.image;
+                plan.textureKey = fresh.textureKey;
             }
+        };
+
+        if (!pendingIdx.isEmpty()) {
+            if (!integralTiles) {
+                for (int pi : pendingIdx) {
+                    renderGroup(QVector<int>{pi});
+                }
+            } else {
+                // One union raster for the whole page when it fits a sane
+                // temporary size, otherwise one strip per tile row.
+                QRectF unionRect = plans[pendingIdx.first()].tileRect;
+                for (int k = 1; k < pendingIdx.size(); ++k) {
+                    unionRect = unionRect.united(plans[pendingIdx[k]].tileRect);
+                }
+                const qint64 unionPixels =
+                    qint64(qCeil(unionRect.width() * rasterScale))
+                    * qint64(qCeil(unionRect.height() * rasterScale));
+                constexpr qint64 kMaxGroupPixels = qint64(kGpuTilePixels) * 5120;
+                if (unionPixels <= kMaxGroupPixels) {
+                    renderGroup(pendingIdx);
+                } else {
+                    QHash<int, QVector<int>> byRow;
+                    for (int pi : pendingIdx) {
+                        byRow[plans[pi].row].append(pi);
+                    }
+                    QList<int> rows = byRow.keys();
+                    std::sort(rows.begin(), rows.end());
+                    for (int row : rows) {
+                        renderGroup(byRow.value(row));
+                    }
+                }
+            }
+        }
+
+        // Third pass: emit one texture layer per visible tile, row-major.
+        for (const TilePlan& plan : plans) {
+            if (!plan.valid || plan.image.isNull()) {
+                continue;
+            }
+            GpuBackgroundLayer layer;
+            layer.kind = GpuBackgroundLayer::Kind::Texture;
+            layer.rect = plan.tileVp;
+            layer.image = plan.image;
+            layer.textureKey = plan.textureKey;
+            layer.textureGroup = plan.key;
+            layers.append(layer);
         }
 
         // The dirty hints for this page have been consumed by the tile loop.
@@ -4169,6 +4297,10 @@ QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int page
                                                * qreal(kGpuTileScaleQuantization)));
     const QRectF pageLocal(0.0, 0.0, page->size.width(), page->size.height());
     const QRectF strokeBounds = stroke.boundingBox;
+    // One polygon for all tiles this stroke touches (it commonly crosses a
+    // tile boundary; rebuilding Catmull-Rom per tile was pure waste).
+    const VectorLayer::StrokePolygonResult strokePoly =
+        VectorLayer::buildStrokePolygon(stroke);
 
     for (auto it = m_gpuTiles.begin(); it != m_gpuTiles.end(); ++it) {
         GpuTileEntry& entry = it.value();
@@ -4211,7 +4343,7 @@ QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int page
         painter.setClipRect(entry.pageLocalRect);
         // Topmost element on the page: replaying only the new stroke over the
         // cached pixels is identical to re-rendering the whole tile.
-        VectorLayer::renderStroke(painter, stroke);
+        VectorLayer::renderStrokeWithPolygon(painter, stroke, strokePoly);
         painter.end();
 
         // New key so the Qt Quick item uploads the updated pixels; the old
@@ -13454,12 +13586,6 @@ void DocumentViewport::paintZoomWindowBox(QPainter& painter)
             QRectF(p.x() - hs * 0.5, p.y() - hs * 0.5, hs, hs), 2.0, 2.0);
     }
     painter.restore();
-}
-
-void DocumentViewport::prewarmTextBoxControls()
-{
-    ensureTextBoxFormatBar();
-    ensureInlineTextBoxEditor();
 }
 
 void DocumentViewport::syncTextBoxFormatBar()

@@ -19,6 +19,7 @@
 #include <QPolygonF>
 #include <QPixmap>
 #include <QtMath>
+#include <cstring>
 
 /**
  * @brief A single vector layer containing strokes.
@@ -401,8 +402,8 @@ public:
         // and export paths in MainWindow) see a clean painter state on return,
         // matching the contract of renderExcluding.
         painter.save();
-        for (const auto& stroke : m_strokes) {
-            renderStroke(painter, stroke);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            renderStrokeAt(painter, i);
         }
         painter.restore();
     }
@@ -420,8 +421,18 @@ public:
      * where the caps overlap the stroke body.
      */
     static void renderStroke(QPainter& painter, const VectorStroke& stroke) {
-        StrokePolygonResult poly = buildStrokePolygon(stroke);
-        
+        renderStrokeWithPolygon(painter, stroke, buildStrokePolygon(stroke));
+    }
+
+    /**
+     * @brief Render a stroke with a pre-built polygon (see buildStrokePolygon).
+     *
+     * Callers that draw the same stroke more than once (tile rasters, incremental
+     * tile patches, zoom-cache rebuilds) can build the polygon once and reuse it
+     * instead of re-running Catmull-Rom smoothing for every destination.
+     */
+    static void renderStrokeWithPolygon(QPainter& painter, const VectorStroke& stroke,
+                                        const StrokePolygonResult& poly) {
         if (poly.isSinglePoint) {
             // Single point - draw a dot (no alpha compounding issue)
             painter.setPen(Qt::NoPen);
@@ -886,9 +897,9 @@ public:
         // DocumentViewport::renderPage) fills its area with the leaked color.
         painter.save();
         painter.setRenderHint(QPainter::Antialiasing, true);
-        for (const VectorStroke& stroke : m_strokes) {
-            if (!excludeIds.contains(stroke.id)) {
-                renderStroke(painter, stroke);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (!excludeIds.contains(m_strokes[i].id)) {
+                renderStrokeAt(painter, i);
             }
         }
         painter.restore();
@@ -909,9 +920,9 @@ public:
     void renderDirectClipped(QPainter& painter, const QRectF& clipRect) const {
         if (!visible || m_strokes.isEmpty()) return;
         painter.setRenderHint(QPainter::Antialiasing, true);
-        for (const auto& s : m_strokes) {
-            if (s.boundingBox.intersects(clipRect)) {
-                renderStroke(painter, s);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (m_strokes[i].boundingBox.intersects(clipRect)) {
+                renderStrokeAt(painter, i);
             }
         }
     }
@@ -930,10 +941,10 @@ public:
                                       const QRectF& clipRect) const {
         if (!visible || m_strokes.isEmpty()) return;
         painter.setRenderHint(QPainter::Antialiasing, true);
-        for (const auto& s : m_strokes) {
-            if (excludeIds.contains(s.id)) continue;
-            if (s.boundingBox.intersects(clipRect)) {
-                renderStroke(painter, s);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (excludeIds.contains(m_strokes[i].id)) continue;
+            if (m_strokes[i].boundingBox.intersects(clipRect)) {
+                renderStrokeAt(painter, i);
             }
         }
     }
@@ -1022,7 +1033,70 @@ public:
     }
 
 private:
+    /**
+     * @brief Exact fingerprint of the geometry inputs of a stroke.
+     *
+     * Bit-exact over baseThickness and every point's position/pressure so any
+     * mutation - whether through addStroke/removeStroke/replaceStroke or a
+     * direct write through the non-const strokes() accessor - invalidates the
+     * cached polygon on the next render. Hashing raw doubles is cheap compared
+     * with rebuilding the smoothed ribbon.
+     */
+    static quint64 strokeGeometryFingerprint(const VectorStroke& stroke) {
+        quint64 h = 1469598103934665603ULL;
+        auto mix = [&h](quint64 value) {
+            h ^= value;
+            h *= 1099511628211ULL;
+        };
+        auto mixReal = [&mix](qreal value) {
+            quint64 bits = 0;
+            static_assert(sizeof(qreal) == sizeof(quint64), "qreal must be 64-bit");
+            std::memcpy(&bits, &value, sizeof(bits));
+            mix(bits);
+        };
+        mixReal(stroke.baseThickness);
+        mix(quint64(stroke.points.size()));
+        for (const StrokePoint& pt : stroke.points) {
+            mixReal(pt.pos.x());
+            mixReal(pt.pos.y());
+            mixReal(pt.pressure);
+        }
+        return h == 0 ? 1 : h;
+    }
+
+    /**
+     * @brief Polygon for stroke `index`, cached by geometry fingerprint.
+     *
+     * Tile rasterisation (GPU), zoom-cache rebuilds, focus cache patches and
+     * direct-tier redraws all call renderStroke repeatedly on the same stroke.
+     * Without this cache Catmull-Rom subdivision and the variable-width ribbon
+     * polygon were rebuilt for every tile a stroke touched.
+     */
+    const StrokePolygonResult& cachedStrokePolygon(int index) const {
+        if (m_polyCache.size() != m_strokes.size()) {
+            m_polyCache.resize(m_strokes.size());
+            m_polyFingerprints.resize(m_strokes.size());
+            // QVector::resize default-initialises new quint64 entries to 0,
+            // which never matches strokeGeometryFingerprint().
+        }
+        const quint64 fp = strokeGeometryFingerprint(m_strokes[index]);
+        if (m_polyFingerprints[index] != fp) {
+            m_polyCache[index] = buildStrokePolygon(m_strokes[index]);
+            m_polyFingerprints[index] = fp;
+        }
+        return m_polyCache[index];
+    }
+
+    /// Render stroke `index` using its cached polygon.
+    void renderStrokeAt(QPainter& painter, int index) const {
+        renderStrokeWithPolygon(painter, m_strokes[index], cachedStrokePolygon(index));
+    }
+
     QVector<VectorStroke> m_strokes;  ///< All strokes in this layer
+    /// Geometry cache (see cachedStrokePolygon). Mutable so const render paths
+    /// can reuse it; fingerprints guarantee it never serves stale geometry.
+    mutable QVector<StrokePolygonResult> m_polyCache;
+    mutable QVector<quint64> m_polyFingerprints;
     
     // ===== Curve Smoothing =====
     
@@ -1221,8 +1295,8 @@ private:
 
         p.setCompositionMode(QPainter::CompositionMode_SourceOver);
         p.setClipRect(rect);
-        for (const auto& s : m_strokes) {
-            if (s.boundingBox.intersects(rect)) renderStroke(p, s);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (m_strokes[i].boundingBox.intersects(rect)) renderStrokeAt(p, i);
         }
     }
 
@@ -1241,7 +1315,7 @@ private:
         applyCachePainterScale(cachePainter, m_cacheZoom * m_cacheDpr / m_cacheDivisor);
         
         for (int i = m_pendingStrokeStart; i < m_strokes.size(); ++i) {
-            renderStroke(cachePainter, m_strokes[i]);
+            renderStrokeAt(cachePainter, i);
         }
         
         m_pendingStrokeStart = -1;
@@ -1337,9 +1411,9 @@ private:
         beginFocusPainter(p);
         // Cull to the visible rect so per-stroke renderStroke can early-exit.
         p.setClipRect(focusRect);
-        for (const auto& stroke : m_strokes) {
-            if (stroke.boundingBox.intersects(focusRect)) {
-                renderStroke(p, stroke);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            if (m_strokes[i].boundingBox.intersects(focusRect)) {
+                renderStrokeAt(p, i);
             }
         }
     }
@@ -1354,7 +1428,7 @@ private:
         p.setClipRect(m_focusRect);
         for (int i = m_focusPendingStrokeStart; i < m_strokes.size(); ++i) {
             if (m_strokes[i].boundingBox.intersects(m_focusRect)) {
-                renderStroke(p, m_strokes[i]);
+                renderStrokeAt(p, i);
             }
         }
         m_focusPendingStrokeStart = -1;
@@ -1392,8 +1466,8 @@ private:
         cachePainter.setRenderHint(QPainter::Antialiasing, true);
         applyCachePainterScale(cachePainter, rawScale);
         
-        for (const auto& stroke : m_strokes) {
-            renderStroke(cachePainter, stroke);
+        for (int i = 0; i < m_strokes.size(); ++i) {
+            renderStrokeAt(cachePainter, i);
         }
         
         m_strokeCacheDirty = false;
