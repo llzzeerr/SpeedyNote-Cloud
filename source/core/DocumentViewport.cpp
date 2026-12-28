@@ -3858,6 +3858,7 @@ void DocumentViewport::noteGpuSceneBuilt(qreal dpr)
 {
     m_gpuFrameStructuralSignature = computeGpuSceneStructuralSignature(dpr);
     m_gpuFramePageRevisions.clear();
+    m_gpuTilePatchedDirty.clear();
     if (m_document) {
         const QVector<int> visible = visiblePages();
         for (int pageIdx : visible) {
@@ -3918,32 +3919,84 @@ bool DocumentViewport::gpuSceneLayersValidAfterTilePatches(qreal dpr)
 }
 
 void DocumentViewport::publishGpuTilePatches(Page* page, int pageIndex,
+                                             const QRectF& pageLocalDirty,
                                              const QVector<QString>& patchedTiles)
 {
-    if (!page) {
+    if (!page || patchedTiles.isEmpty()) {
         return;
     }
+    // Remember which dirty regions have been patched into tiles since the last
+    // build, whether or not the cached scene layers can be kept.
+    QRectF patchedRect = m_gpuTilePatchedDirty.value(pageIndex);
+    patchedRect = patchedRect.isNull() ? pageLocalDirty
+                                       : patchedRect.united(pageLocalDirty);
+    m_gpuTilePatchedDirty.insert(pageIndex, patchedRect);
+
+    // The cached layers may only skip a rebuild when every edit this page
+    // recorded since the last build is covered by these patches; an edit that
+    // only marked the page dirty (no tile patch) still needs the full build.
+    const bool allChangesPatched = !page->gpuDirtyAll && page->gpuDirtyRectValid
+        && page->gpuDirtyRect == patchedRect;
+    const quint64 newRevision = page->contentRevision;
+
+    // Every cached tile intersecting the patched region must be one we just
+    // patched; otherwise its pixels would stay stale while the page-level
+    // revision claims the cache is current.
+    QSet<QString> patchedSet(patchedTiles.begin(), patchedTiles.end());
+    if (allChangesPatched) {
+        for (const GpuBackgroundLayer& layer : m_gpuFrameLayers) {
+            if (layer.kind != GpuBackgroundLayer::Kind::Texture
+                || layer.textureGroup.isEmpty()
+                || patchedSet.contains(layer.textureGroup)) {
+                continue;
+            }
+            auto it = m_gpuTiles.constFind(layer.textureGroup);
+            if (it == m_gpuTiles.constEnd()) {
+                continue;
+            }
+            if (it->pageIndex == pageIndex && it->pageRevision != newRevision
+                && it->pageLocalRect.intersects(patchedRect)) {
+                return;  // stale tile inside the dirty region: full rebuild
+            }
+        }
+    }
+
     for (const QString& tileKey : patchedTiles) {
         auto tileIt = m_gpuTiles.find(tileKey);
         if (tileIt != m_gpuTiles.end()) {
-            tileIt->pageRevision = page->contentRevision;
+            tileIt->pageRevision = newRevision;
         }
     }
-    if (patchedTiles.isEmpty() || !m_gpuFrameLayersValid
+    if (!allChangesPatched || !m_gpuFrameLayersValid
         || !m_gpuSceneSignatureValid) {
         return;
     }
+
+    // Tiles outside the patched region were never touched, so their pixels are
+    // valid for the new revision exactly as a buildGpuTileLayers() pass would
+    // have stamped them. Advancing them keeps the next patch from having to
+    // rebuild them.
+    for (auto it = m_gpuTiles.begin(); it != m_gpuTiles.end(); ++it) {
+        GpuTileEntry& entry = it.value();
+        if (entry.pageIndex != pageIndex || entry.pageRevision == newRevision
+            || entry.pageLocalRect.isNull()) {
+            continue;
+        }
+        if (!entry.pageLocalRect.intersects(patchedRect)) {
+            entry.pageRevision = newRevision;
+        }
+    }
+
     // Refresh the cached layer list. Only layers whose textureGroup names a
     // patched tile change; every other layer keeps its QSG node and cached
     // texture, so the render thread has nothing new to upload for them. Work on
     // a shallow copy and swap it in, matching how a full rebuild publishes its
     // list, so a scene-graph sync never sees a half-mutated vector.
-    QSet<QString> pending(patchedTiles.begin(), patchedTiles.end());
     QVector<GpuBackgroundLayer> updated = m_gpuFrameLayers;
     for (GpuBackgroundLayer& layer : updated) {
         if (layer.kind != GpuBackgroundLayer::Kind::Texture
             || layer.textureGroup.isEmpty()
-            || !pending.contains(layer.textureGroup)) {
+            || !patchedSet.contains(layer.textureGroup)) {
             continue;
         }
         auto it = m_gpuTiles.find(layer.textureGroup);
@@ -3952,15 +4005,11 @@ void DocumentViewport::publishGpuTilePatches(Page* page, int pageIndex,
         }
         layer.image = it->image;
         layer.textureKey = it->textureKey;
-        pending.remove(layer.textureGroup);
-        if (pending.isEmpty()) {
-            break;
-        }
     }
     m_gpuFrameLayers = updated;
     // The cached layers now reflect the page's new revision. paintEvent()
     // verifies the structural signature still matches before trusting them.
-    m_gpuFramePageRevisions.insert(pageIndex, page->contentRevision);
+    m_gpuFramePageRevisions.insert(pageIndex, newRevision);
 }
 
 bool DocumentViewport::gpuTileContentUsable() const
@@ -4172,6 +4221,7 @@ void DocumentViewport::clearGpuTiles()
     m_gpuFrameLayersValid = false;
     m_gpuSceneSignatureValid = false;
     m_gpuSceneDirty = true;
+    m_gpuTilePatchedDirty.clear();
 }
 
 void DocumentViewport::evictGpuTiles(quint64 frameSerial)
@@ -9480,7 +9530,7 @@ void DocumentViewport::finishStroke()
                 page, m_activeDrawingPage, m_currentStroke, previousRevision);
 
             m_document->markPageDirtyRect(m_activeDrawingPage, strokeDirty);
-            publishGpuTilePatches(page, m_activeDrawingPage, patchedTiles);
+            publishGpuTilePatches(page, m_activeDrawingPage, strokeDirty, patchedTiles);
             
             // Push to undo stack
             pushPageStrokeUndo(m_activeDrawingPage, UndoAction::AddStroke, m_currentStroke, page->activeLayerIndex);
@@ -9840,7 +9890,7 @@ void DocumentViewport::createStraightLineStroke(const QPointF& start, const QPoi
         const QVector<QString> patchedTiles = appendStrokeIntoGpuTiles(
             page, m_straightLinePageIndex, stroke, previousRevision);
         m_document->markPageDirtyRect(m_straightLinePageIndex, strokeDirty);
-        publishGpuTilePatches(page, m_straightLinePageIndex, patchedTiles);
+        publishGpuTilePatches(page, m_straightLinePageIndex, strokeDirty, patchedTiles);
         
         // Push to undo stack (same pattern as finishStroke)
         pushPageStrokeUndo(m_straightLinePageIndex, UndoAction::AddStroke, stroke, page->activeLayerIndex);
@@ -21599,7 +21649,7 @@ void DocumentViewport::eraseAt(const PointerEvent& pe)
             const QVector<QString> patchedTiles = patchGpuTilesWithPageContent(
                 page, pe.pageHit.pageIndex, eraseInk, previousRevision);
             m_document->markPageDirtyRect(pe.pageHit.pageIndex, eraseInk);
-            publishGpuTilePatches(page, pe.pageHit.pageIndex, patchedTiles);
+            publishGpuTilePatches(page, pe.pageHit.pageIndex, eraseInk, patchedTiles);
         }
     }
     
@@ -21752,7 +21802,7 @@ void DocumentViewport::erasePartialAt(const PointerEvent& pe)
     }
     finishEraserCuts(cutTargets, pagedDirtyLocal.isNull() ? nullptr : &pagedDirtyLocal);
     if (pagedPatchPage) {
-        publishGpuTilePatches(pagedPatchPage, pageIndex, patchedTiles);
+        publishGpuTilePatches(pagedPatchPage, pageIndex, pagedDirtyLocal, patchedTiles);
     }
     // One undo entry per pass comes from the snapshot diff in
     // commitEraserGesture(); recording each move here would bury the history
@@ -22993,7 +23043,7 @@ void DocumentViewport::markGpuAwareSegDirty(const UndoAction::StrokeSegment& seg
     }
     m_document->markPageDirtyRect(seg.pageIndex, dirty);
     if (page) {
-        publishGpuTilePatches(page, seg.pageIndex, patched);
+        publishGpuTilePatches(page, seg.pageIndex, dirty, patched);
     }
 }
 

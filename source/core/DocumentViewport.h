@@ -5868,6 +5868,7 @@ private:
     /// instead of rebuilding every layer (the old path rebuilt the whole scene
     /// on each erase that touched a tile).
     void publishGpuTilePatches(Page* page, int pageIndex,
+                               const QRectF& pageLocalDirty,
                                const QVector<QString>& patchedTiles);
     /// Give `entry.image` a tight, privately owned buffer before in-place
     /// painting (copies existing pixels through the raster pool so the edit
@@ -5909,6 +5910,11 @@ private:
     /// page patched in place has its entry advanced by publishGpuTilePatches;
     /// any other revision change makes paintEvent fall back to a full build.
     QHash<int, quint64> m_gpuFramePageRevisions;
+    /// Page index -> union of page-local regions patched into tiles since the
+    /// last full build. Compared against Page::gpuDirtyRect so a publish only
+    /// advances the scene cache when every change since the build was patched
+    /// into tiles (no unpatched edit hiding behind the cached layers).
+    QHash<int, QRectF> m_gpuTilePatchedDirty;
     quint64 m_gpuDiagPaintEvents = 0;
     quint64 m_gpuDiagOverlayPaints = 0;
     std::atomic<quint64> m_gpuDiagFramesSwapped{0};

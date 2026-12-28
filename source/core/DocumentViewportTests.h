@@ -8434,9 +8434,10 @@ public:
 
         // A tile patch assigns a new texture key, then the page revision is
         // bumped and published.
+        const QRectF erased(60.0, 120.0, 120.0, 60.0);
         tileIt->textureKey = oldTexture + QStringLiteral(":patched");
-        doc->markPageDirtyRect(0, QRectF(60.0, 120.0, 120.0, 60.0));
-        viewport.publishGpuTilePatches(page, 0, QVector<QString>{patchedTile});
+        doc->markPageDirtyRect(0, erased);
+        viewport.publishGpuTilePatches(page, 0, erased, QVector<QString>{patchedTile});
 
         if (viewport.m_gpuFrameLayers.first().textureKey != tileIt->textureKey) {
             return fail("publish did not refresh the cached layer texture key");
@@ -8448,15 +8449,26 @@ public:
             return fail("patched tile revision was not accepted as cached");
         }
 
-        // Any page edit not patched into the layers must force a rebuild.
-        doc->markPageDirty(0);
+        // Any page edit that was not patched into the layers must force a
+        // rebuild.
+        doc->markPageDirtyRect(0, QRectF(400.0, 400.0, 8.0, 8.0));
         if (viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
             return fail("unpatched page edit kept the cached scene layers");
         }
-        // Publishing again re-validates; a structural change (zoom) does not.
-        viewport.publishGpuTilePatches(page, 0, QVector<QString>{patchedTile});
+
+        // After a rebuild consumed the dirty hint and re-baked the cache, it is
+        // trusted again; a structural change (zoom) still forces a rebuild.
+        page->gpuDirtyAll = false;
+        page->gpuDirtyRectValid = false;
+        page->gpuDirtyRect = QRectF();
+        viewport.m_gpuTilePatchedDirty.clear();
+        viewport.m_gpuSceneDirty = false;
+        viewport.m_gpuFrameLayersDpr = dpr;
+        viewport.m_gpuSceneSignature = viewport.computeGpuSceneSignature(dpr);
+        viewport.m_gpuFrameLayersSignature = viewport.m_gpuSceneSignature;
+        viewport.noteGpuSceneBuilt(dpr);
         if (!viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
-            return fail("publish did not re-validate the cache");
+            return fail("fresh build state was not considered current");
         }
         viewport.setZoomLevel(2.0);
         if (viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
