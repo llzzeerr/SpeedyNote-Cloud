@@ -43,6 +43,13 @@ struct GpuBackgroundLayer {
     /// Stable cache identity for a texture. Must change when the pixels change.
     QString textureKey;
 
+    /// Optional source sub-rectangle of `pixmap`/`image`, in texture pixels.
+    /// Empty means the whole texture is stretched into `rect` (legacy).
+    /// PDF pages with margins or inserted blank bands emit one layer per
+    /// vertical slice, each sharing the same textureKey but sampling its own
+    /// source slice so the texture is uploaded once.
+    QRectF sourceRect;
+
     /// Optional identity of the logical image a texture represents (e.g. one
     /// document tile). When a newer key for the same group arrives, the item
     /// drops the stale upload immediately instead of letting it sit in the

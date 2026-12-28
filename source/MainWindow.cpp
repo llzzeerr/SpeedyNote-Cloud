@@ -2661,10 +2661,15 @@ void MainWindow::connectViewportScrollSignals(DocumentViewport* viewport) {
         }
     });
 
-    m_toolChangedConn = connect(viewport, &DocumentViewport::toolChanged, this, [this](ToolType tool) {
+    m_toolChangedConn = connect(viewport, &DocumentViewport::toolChanged, this, [this, viewport](ToolType tool) {
         // Update toolbar to show correct button selected
         if (m_toolbar) {
             m_toolbar->setCurrentTool(tool);
+        }
+        // Switching tools also leaves PDF blank-band editing mode.
+        if (m_pagePanelActionBar && viewport == currentViewport()
+            && !viewport->pdfGapEditMode()) {
+            m_pagePanelActionBar->setPdfGapEditChecked(false);
         }
         
         // Update action bar container for tool context
@@ -8491,6 +8496,14 @@ void MainWindow::setupPagePanelActionBar()
 
     connect(m_pagePanelActionBar, &PagePanelActionBar::addPdfMarginsClicked,
             this, &MainWindow::setPdfCanvasMargins);
+
+    // PDF blank-band editing mode: click inserts, drag resizes, right-click deletes.
+    connect(m_pagePanelActionBar, &PagePanelActionBar::pdfGapsEditToggled,
+            this, [this](bool enabled) {
+        if (DocumentViewport* vp = currentViewport()) {
+            vp->setPdfGapEditMode(enabled);
+        }
+    });
     
     // Delete Page (first click): Store index, wait for confirmation
     // BUG-PG-002 FIX: Defer deletion until 5-second timer expires

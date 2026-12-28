@@ -1056,6 +1056,12 @@ void DocumentViewport::setCurrentTool(ToolType tool)
 
     ToolType previousTool = m_currentTool;
     m_currentTool = tool;
+
+    // Leaving the current tool also leaves PDF blank-band editing mode (the
+    // toggle is re-armed by clicking the band button again).
+    if (m_pdfGapEditMode && tool != previousTool) {
+        setPdfGapEditMode(false);
+    }
     
     // CR-2B-1: Disable straight line mode when switching to Eraser or Lasso
     // (straight lines only work with Pen and Marker)
@@ -3689,19 +3695,42 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuBackgroundLayers(qreal dpr
                     const qreal dpi = effectivePdfDpi();
                     QPixmap pdfPixmap = resolveGpuPdfPixmap(page, dpi);
                     if (!pdfPixmap.isNull()) {
-                        const QRectF targetLocal = page->hasPdfMargins()
-                            ? page->pdfContentRect() : pageLocal;
-                        GpuBackgroundLayer layer;
-                        layer.kind = GpuBackgroundLayer::Kind::Texture;
-                        layer.rect = mapPageRect(targetLocal);
-                        layer.pixmap = pdfPixmap;
-                        layer.textureKey = QStringLiteral("pdf:%1:%2:%3:%4:%5")
+                        const QString textureKey = QStringLiteral("pdf:%1:%2:%3:%4:%5")
                             .arg(page->pdfSourceId)
                             .arg(page->pdfPageNumber)
                             .arg(dpi, 0, 'f', 2)
                             .arg(m_isDarkMode ? 1 : 0)
                             .arg(QString::number(pdfPixmap.cacheKey()));
-                        layers.append(layer);
+                        if (page->hasPdfMargins() || page->hasPdfGaps()) {
+                            const QRectF base = page->pdfBaseRect();
+                            const qreal pixW = pdfPixmap.width();
+                            const qreal pixH = pdfPixmap.height();
+                            const QVector<Page::PdfSegment> segments = page->pdfSegments();
+                            for (const Page::PdfSegment& seg : segments) {
+                                const QRectF src(
+                                    seg.pdfRect.x() / base.width() * pixW,
+                                    seg.pdfRect.y() / base.height() * pixH,
+                                    seg.pdfRect.width() / base.width() * pixW,
+                                    seg.pdfRect.height() / base.height() * pixH);
+                                if (src.width() <= 0.0 || src.height() <= 0.0) continue;
+                                GpuBackgroundLayer layer;
+                                layer.kind = GpuBackgroundLayer::Kind::Texture;
+                                layer.rect = mapPageRect(seg.pageRect);
+                                layer.pixmap = pdfPixmap;
+                                layer.sourceRect = src;
+                                layer.textureKey = textureKey;
+                                layer.textureGroup = textureKey;
+                                layers.append(layer);
+                            }
+                        } else {
+                            const QRectF targetLocal = pageLocal;
+                            GpuBackgroundLayer layer;
+                            layer.kind = GpuBackgroundLayer::Kind::Texture;
+                            layer.rect = mapPageRect(targetLocal);
+                            layer.pixmap = pdfPixmap;
+                            layer.textureKey = textureKey;
+                            layers.append(layer);
+                        }
                     }
                 }
                 break;
@@ -3823,6 +3852,11 @@ quint64 DocumentViewport::computeGpuSceneStructuralSignature(qreal dpr)
                 gpuSignatureMix(hash, gpuSignatureReal(content.y()));
                 gpuSignatureMix(hash, gpuSignatureReal(content.width()));
                 gpuSignatureMix(hash, gpuSignatureReal(content.height()));
+                gpuSignatureMix(hash, quint64(page->pdfGaps.size()));
+                for (const Page::PdfGap& gap : page->pdfGaps) {
+                    gpuSignatureMix(hash, gpuSignatureReal(gap.y));
+                    gpuSignatureMix(hash, gpuSignatureReal(gap.height));
+                }
                 QPixmap pdfPixmap = resolveGpuPdfPixmap(page, effectivePdfDpi());
                 gpuSignatureMix(hash, quint64(pdfPixmap.cacheKey()));
                 gpuSignatureMix(hash, pdfPixmap.isNull() ? 1u : 0u);
@@ -5439,6 +5473,11 @@ void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,
     if (!m_isDrawing || !isPartialUpdate) {
         drawEraserCursor(painter);
     }
+
+    // PDF blank-band editing overlay (insert/drag/delete bands)
+    if (m_pdfGapEditMode) {
+        drawPdfGapEditOverlay(painter);
+    }
     
     // Plan D2: cross-document page-transfer drop insertion indicator.
     if (m_dropIndicatorActive && !m_dropIndicatorLine.isNull()) {
@@ -5794,6 +5833,66 @@ void DocumentViewport::mousePressEvent(QMouseEvent* event)
 {
     m_contextMenuObjectId.clear();
 
+    // PDF blank-band editing: click inserts, drag resizes, right-click removes,
+    // Shift-click inserts on every PDF page with the same layout.
+    if (m_pdfGapEditMode && m_document && !m_document->isEdgeless()
+        && (event->button() == Qt::LeftButton || event->button() == Qt::RightButton)) {
+        const PageHit hit = viewportToPage(SN_MOUSE_POS(event));
+        if (!hit.valid()) {
+            event->accept();
+            return;
+        }
+        Page* page = m_document->page(hit.pageIndex);
+        if (!page || page->backgroundType != Page::BackgroundType::PDF) {
+            event->accept();
+            return;
+        }
+        const int gapIdx = pdfGapAtPagePoint(hit.pageIndex, hit.pagePoint);
+        if (event->button() == Qt::RightButton) {
+            if (gapIdx >= 0) {
+                removePdfGap(hit.pageIndex, gapIdx);
+            }
+            event->accept();
+            return;
+        }
+        if (gapIdx >= 0) {
+            m_pdfGapDragPage = hit.pageIndex;
+            m_pdfGapDragIndex = gapIdx;
+            m_pdfGapDragStartHeight = page->pdfGaps[gapIdx].height;
+            m_pdfGapDragCurrentHeight = m_pdfGapDragStartHeight;
+            m_pdfGapDragStartY = hit.pagePoint.y();
+            m_pdfGapDragBeforeJson = page->toJson();
+            event->accept();
+            return;
+        }
+        // Empty part of a PDF page: insert a band at the clicked PDF y.
+        const qreal pdfY = qBound<qreal>(
+            0.0, page->pageYToPdfY(hit.pagePoint.y()),
+            page->pdfBaseRect().height());
+        constexpr qreal kDefaultGapHeight = 100.0;
+        if (event->modifiers() & Qt::ShiftModifier) {
+            const QSizeF ref = page->pdfBaseRect().size();
+            QList<int> targets;
+            for (int i = 0; i < m_document->pageCount(); ++i) {
+                Page* p = m_document->page(i);
+                if (!p || p->backgroundType != Page::BackgroundType::PDF
+                    || p->pdfPageNumber < 0) {
+                    continue;
+                }
+                const QSizeF bs = p->pdfBaseRect().size();
+                if (qFuzzyCompare(bs.width() + 1.0, ref.width() + 1.0)
+                    && qFuzzyCompare(bs.height() + 1.0, ref.height() + 1.0)) {
+                    targets.append(i);
+                }
+            }
+            insertPdfGapOnPages(targets, pdfY, kDefaultGapHeight);
+        } else {
+            insertPdfGap(hit.pageIndex, pdfY, kDefaultGapHeight);
+        }
+        event->accept();
+        return;
+    }
+
     // A right-press on the box being edited is asking for that editor's text
     // menu. It has to be recognised before the outside-click commit below,
     // which would otherwise dismiss the editor the menu belongs to. The editor
@@ -5886,6 +5985,40 @@ void DocumentViewport::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     
+    // PDF blank-band drag: dragging a band changes its height live; the
+    // undo entry is committed once on release.
+    if (m_pdfGapDragPage >= 0 && m_pdfGapDragIndex >= 0) {
+        const QPointF local =
+            viewportToDocument(SN_MOUSE_POS(event)) - pagePosition(m_pdfGapDragPage);
+        const qreal delta = local.y() - m_pdfGapDragStartY;
+        const qreal newHeight =
+            qBound<qreal>(8.0, m_pdfGapDragStartHeight + delta, 4096.0);
+        if (!qFuzzyCompare(newHeight + 1.0, m_pdfGapDragCurrentHeight + 1.0)
+            && applyPdfGapHeightRaw(m_pdfGapDragPage, m_pdfGapDragIndex, newHeight)) {
+            m_pdfGapDragCurrentHeight = newHeight;
+        }
+        event->accept();
+        return;
+    }
+
+    // PDF blank-band edit mode hover: drag cursor over bands, crosshair on pages.
+    if (m_pdfGapEditMode && m_document && !m_document->isEdgeless()
+        && !pointerOverViewportWidget(SN_MOUSE_POS(event))) {
+        const PageHit hit = viewportToPage(SN_MOUSE_POS(event));
+        if (hit.valid()) {
+            const int gi = pdfGapAtPagePoint(hit.pageIndex, hit.pagePoint);
+            if (gi >= 0) {
+                setCursor(Qt::SizeVerCursor);
+            } else {
+                setCursor(Qt::CrossCursor);
+            }
+        } else {
+            setCursor(Qt::ArrowCursor);
+        }
+        event->accept();
+        return;
+    }
+
     // CRITICAL: Reject touch-synthesized mouse events
     if (event->source() == Qt::MouseEventSynthesizedBySystem ||
         event->source() == Qt::MouseEventSynthesizedByQt) {
@@ -5971,6 +6104,25 @@ void DocumentViewport::mouseMoveEvent(QMouseEvent* event)
 
 void DocumentViewport::mouseReleaseEvent(QMouseEvent* event)
 {
+    // Finish a PDF blank-band drag and commit one undo entry for the resize.
+    if (m_pdfGapDragPage >= 0 && m_pdfGapDragIndex >= 0) {
+        const int dragPage = m_pdfGapDragPage;
+        const qreal startHeight = m_pdfGapDragStartHeight;
+        const qreal currentHeight = m_pdfGapDragCurrentHeight;
+        const QJsonObject before = m_pdfGapDragBeforeJson;
+        m_pdfGapDragPage = -1;
+        m_pdfGapDragIndex = -1;
+        m_pdfGapDragBeforeJson = QJsonObject();
+        if (event->button() == Qt::LeftButton && m_document
+            && !qFuzzyCompare(startHeight + 1.0, currentHeight + 1.0)) {
+            pushPdfGapsUndoFromSnapshots({qMakePair(dragPage, before)}, dragPage);
+            emit pageModified(dragPage);
+        }
+        update();
+        event->accept();
+        return;
+    }
+
     // Middle mouse pan release
     if (event->button() == Qt::MiddleButton && m_isMiddleMousePanning) {
         endPanGesture();
@@ -22790,6 +22942,327 @@ bool DocumentViewport::setPdfCanvasMargins(int pageIndex, qreal left, qreal top,
     return true;
 }
 
+// ============================================================================
+// PDF blank bands (inserted white horizontal gaps inside a PDF page)
+// ============================================================================
+
+namespace {
+
+/// Shift every stroke point and object whose vertical position lies at or
+/// below `boundaryPageY` by `delta` logical pixels.
+void shiftPdfPageContentBelow(Page* page, qreal boundaryPageY, qreal delta)
+{
+    if (!page || qFuzzyIsNull(delta)) return;
+    for (auto& layerPtr : page->vectorLayers) {
+        if (!layerPtr) continue;
+        bool layerChanged = false;
+        for (VectorStroke& stroke : layerPtr->strokes()) {
+            bool strokeChanged = false;
+            for (StrokePoint& pt : stroke.points) {
+                if (pt.pos.y() >= boundaryPageY) {
+                    pt.pos.y() += delta;
+                    strokeChanged = true;
+                }
+            }
+            if (strokeChanged) {
+                stroke.updateBoundingBox();
+                layerChanged = true;
+            }
+        }
+        if (layerChanged) {
+            layerPtr->releaseStrokeCache();
+        }
+    }
+    for (auto& obj : page->objects) {
+        if (!obj) continue;
+        const qreal centerY = obj->position.y() + obj->size.height() * 0.5;
+        if (centerY >= boundaryPageY) {
+            obj->position.y() += delta;
+        }
+    }
+}
+
+} // namespace
+
+QVector<Page::PdfGap> DocumentViewport::pdfGaps(int pageIndex) const
+{
+    if (!m_document) return {};
+    const Page* p = m_document->page(pageIndex);
+    return (p && p->backgroundType == Page::BackgroundType::PDF)
+        ? p->pdfGaps : QVector<Page::PdfGap>();
+}
+
+bool DocumentViewport::insertPdfGap(int pageIndex, qreal pdfY, qreal height)
+{
+    return insertPdfGapOnPages(QList<int>{pageIndex}, pdfY, height);
+}
+
+bool DocumentViewport::insertPdfGapOnPages(const QList<int>& pageIndexes,
+                                           qreal pdfY, qreal height)
+{
+    if (!m_document || m_document->isEdgeless()) return false;
+    if (!std::isfinite(pdfY) || !std::isfinite(height)) return false;
+    if (height <= 0.0) return false;
+    const qreal h = qMin<qreal>(height, 4096.0);
+
+    QSet<int> seen;
+    QSizeF referenceBase;
+    bool haveReference = false;
+    QVector<QPair<int, QJsonObject>> befores;
+
+    for (int idx : pageIndexes) {
+        if (seen.contains(idx)) continue;
+        seen.insert(idx);
+        if (idx < 0 || idx >= m_document->pageCount()) continue;
+        Page* page = m_document->page(idx);
+        if (!page || page->backgroundType != Page::BackgroundType::PDF
+            || page->pdfPageNumber < 0) {
+            continue;
+        }
+        const QSizeF baseSize = page->pdfBaseRect().size();
+        if (!haveReference) {
+            referenceBase = baseSize;
+            haveReference = true;
+        } else if (!qFuzzyCompare(baseSize.width() + 1.0, referenceBase.width() + 1.0)
+                   || !qFuzzyCompare(baseSize.height() + 1.0, referenceBase.height() + 1.0)) {
+            // Multi-page batch only applies to pages sharing the same PDF layout.
+            continue;
+        }
+
+        const qreal y = qBound<qreal>(0.0, pdfY, baseSize.height());
+        // Boundary in the CURRENT page mapping: every note at or below this
+        // line belongs to the PDF content that is pushed down by the new band.
+        const qreal boundary = page->pdfYToPageY(y);
+        befores.append(qMakePair(idx, page->toJson()));
+
+        int insertAt = 0;
+        while (insertAt < page->pdfGaps.size()
+               && page->pdfGaps[insertAt].y <= y) {
+            ++insertAt;
+        }
+        Page::PdfGap gap;
+        gap.y = y;
+        gap.height = h;
+        page->pdfGaps.insert(insertAt, gap);
+
+        shiftPdfPageContentBelow(page, boundary, h);
+        const QSizeF newSize(page->size.width(), page->size.height() + h);
+        m_document->setPageSize(idx, newSize);
+        page->modified = true;
+        page->ocrDirty = true;
+        m_document->markPageDirty(idx);
+        m_ocrDirtyPages.insert(idx);
+    }
+
+    if (befores.isEmpty()) return false;
+
+    invalidatePageLayoutCache();
+    for (const auto& entry : befores) {
+        emit pageModified(entry.first);
+    }
+    pushPdfGapsUndoFromSnapshots(befores, befores.first().first);
+    update();
+    return true;
+}
+
+bool DocumentViewport::applyPdfGapHeightRaw(int pageIndex, int gapIndex, qreal newHeight)
+{
+    if (!m_document || m_document->isEdgeless()) return false;
+    Page* page = m_document->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF) return false;
+    if (gapIndex < 0 || gapIndex >= page->pdfGaps.size()) return false;
+    if (!std::isfinite(newHeight)) return false;
+    const qreal clamped = qBound<qreal>(1.0, newHeight, 4096.0);
+    const qreal oldHeight = page->pdfGaps[gapIndex].height;
+    const qreal delta = clamped - oldHeight;
+    if (qFuzzyIsNull(delta)) return false;
+
+    // Bottom edge of this band in the current mapping. Anything at or below
+    // it moves with the band's bottom edge.
+    qreal bandTop = page->pdfMargins.top();
+    qreal prevY = 0.0;
+    for (int i = 0; i <= gapIndex; ++i) {
+        const Page::PdfGap& g = page->pdfGaps[i];
+        bandTop += qMax<qreal>(0.0, g.y - prevY);
+        if (i == gapIndex) {
+            break;
+        }
+        bandTop += qMax<qreal>(0.0, g.height);
+        prevY = g.y;
+    }
+    const qreal boundary = bandTop + oldHeight;
+
+    shiftPdfPageContentBelow(page, boundary, delta);
+    page->pdfGaps[gapIndex].height = clamped;
+    const QSizeF newSize(page->size.width(), page->size.height() + delta);
+    m_document->setPageSize(pageIndex, newSize);
+    page->modified = true;
+    page->ocrDirty = true;
+    m_document->markPageDirty(pageIndex);
+    m_ocrDirtyPages.insert(pageIndex);
+    invalidatePageLayoutCache();
+    update();
+    return true;
+}
+
+bool DocumentViewport::setPdfGapHeight(int pageIndex, int gapIndex, qreal height)
+{
+    if (!m_document || m_document->isEdgeless()) return false;
+    Page* page = m_document->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF
+        || gapIndex < 0 || gapIndex >= page->pdfGaps.size()) {
+        return false;
+    }
+    const QJsonObject before = page->toJson();
+    if (!applyPdfGapHeightRaw(pageIndex, gapIndex, height)) {
+        return false;
+    }
+    pushPdfGapsUndoFromSnapshots({qMakePair(pageIndex, before)}, pageIndex);
+    emit pageModified(pageIndex);
+    return true;
+}
+
+bool DocumentViewport::removePdfGap(int pageIndex, int gapIndex)
+{
+    if (!m_document || m_document->isEdgeless()) return false;
+    Page* page = m_document->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF
+        || gapIndex < 0 || gapIndex >= page->pdfGaps.size()) {
+        return false;
+    }
+    const Page::PdfGap gap = page->pdfGaps[gapIndex];
+    const qreal oldHeight = qMax<qreal>(0.0, gap.height);
+    const QJsonObject before = page->toJson();
+
+    qreal bandTop = page->pdfMargins.top();
+    qreal prevY = 0.0;
+    for (int i = 0; i <= gapIndex; ++i) {
+        const Page::PdfGap& g = page->pdfGaps[i];
+        bandTop += qMax<qreal>(0.0, g.y - prevY);
+        if (i == gapIndex) {
+            break;
+        }
+        bandTop += qMax<qreal>(0.0, g.height);
+        prevY = g.y;
+    }
+    const qreal boundary = bandTop + oldHeight;
+
+    shiftPdfPageContentBelow(page, boundary, -oldHeight);
+    page->pdfGaps.removeAt(gapIndex);
+    const QSizeF newSize(page->size.width(),
+                         qMax<qreal>(1.0, page->size.height() - oldHeight));
+    m_document->setPageSize(pageIndex, newSize);
+    page->modified = true;
+    page->ocrDirty = true;
+    m_document->markPageDirty(pageIndex);
+    m_ocrDirtyPages.insert(pageIndex);
+    invalidatePageLayoutCache();
+    pushPdfGapsUndoFromSnapshots({qMakePair(pageIndex, before)}, pageIndex);
+    emit pageModified(pageIndex);
+    update();
+    return true;
+}
+
+void DocumentViewport::pushPdfGapsUndoFromSnapshots(
+    const QVector<QPair<int, QJsonObject>>& befores, int focusPageIndex)
+{
+    if (!m_document || befores.isEmpty()) return;
+    UndoAction action;
+    action.type = UndoAction::PageGapsChange;
+    action.pageGapsChange.focusPageIndex =
+        focusPageIndex >= 0 ? focusPageIndex : befores.first().first;
+    for (const auto& entry : befores) {
+        Page* page = m_document->page(entry.first);
+        if (!page) continue;
+        UndoAction::PageMarginsSnapshot snap;
+        snap.pageIndex = entry.first;
+        snap.before = entry.second;
+        snap.after = page->toJson();
+        action.pageGapsChange.pages.append(snap);
+    }
+    if (!action.pageGapsChange.pages.isEmpty()) {
+        pushUndoAction(action);
+    }
+}
+
+void DocumentViewport::setPdfGapEditMode(bool enabled)
+{
+    if (m_pdfGapEditMode == enabled) return;
+    m_pdfGapEditMode = enabled;
+    if (!enabled) {
+        m_pdfGapDragPage = -1;
+        m_pdfGapDragIndex = -1;
+        m_pdfGapDragBeforeJson = QJsonObject();
+        updateHighlighterCursor();
+    } else {
+        setCursor(Qt::CrossCursor);
+    }
+    update();
+}
+
+int DocumentViewport::pdfGapAtPagePoint(int pageIndex, const QPointF& pagePoint) const
+{
+    if (!m_document) return -1;
+    const Page* page = m_document->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF) return -1;
+    if (pagePoint.x() < 0.0 || pagePoint.x() > page->size.width()) return -1;
+    qreal bandTop = page->pdfMargins.top();
+    qreal prevY = 0.0;
+    for (int i = 0; i < page->pdfGaps.size(); ++i) {
+        const Page::PdfGap& g = page->pdfGaps[i];
+        bandTop += qMax<qreal>(0.0, g.y - prevY);
+        const qreal bandBottom = bandTop + qMax<qreal>(0.0, g.height);
+        if (pagePoint.y() >= bandTop && pagePoint.y() <= bandBottom) {
+            return i;
+        }
+        bandTop = bandBottom;
+        prevY = g.y;
+    }
+    return -1;
+}
+
+void DocumentViewport::drawPdfGapEditOverlay(QPainter& painter)
+{
+    if (!m_pdfGapEditMode || !m_document || m_document->isEdgeless()) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QVector<int> visible = visiblePages();
+    for (int pageIdx : visible) {
+        Page* page = m_document->page(pageIdx);
+        if (!page || page->backgroundType != Page::BackgroundType::PDF
+            || page->pdfGaps.isEmpty()) {
+            continue;
+        }
+        qreal bandTop = page->pdfMargins.top();
+        qreal prevY = 0.0;
+        for (int gi = 0; gi < page->pdfGaps.size(); ++gi) {
+            const Page::PdfGap& g = page->pdfGaps[gi];
+            bandTop += qMax<qreal>(0.0, g.y - prevY);
+            const qreal bandBottom = bandTop + qMax<qreal>(0.0, g.height);
+            const QPointF vpTopLeft = pageToViewport(
+                pageIdx, QPointF(0.0, bandTop));
+            const QPointF vpBottomRight = pageToViewport(
+                pageIdx, QPointF(page->size.width(), bandBottom));
+            const QRectF vpRect = QRectF(vpTopLeft, vpBottomRight).normalized();
+            const bool active = (m_pdfGapDragPage == pageIdx && m_pdfGapDragIndex == gi);
+            painter.fillRect(vpRect, active ? QColor(0, 122, 255, 80)
+                                            : QColor(0, 122, 255, 40));
+            QPen pen(QColor(0, 122, 255), 1.5, Qt::DashLine);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(vpRect);
+            // Bottom edge is the drag handle.
+            QPen handlePen(QColor(0, 100, 220), 3.0, Qt::SolidLine);
+            painter.setPen(handlePen);
+            painter.drawLine(QPointF(vpRect.left(), vpRect.bottom()),
+                             QPointF(vpRect.right(), vpRect.bottom()));
+            bandTop = bandBottom;
+            prevY = g.y;
+        }
+    }
+    painter.restore();
+}
+
 bool DocumentViewport::deletePagesWithUndo(const QList<int>& indices)
 {
     if (!m_document || indices.isEmpty()) {
@@ -23213,6 +23686,26 @@ void DocumentViewport::undo()
         emit undoAvailableChanged(canUndo());
         emit redoAvailableChanged(canRedo());
         emit pageStructureChangedByUndo(qBound(0, action.focusPageIndex, m_document->pageCount() - 1));
+        return;
+    }
+
+    if (action.type == UndoAction::PageGapsChange) {
+        const auto& gaps = action.pageGapsChange;
+        for (const auto& snap : gaps.pages) {
+            if (m_document->replacePageFromSnapshot(snap.pageIndex, snap.before)) {
+                invalidatePageLayoutCache();
+                m_ocrDirtyPages.insert(snap.pageIndex);
+            }
+        }
+        m_redoStack.push(action);
+        emit undoAvailableChanged(canUndo());
+        emit redoAvailableChanged(canRedo());
+        const int focus = gaps.focusPageIndex >= 0
+            ? gaps.focusPageIndex
+            : (gaps.pages.isEmpty() ? 0 : gaps.pages.first().pageIndex);
+        emit pageStructureChangedByUndo(
+            qBound(0, focus, m_document->pageCount() - 1));
+        update();
         return;
     }
 
@@ -23689,6 +24182,26 @@ void DocumentViewport::redo()
         emit redoAvailableChanged(canRedo());
         int focus = snaps.isEmpty() ? action.focusPageIndex : snaps.first().index;
         emit pageStructureChangedByUndo(qBound(0, focus, m_document->pageCount() - 1));
+        return;
+    }
+
+    if (action.type == UndoAction::PageGapsChange) {
+        const auto& gaps = action.pageGapsChange;
+        for (const auto& snap : gaps.pages) {
+            if (m_document->replacePageFromSnapshot(snap.pageIndex, snap.after)) {
+                invalidatePageLayoutCache();
+                m_ocrDirtyPages.insert(snap.pageIndex);
+            }
+        }
+        m_undoStack.push(action);
+        emit undoAvailableChanged(canUndo());
+        emit redoAvailableChanged(canRedo());
+        const int focus = gaps.focusPageIndex >= 0
+            ? gaps.focusPageIndex
+            : (gaps.pages.isEmpty() ? 0 : gaps.pages.first().pageIndex);
+        emit pageStructureChangedByUndo(
+            qBound(0, focus, m_document->pageCount() - 1));
+        update();
         return;
     }
 
@@ -24771,17 +25284,27 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                     }
 
                     if (!pdfPixmap.isNull()) {
-                        if (page->hasPdfMargins()) {
-                            // Blank canvas: keep the PDF at its original size and
-                            // place it inside the margin frame. The surrounding
-                            // margin is plain paper for handwriting, so ink/Latin
-                            // glyphs never get resampled and objects keep their
-                            // page coordinates. When margins are zero the legacy
-                            // full-page stretch below is used unchanged.
-                            const QRectF target = page->pdfContentRect();
-                            painter.drawPixmap(target, pdfPixmap,
-                                               QRectF(0, 0, pdfPixmap.width(),
-                                                      pdfPixmap.height()));
+                        if (page->hasPdfMargins() || page->hasPdfGaps()) {
+                            // Blank canvas margins / inserted blank bands: keep
+                            // the PDF at its natural size and draw each vertical
+                            // slice at its mapped page rect. Ink glyphs are never
+                            // resampled and objects keep their page coordinates.
+                            // Without margins or bands the legacy full-page
+                            // stretch below is used unchanged.
+                            const QRectF base = page->pdfBaseRect();
+                            const qreal pixW = pdfPixmap.width();
+                            const qreal pixH = pdfPixmap.height();
+                            const QVector<Page::PdfSegment> segments = page->pdfSegments();
+                            for (const Page::PdfSegment& seg : segments) {
+                                const QRectF src(
+                                    seg.pdfRect.x() / base.width() * pixW,
+                                    seg.pdfRect.y() / base.height() * pixH,
+                                    seg.pdfRect.width() / base.width() * pixW,
+                                    seg.pdfRect.height() / base.height() * pixH);
+                                if (src.width() > 0.0 && src.height() > 0.0) {
+                                    painter.drawPixmap(seg.pageRect, pdfPixmap, src);
+                                }
+                            }
                         } else {
                             // Legacy: stretch the PDF over the whole page rect.
                             painter.drawPixmap(pageRect.toRect(), pdfPixmap);

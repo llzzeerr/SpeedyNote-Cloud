@@ -18,6 +18,8 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QImage>
+#include <QPainter>
 #include <cassert>
 
 namespace PageTests {
@@ -464,6 +466,166 @@ inline bool testPdfCanvasMargins()
 }
 
 /**
+ * @brief PDF blank bands: piecewise mapping, serialization, legacy output and
+ *        segmented background rendering.
+ */
+inline bool testPdfBlankBands()
+{
+    qDebug() << "\n--- testPdfBlankBands ---";
+
+    // 1. Legacy page must have no bands and omit the key.
+    {
+        auto page = Page::createDefault(QSizeF(200, 300));
+        page->backgroundType = Page::BackgroundType::PDF;
+        page->pdfPageNumber = 0;
+        if (page->hasPdfGaps() || page->hasPdfMargins() || page->pdfYToPageY(50) != 50.0
+            || page->pageYToPdfY(50) != 50.0) {
+            qCritical() << "FAIL: legacy page mapping changed";
+            return false;
+        }
+        if (page->toJson().contains("pdfGaps")) {
+            qCritical() << "FAIL: page without bands still serializes pdfGaps";
+            return false;
+        }
+    }
+
+    // 2. Mapping with margins and two bands (300+120 and 700+80 on a 816x1056 PDF).
+    {
+        auto page = Page::createForPdf(QSizeF(1016, 1456), 0, QString());
+        page->size = QSizeF(1016, 1456);
+        page->pdfMargins = QMarginsF(100, 100, 100, 100);
+        page->pdfGaps = { Page::PdfGap{300.0, 120.0}, Page::PdfGap{700.0, 80.0} };
+
+        if (!qFuzzyCompare(page->pdfGapTotalHeight() + 1.0, 201.0)) {
+            qCritical() << "FAIL: gap total wrong" << page->pdfGapTotalHeight();
+            return false;
+        }
+        const QRectF base = page->pdfBaseRect();
+        if (!qFuzzyCompare(base.left(), 100.0) || !qFuzzyCompare(base.top(), 100.0)
+            || !qFuzzyCompare(base.width(), 816.0)
+            || !qFuzzyCompare(base.height(), 1056.0)) {
+            qCritical() << "FAIL: base rect wrong" << base;
+            return false;
+        }
+        // pdfYToPageY: above band 1, at band 1 seam, between bands, at band 2 seam.
+        if (!qFuzzyCompare(page->pdfYToPageY(200.0) + 1.0, 301.0)
+            || !qFuzzyCompare(page->pdfYToPageY(300.0) + 1.0, 401.0)
+            || !qFuzzyCompare(page->pdfYToPageY(400.0) + 1.0, 621.0)
+            || !qFuzzyCompare(page->pdfYToPageY(800.0) + 1.0, 1101.0)) {
+            qCritical() << "FAIL: pdfYToPageY wrong:"
+                        << page->pdfYToPageY(200.0) << page->pdfYToPageY(300.0)
+                        << page->pdfYToPageY(400.0) << page->pdfYToPageY(800.0);
+            return false;
+        }
+        // Inverse mapping.
+        if (!qFuzzyCompare(page->pageYToPdfY(301.0) + 1.0, 202.0)
+            || !qFuzzyCompare(page->pageYToPdfY(621.0) + 1.0, 402.0)
+            || !qFuzzyCompare(page->pageYToPdfY(1101.0) + 1.0, 802.0)) {
+            qCritical() << "FAIL: pageYToPdfY wrong:"
+                        << page->pageYToPdfY(301.0) << page->pageYToPdfY(621.0)
+                        << page->pageYToPdfY(1101.0);
+            return false;
+        }
+        // A point inside a band maps to the band's seam y.
+        if (!qFuzzyCompare(page->pageYToPdfY(500.0) + 1.0, 301.0)) {
+            qCritical() << "FAIL: point inside band should map to seam, got"
+                        << page->pageYToPdfY(500.0);
+            return false;
+        }
+
+        // Segments: three slices with the bands removed from the page flow.
+        const QVector<Page::PdfSegment> segs = page->pdfSegments();
+        if (segs.size() != 3) {
+            qCritical() << "FAIL: expected 3 segments, got" << segs.size();
+            return false;
+        }
+        if (segs[0].pdfRect != QRectF(0, 0, 816, 300)
+            || segs[0].pageRect != QRectF(100, 100, 816, 300)) {
+            qCritical() << "FAIL: segment 0 wrong" << segs[0].pageRect;
+            return false;
+        }
+        if (segs[1].pdfRect != QRectF(0, 300, 816, 400)
+            || segs[1].pageRect != QRectF(100, 520, 816, 400)) {
+            qCritical() << "FAIL: segment 1 wrong" << segs[1].pageRect;
+            return false;
+        }
+        if (segs[2].pdfRect != QRectF(0, 700, 816, 356)
+            || segs[2].pageRect != QRectF(100, 1000, 816, 356)) {
+            qCritical() << "FAIL: segment 2 wrong" << segs[2].pageRect;
+            return false;
+        }
+
+        // Serialization round-trip.
+        const QJsonObject json = page->toJson();
+        if (!json.contains("pdfGaps")) {
+            qCritical() << "FAIL: pdfGaps not serialized";
+            return false;
+        }
+        auto restored = Page::fromJson(json);
+        if (restored->pdfGaps.size() != 2
+            || !qFuzzyCompare(restored->pdfGaps[0].y + 1.0, 301.0)
+            || !qFuzzyCompare(restored->pdfGaps[0].height + 1.0, 121.0)
+            || !qFuzzyCompare(restored->pdfGaps[1].y + 1.0, 701.0)
+            || !qFuzzyCompare(restored->pdfGaps[1].height + 1.0, 81.0)) {
+            qCritical() << "FAIL: pdfGaps did not survive round-trip";
+            return false;
+        }
+    }
+
+    // 3. Unsorted / invalid entries are sanitized on load and stay sorted.
+    {
+        QJsonObject json;
+        json["width"] = 200;
+        json["height"] = 350;
+        json["backgroundType"] = static_cast<int>(Page::BackgroundType::PDF);
+        json["pdfPageNumber"] = 0;
+        QJsonArray gaps;
+        QJsonObject late; late["y"] = 250; late["height"] = 20;
+        QJsonObject bad;  bad["y"] = 100; bad["height"] = -5;
+        QJsonObject early; early["y"] = 50; early["height"] = 30;
+        gaps.append(late);
+        gaps.append(bad);
+        gaps.append(early);
+        json["pdfGaps"] = gaps;
+        auto page = Page::fromJson(json);
+        if (page->pdfGaps.size() != 2
+            || page->pdfGaps[0].y > page->pdfGaps[1].y) {
+            qCritical() << "FAIL: invalid gap entries not sanitized";
+            return false;
+        }
+    }
+
+    // 4. Background rendering draws the PDF slices and leaves bands blank.
+    {
+        auto page = Page::createForPdf(QSizeF(200, 350), 0, QString());
+        page->size = QSizeF(200, 350);
+        page->pdfGaps = { Page::PdfGap{100.0, 50.0} };
+        QImage canvas(200, 350, QImage::Format_ARGB32_Premultiplied);
+        canvas.fill(Qt::white);
+        QPixmap pdf(50, 75);
+        pdf.fill(Qt::red);
+        QPainter p(&canvas);
+        page->renderBackground(p, &pdf, 1.0);
+        p.end();
+        const QColor above = canvas.pixelColor(100, 50);
+        const QColor inGap = canvas.pixelColor(100, 125);
+        const QColor below = canvas.pixelColor(100, 200);
+        if (above.red() < 200 || above.blue() > 50
+            || below.red() < 200 || below.blue() > 50) {
+            qCritical() << "FAIL: PDF slices not drawn around the band";
+            return false;
+        }
+        if (inGap.red() < 240 || inGap.green() < 240 || inGap.blue() < 240) {
+            qCritical() << "FAIL: blank band not left white" << inGap;
+            return false;
+        }
+    }
+
+    qDebug() << "testPdfBlankBands PASSED";
+    return true;
+}
+
+/**
  * @brief Run all Page tests.
  * @return True if all tests pass.
  */
@@ -485,6 +647,8 @@ inline bool runAllTests()
     qDebug() << "";
 
     allPass &= testPdfCanvasMargins();
+    qDebug() << "";
+    allPass &= testPdfBlankBands();
     qDebug() << "";
     
     // Smoke test for Page::render(). Written to a temporary file and removed

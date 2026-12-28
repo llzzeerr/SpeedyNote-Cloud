@@ -128,6 +128,12 @@ private:
         QString pdfSourcePath;      // Resolved file path used to open the source in the worker
         qreal pdfDpi = 0;
         bool pdfDarkMode = false;
+        /// True when the PDF background has margins or inserted blank bands;
+        /// then it is drawn slice-by-slice using pdfSegments + pdfBaseSize
+        /// instead of stretched over the whole page.
+        bool pdfSegmented = false;
+        QVector<Page::PdfSegment> pdfSegments;
+        QSizeF pdfBaseSize;
         
         // Stroke layers (deep copied)
         QVector<LayerSnapshot> layers;
