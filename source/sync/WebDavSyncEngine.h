@@ -21,6 +21,7 @@
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QSet>
@@ -144,6 +145,10 @@ private:
                                 const QSet<QString>& fileRelPaths,
                                 const QString& extraDir,
                                 std::function<void(bool)> done);
+    /// Create one missing collection; concurrent callers for the same folder
+    /// share the single MKCOL and all resume when it finishes.
+    void ensureDirAsync(const QString& dir, std::function<void(bool)> done);
+    void finishDir(const QString& dir, bool ok);
     QVector<Step> uploadSteps(const QString& remoteDir, const QString& localDir,
                               const QVector<QString>& relPaths,
                               std::shared_ptr<PlanContext> ctx);
@@ -226,6 +231,8 @@ private:
     QList<std::function<void()>> m_slotQueue;
     bool m_pdfDownloadBusy = false;
     QList<std::function<void()>> m_pdfDownloadQueue;
+    QSet<QString> m_creatingDirs;
+    QHash<QString, QList<std::function<void(bool)>>> m_dirWaiters;
 };
 
 }  // namespace Sync

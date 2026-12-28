@@ -389,6 +389,8 @@ void WebDavSyncEngine::start(const WebDavClient::Config& config, Trigger trigger
     m_slotQueue.clear();
     m_pdfDownloadBusy = false;
     m_pdfDownloadQueue.clear();
+    m_creatingDirs.clear();
+    m_dirWaiters.clear();
     m_trigger = trigger;
     m_config = config;
     m_summary = SyncSummary();
@@ -1380,6 +1382,47 @@ void WebDavSyncEngine::downloadMissingPdfs(std::function<void()> done)
     });
 }
 
+void WebDavSyncEngine::ensureDirAsync(const QString& dir, std::function<void(bool)> done)
+{
+    if (m_remoteDirs.contains(dir)) {
+        done(true);
+        return;
+    }
+    auto waitersIt = m_dirWaiters.find(dir);
+    if (waitersIt != m_dirWaiters.end()) {
+        waitersIt->append(std::move(done));
+        return;
+    }
+    m_dirWaiters.insert(dir, {std::move(done)});
+    m_creatingDirs.insert(dir);
+    acquireTransferSlot([this, dir]() {
+        if (m_cancelled || m_completed) {
+            releaseTransferSlot();
+            finishDir(dir, false);
+            return;
+        }
+        m_client->makeCollection(dir, [this, dir](bool ok, const QString& error, int status) {
+            noteHttpStatus(status);
+            if (!ok) {
+                addWarning(error);
+            } else {
+                m_remoteDirs.insert(dir);
+            }
+            releaseTransferSlot();
+            finishDir(dir, ok);
+        });
+    });
+}
+
+void WebDavSyncEngine::finishDir(const QString& dir, bool ok)
+{
+    m_creatingDirs.remove(dir);
+    const QList<std::function<void(bool)>> waiters = m_dirWaiters.take(dir);
+    for (const auto& waiter : waiters) {
+        waiter(ok);
+    }
+}
+
 void WebDavSyncEngine::ensureCollectionsAsync(const QString& remoteDir,
                                              const QSet<QString>& fileRelPaths,
                                              const QString& extraDir,
@@ -1416,6 +1459,11 @@ void WebDavSyncEngine::ensureCollectionsAsync(const QString& remoteDir,
         return;
     }
 
+    struct Level {
+        int pending = 0;
+        bool failed = false;
+        std::function<void()> startNext;
+    };
     auto depths = std::make_shared<QList<int>>(byDepth.keys());
     auto groups = std::make_shared<QMap<int, QStringList>>(byDepth);
     auto index = std::make_shared<int>(0);
@@ -1427,38 +1475,29 @@ void WebDavSyncEngine::ensureCollectionsAsync(const QString& remoteDir,
         }
         const int depth = depths->at((*index)++);
         const QStringList dirs = groups->value(depth);
-        QVector<Step> steps;
-        for (const QString& dir : dirs) {
-            if (m_remoteDirs.contains(dir)) {
-                continue; // another plan created it while this level ran
-            }
-            steps.append([this, dir](std::function<void(bool)> next) {
-                m_client->makeCollection(dir,
-                                         [this, dir, next](bool ok, const QString& error,
-                                                           int status) {
-                    noteHttpStatus(status);
-                    if (!ok) {
-                        addWarning(error);
-                    } else {
-                        m_remoteDirs.insert(dir);
-                    }
-                    next(ok);
-                });
-            });
-        }
-        if (steps.isEmpty()) {
+        // Folders at the same depth are independent, so create them together;
+        // deeper levels wait until their parents exist.
+        auto level = std::make_shared<Level>();
+        level->pending = dirs.size();
+        level->startNext = [nextLevel]() { (*nextLevel)(); };
+        if (dirs.isEmpty()) {
             (*nextLevel)();
             return;
         }
-        // Folders at the same depth are independent, so create them together;
-        // deeper levels wait until their parents exist.
-        runStepsConcurrent(steps, [nextLevel, done](bool ok) {
-            if (!ok) {
-                done(false);
-                return;
-            }
-            (*nextLevel)();
-        });
+        for (const QString& dir : dirs) {
+            ensureDirAsync(dir, [level, done](bool ok) {
+                if (!ok) {
+                    level->failed = true;
+                }
+                if (--level->pending == 0) {
+                    if (level->failed) {
+                        done(false);
+                    } else {
+                        level->startNext();
+                    }
+                }
+            });
+        }
     };
     (*nextLevel)();
 }
@@ -3162,6 +3201,8 @@ void WebDavSyncEngine::complete()
     m_slotQueue.clear();
     m_pdfDownloadBusy = false;
     m_pdfDownloadQueue.clear();
+    m_creatingDirs.clear();
+    m_dirWaiters.clear();
     m_summary.cancelled = m_cancelled;
     m_summary.success = !m_cancelled && m_summary.error.isEmpty();
     appendLog(QStringLiteral(
