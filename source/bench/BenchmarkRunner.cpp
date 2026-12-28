@@ -1011,6 +1011,53 @@ void runWriteSuite(const Fixture& fx, Recorder& rec, Validation& val,
             QStringLiteral("ms"), QVector<double>{eraserCommitMs});
     printGpuDiagDelta("write.eraser", qUtf8Printable(fx.spec.name), diagEraser0, gpuDiagOf(viewport.get()));
 
+    // Partial-eraser sweep: one continuous drag broken into fixed steps. The
+    // per-step samples expose per-erase costs (e.g. a full GPU scene rebuild
+    // after every move) that a single aggregate stroke number would hide.
+    viewport->setEraserMode(DocumentViewport::EraserMode::Partial);
+    viewport->setEraserSize(24.0);
+    pumpEvents();
+    const DocumentViewport::GpuDiagStats diagSweep0 = gpuDiagOf(viewport.get());
+    const quint64 sweepDigestBefore = layerDigest(layer);
+    const int sweepSteps = 16;
+    QVector<QPointF> sweepPath;
+    sweepPath.reserve(sweepSteps + 1);
+    for (int i = 0; i <= sweepSteps; ++i) {
+        const qreal t = qreal(i) / qreal(sweepSteps);
+        sweepPath.append(QPointF(page->size.width() * (0.15 + 0.7 * t),
+                                 page->size.height() * (0.25 + 0.5 * t)));
+    }
+    QVector<double> sweepSamples;
+    QElapsedTimer sweepTimer;
+    sweepTimer.start();
+    sendMouse(viewport.get(), QEvent::MouseButtonPress,
+              vpPoint(sweepPath.first()), Qt::LeftButton, Qt::LeftButton);
+    pumpEvents();
+    for (int i = 1; i < sweepPath.size(); ++i) {
+        sweepTimer.start();
+        sendMouse(viewport.get(), QEvent::MouseMove,
+                  vpPoint(sweepPath[i]), Qt::NoButton, Qt::LeftButton);
+        pumpEvents();
+        sweepSamples.append(sweepTimer.nsecsElapsed() / 1e6);
+    }
+    sweepTimer.start();
+    sendMouse(viewport.get(), QEvent::MouseButtonRelease,
+              vpPoint(sweepPath.last()), Qt::LeftButton, Qt::NoButton);
+    pumpEvents();
+    const double sweepCommitMs = sweepTimer.nsecsElapsed() / 1e6;
+    if (layerDigest(layer) == sweepDigestBefore) {
+        val.warn(QStringLiteral("write: partial eraser sweep did not change strokes"));
+    }
+    rec.add(QStringLiteral("write"), QStringLiteral("eraser.sweep"), fx.spec.name,
+            QStringLiteral("ms"), sweepSamples,
+            QJsonObject{{QStringLiteral("steps"), sweepSteps}});
+    rec.add(QStringLiteral("write"), QStringLiteral("eraser.sweepCommit"), fx.spec.name,
+            QStringLiteral("ms"), QVector<double>{sweepCommitMs});
+    printGpuDiagDelta("write.eraserSweep", qUtf8Printable(fx.spec.name),
+                      diagSweep0, gpuDiagOf(viewport.get()));
+    viewport->setEraserMode(DocumentViewport::EraserMode::Normal);
+    pumpEvents();
+
     viewport.reset();
     pumpEvents();
 }
