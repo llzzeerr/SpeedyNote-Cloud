@@ -16,6 +16,8 @@
 #include "TouchGestureHandler.h"
 // Note: ShortcutManager.h no longer needed here - all shortcuts handled by MainWindow
 #include "MarkdownNote.h"           // Phase M.2: For markdown note creation
+#include "DarkModeUtils.h"
+#include "../ui/ThemeColors.h"
 #include "../ui/MenuPopup.h"
 #include "../pdf/PdfProvider.h"     // Use abstract interface, not concrete impl
 #include "../objects/LinkObject.h"

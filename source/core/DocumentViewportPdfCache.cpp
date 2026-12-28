@@ -12,6 +12,7 @@
 
 #include "DocumentViewport.h"
 #include "ViewportObjectHelpers.h"
+#include "DarkModeUtils.h"
 #include "ObjectConstraints.h"      // Page containment for inserted objects
 #include "TouchGestureHandler.h"
 // Note: ShortcutManager.h no longer needed here - all shortcuts handled by MainWindow
