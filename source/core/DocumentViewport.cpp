@@ -67,6 +67,7 @@ bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include <QAtomicInt>
 #include <QSet>       // For efficient ID lookup in eraseAt
 #include <cstdlib>    // For std::malloc / std::free in the GPU raster pool
+#include <cstring>    // For std::memcpy in makeGpuTileWritable
 #include <mutex>
 #include <QClipboard>     // For clipboard access (O2.4)
 #include <QGuiApplication> // For clipboard access (O2.4)
@@ -4491,6 +4492,56 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
     return layers;
 }
 
+void DocumentViewport::makeGpuTileWritable(GpuTileEntry& entry)
+{
+    if (entry.image.isNull() || entry.image.width() <= 0
+        || entry.image.height() <= 0) {
+        return;
+    }
+    // Already private and tight: QPainter paints it in place and
+    // QSGPlainTexture uploads it without a conversion copy.
+    if (entry.sharedRasterKey == nullptr && entry.image.isDetached()) {
+        return;
+    }
+    const int w = entry.image.width();
+    const int h = entry.image.height();
+    const QImage::Format fmt = entry.image.format();
+    if (fmt != QImage::Format_ARGB32_Premultiplied) {
+        return;
+    }
+    GpuRasterPool::Slot slot = gpuRasterPool().acquire(w, h);
+    if (!slot.data) {
+        return;
+    }
+    const int dstBpl = w * 4;
+    QImage privateView(slot.data, w, h, dstBpl, fmt);
+    if (privateView.isNull()) {
+        gpuRasterPool().recycle(slot);
+        return;
+    }
+    const int srcBpl = entry.image.bytesPerLine();
+    const uchar* src = entry.image.constBits();
+    uchar* dst = privateView.bits();
+    const size_t rowBytes = size_t(dstBpl);
+    for (int y = 0; y < h; ++y) {
+        std::memcpy(dst + size_t(y) * rowBytes,
+                    src + size_t(y) * size_t(srcBpl), rowBytes);
+    }
+    auto* backing = new SharedTileRaster;
+    backing->bytes = qint64(dstBpl) * h;
+    backing->slot = slot;
+    backing->refCount.ref();
+    QImage tileImage(slot.data, w, h, dstBpl, fmt,
+                     &releaseSharedTileRaster, backing);
+    if (tileImage.isNull()) {
+        releaseSharedTileRaster(backing);
+        return;
+    }
+    entry.image = tileImage;
+    entry.sharedRasterKey = backing;
+    entry.sharedRasterBytes = backing->bytes;
+}
+
 QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int pageIndex,
                                                             const VectorStroke& stroke,
                                                             quint64 expectedRevision)
@@ -4566,6 +4617,9 @@ QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int page
             continue;
         }
 
+        // Make the tile writable before timing/painting so the copy into a
+        // pooled tight buffer is part of the measured edit cost.
+        makeGpuTileWritable(entry);
         // Mirror exactly how buildGpuTileLayers() sets up its tile painter.
         QElapsedTimer editTimer;
         editTimer.start();
@@ -4680,6 +4734,7 @@ QVector<QString> DocumentViewport::patchGpuTilesWithPageContent(
                              qreal(x1 - x0) / tileScale,
                              qreal(y1 - y0) / tileScale);
 
+        makeGpuTileWritable(entry);
         QElapsedTimer editTimer;
         editTimer.start();
         QPainter painter(&entry.image);

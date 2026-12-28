@@ -5829,6 +5829,10 @@ private:
     QVector<QString> patchGpuTilesWithPageContent(Page* page, int pageIndex,
                                                   const QRectF& pageLocalRegion,
                                                   quint64 expectedRevision);
+    /// Give `entry.image` a tight, privately owned buffer before in-place
+    /// painting (copies existing pixels through the raster pool so the edit
+    /// does not pay a fresh QImage::copy() allocation on every commit).
+    void makeGpuTileWritable(GpuTileEntry& entry);
     void markGpuAwareSegDirty(const UndoAction::StrokeSegment& seg);
 
     QQuickWidget* m_gpuCanvas = nullptr;
