@@ -8,6 +8,11 @@
 #include "../objects/InsertedObject.h"
 #include "../objects/LinkObject.h"
 
+// PDF uses 72 DPI, Page uses 96 DPI - scale factor for coordinate conversion.
+// Shared by all split DocumentViewport translation units.
+static constexpr qreal PDF_TO_PAGE_SCALE = 96.0 / 72.0;  // PDF coords → Page coords
+static constexpr qreal PAGE_TO_PDF_SCALE = 72.0 / 96.0;  // Page coords → PDF coords
+
 /// Whether an object is an annotation: a link that marks text. Its geometry
 /// belongs to the text it marks, which is why it refuses to be dragged,
 /// resized or rotated. A link with an empty region is a standalone icon.

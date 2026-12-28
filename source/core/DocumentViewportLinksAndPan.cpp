@@ -111,9 +111,6 @@
 #include <QInputDialog>      // For URL input dialog (Phase C.5.3 - temporary)
 
 
-// PDF uses 72 DPI, Page uses 96 DPI - scale factor for coordinate conversion
-static constexpr qreal PAGE_TO_PDF_SCALE = 72.0 / 96.0;  // Page coords → PDF coords
-
 // ============================================================================
 // PDF Link Support (Phase D.1)
 // ============================================================================
