@@ -49,11 +49,28 @@
 #include <cstdio>
 #include <functional>
 
+#if defined(Q_OS_LINUX)
+#include <csignal>
+#include <execinfo.h>
+#include <unistd.h>
+#endif
+
 #if defined(Q_OS_UNIX)
 #include <sys/resource.h>
 #endif
 
 namespace {
+
+#if defined(Q_OS_LINUX)
+void benchCrashHandler(int sig)
+{
+    void* frames[64];
+    const int count = backtrace(frames, 64);
+    backtrace_symbols_fd(frames, count, STDERR_FILENO);
+    std::signal(sig, SIG_DFL);
+    raise(sig);
+}
+#endif
 
 // ============================================================================
 // Constants / profiles
@@ -1311,6 +1328,10 @@ bool isBenchmarkInvocation(int argc, char** argv)
 
 int run(int argc, char** argv)
 {
+#if defined(Q_OS_LINUX)
+    std::signal(SIGABRT, benchCrashHandler);
+    std::signal(SIGSEGV, benchCrashHandler);
+#endif
     const Options options = parseOptions(argc, argv);
 
     // Keep benchmark runs deterministic and isolated from the user's real
