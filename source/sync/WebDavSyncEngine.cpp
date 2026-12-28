@@ -302,13 +302,24 @@ PdfSourceOutcome preparePdfSource(const PdfSourceTask& task,
     }
     QDir().mkpath(pdfsRoot);
     const QString target = QDir(pdfsRoot).absoluteFilePath(remoteName);
-    if (QFileInfo::exists(target)) {
+    // Several notebooks can share one PDF and their workers run concurrently.
+    // Publishing the managed copy has to be serialized: two workers renaming
+    // their temp files onto the same target can expose a partially written
+    // copy to a reader (document.json then records the wrong hash/size and the
+    // next sync thinks the file changed).
+    static QMutex s_managedPdfMutex;
+    QMutexLocker locker(&s_managedPdfMutex);
+    if (QFileInfo::exists(target) && QFileInfo(target).size() > 0) {
         // A previously downloaded copy or another notebook's worker already
         // holds these bytes; document.json still needs to point at it.
         out.localPath = target;
         out.copiedToManaged = true;
         out.ok = true;
         return out;
+    }
+    if (QFileInfo::exists(target)) {
+        // A broken 0-byte leftover would otherwise block every retry.
+        QFile::remove(target);
     }
     const QString temp = target + QStringLiteral(".tmp-")
         + QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -320,7 +331,7 @@ PdfSourceOutcome preparePdfSource(const PdfSourceTask& task,
         out.ok = true;
         return out;
     }
-    if (QFileInfo::exists(target)) {
+    if (QFileInfo::exists(target) && QFileInfo(target).size() > 0) {
         // Another notebook's worker copied the same content-addressed PDF.
         QFile::remove(temp);
         out.localPath = target;

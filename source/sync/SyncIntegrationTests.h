@@ -2102,7 +2102,15 @@ inline bool testSyncLatencyBenchmark()
     const int noopRequests = server.requestCount();
     ok &= check(noop.summary.success && noop.summary.uploaded == 0
                     && noop.summary.downloaded == 0,
-                QStringLiteral("bench no-op rerun is clean"));
+                QStringLiteral("bench no-op rerun is clean: success=%1 up=%2 down=%3 "
+                               "pdfUp=%4 pdfDown=%5 warnings=%6 progress=%7")
+                    .arg(noop.summary.success)
+                    .arg(noop.summary.uploaded)
+                    .arg(noop.summary.downloaded)
+                    .arg(noop.summary.pdfsUploaded)
+                    .arg(noop.summary.pdfsDownloaded)
+                    .arg(noop.summary.warnings.join(QStringLiteral(" | ")))
+                    .arg(noop.progress.size()));
 
     resetLocalData();
     server.resetCounters();
