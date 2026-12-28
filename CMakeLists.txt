@@ -927,6 +927,7 @@ set(CORE_SOURCES
     source/core/DocumentViewportLinkSlots.cpp
     source/core/DocumentViewportTextSelection.cpp
     source/core/DocumentViewportStrokes.cpp
+    source/core/DocumentViewportSelection.cpp
     source/core/DocumentViewportUndo.cpp
     source/gpu/DocumentViewportGpu.cpp
     source/core/DocumentManager.cpp
