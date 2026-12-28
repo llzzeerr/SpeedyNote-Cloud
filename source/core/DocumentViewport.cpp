@@ -65,7 +65,8 @@ bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include <QDateTime>  // For timestamp
 #include <QUuid>      // For stroke IDs
 #include <QAtomicInt>
-#include <QSet>       // For efficient ID lookup in eraseAt
+#include <QSet>
+#include <cstdio>       // For efficient ID lookup in eraseAt
 #include <QClipboard>     // For clipboard access (O2.4)
 #include <QGuiApplication> // For clipboard access (O2.4)
 #include <QScreen>         // For refresh rate in the perf HUD context
@@ -3908,8 +3909,12 @@ struct SharedTileRaster {
 void releaseSharedTileRaster(void* info)
 {
     auto* backing = static_cast<SharedTileRaster*>(info);
+    fprintf(stderr, "[TILEVIEW] release backing=%p ref_before=%d\n",
+            info, backing->refCount.loadRelaxed());
     if (backing->refCount.deref()) {
         delete backing;
+    } else {
+        fprintf(stderr, "[TILEVIEW] delete backing=%p\n", info);
     }
 }
 
@@ -3937,6 +3942,8 @@ QRectF gpuStrokeInkBounds(const VectorStroke& stroke, qreal zoom, qreal dpr)
 
 void DocumentViewport::clearGpuTiles()
 {
+    fprintf(stderr, "[TILEVIEW] clearGpuTiles tiles=%d layers=%d\n",
+            int(m_gpuTiles.size()), int(m_gpuFrameLayers.size()));
     m_gpuTiles.clear();
     m_gpuContentPendingRegion = QRegion();
     m_gpuTileContentActive = false;
@@ -4239,10 +4246,7 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
             if (gx <= 0 || gy <= 0) {
                 return;
             }
-            // Rasterise directly in RGBA8888 premultiplied: that is the
-            // format the texture upload wants, so GpuBackgroundItem no longer
-            // has to convert (and copy) every tile before uploading it.
-            QImage groupImage(gx, gy, QImage::Format_RGBA8888_Premultiplied);
+            QImage groupImage(gx, gy, QImage::Format_ARGB32_Premultiplied);
             if (groupImage.isNull()) {
                 return;
             }
@@ -4262,8 +4266,10 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 renderGpuTileContentInto(painter, page, pageIdx, groupRect);
                 m_gpuTileTargetImage = prevTarget;
             }
+            SharedTileRaster* sharedRaster = nullptr;
             const int groupBpl = groupImage.bytesPerLine();
-            Q_UNUSED(groupBpl);
+            uchar* const groupBits = groupImage.bits();
+            int viewIdx = 0;
             for (int pi : group) {
                 TilePlan& plan = plans[pi];
                 QImage tileImage;
@@ -4281,7 +4287,25 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                         || slice.right() >= gx || slice.bottom() >= gy) {
                         continue;
                     }
-                    tileImage = groupImage.copy(slice);
+                    if (!sharedRaster) {
+                        sharedRaster = new SharedTileRaster;
+                        sharedRaster->image = groupImage;
+                        sharedRaster->bytes = groupImage.sizeInBytes();
+                        fprintf(stderr, "[TILEVIEW] new backing=%p %dx%d bpl=%d\n",
+                                (void*)sharedRaster, gx, gy, groupBpl);
+                    }
+                    sharedRaster->refCount.ref();
+                    int rc = sharedRaster->refCount.loadRelaxed();
+                    tileImage = QImage(groupBits + qsizetype(offY) * groupBpl
+                                           + qsizetype(offX) * 4,
+                                       plan.pxW, plan.pxH, groupBpl,
+                                       QImage::Format_ARGB32_Premultiplied,
+                                       &releaseSharedTileRaster, sharedRaster);
+                    fprintf(stderr, "[TILEVIEW] view %d backing=%p ref=%d %dx%d @%d,%d null=%d\n",
+                            viewIdx++, (void*)sharedRaster, rc, plan.pxW, plan.pxH,
+                            offX, offY, int(tileImage.isNull()));
+                    rasterKey = sharedRaster;
+                    rasterBytes = sharedRaster->bytes;
                 }
                 if (tileImage.isNull()) {
                     continue;

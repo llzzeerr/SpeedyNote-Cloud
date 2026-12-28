@@ -207,7 +207,12 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
             } else {
                 QImage image = !layer.image.isNull()
                     ? layer.image : layer.pixmap.toImage();
-                if (image.format() != QImage::Format_RGBA8888_Premultiplied) {
+                // QSGPlainTexture consumes both RGBA8888_Premultiplied and
+                // ARGB32_Premultiplied directly (the latter via a BGRA8
+                // texture where the driver supports it); converting here
+                // copied every tile for nothing.
+                if (image.format() != QImage::Format_RGBA8888_Premultiplied
+                    && image.format() != QImage::Format_ARGB32_Premultiplied) {
                     image = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
                 }
                 texture = window()->createTextureFromImage(image);
