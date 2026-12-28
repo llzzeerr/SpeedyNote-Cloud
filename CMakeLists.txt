@@ -922,6 +922,7 @@ set(CORE_SOURCES
     source/core/DocumentViewportPdfCache.cpp
     source/core/DocumentViewportZoomWindow.cpp
     source/core/DocumentViewportEraser.cpp
+    source/core/DocumentViewportBandsAndLayers.cpp
     source/core/DocumentViewportUndo.cpp
     source/gpu/DocumentViewportGpu.cpp
     source/core/DocumentManager.cpp
