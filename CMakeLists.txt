@@ -918,6 +918,7 @@ set(CORE_SOURCES
     source/core/DocumentViewport.cpp
     source/core/DocumentViewportPaint.cpp
     source/core/DocumentViewportEvents.cpp
+    source/core/DocumentViewportObjects.cpp
     source/core/DocumentViewportUndo.cpp
     source/gpu/DocumentViewportGpu.cpp
     source/core/DocumentManager.cpp
