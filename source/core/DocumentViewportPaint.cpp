@@ -25,6 +25,7 @@
 #ifdef SPEEDYNOTE_HAS_QUICK
 #include "../gpu/GpuBackgroundItem.h"
 #include "../gpu/GpuOverlayWidget.h"
+#include <QQuickWidget>
 #endif
 #ifdef Q_OS_IOS
 #include "../ios/IOSTouchTracker.h"
