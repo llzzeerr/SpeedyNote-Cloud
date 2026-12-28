@@ -1572,6 +1572,8 @@ if(WIN32)
         target_compile_definitions(speedynote PRIVATE SPEEDYNOTE_HAS_WINDOWS_INK)
         list(APPEND PLATFORM_LIBS windowsapp)
     endif()
+    # GetProcessMemoryInfo for --benchmark peak_rss_mb.
+    list(APPEND PLATFORM_LIBS psapi)
     list(APPEND PLATFORM_LIBS ${GPU_LIBS})
     target_link_libraries(speedynote ${PLATFORM_LIBS})
 

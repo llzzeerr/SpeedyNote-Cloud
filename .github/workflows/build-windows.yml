@@ -228,6 +228,8 @@ jobs:
             "Makefile",               # Generated Makefile
             "compile_commands.json",  # Clang compilation database
             "qrc_*.cpp",              # Generated resource files
+            "ui_*.h",                 # Generated Qt Designer headers
+            "*.depends",              # Qt resource/ui dependency stubs
             "*.o",                    # Object files
             "*.obj"                   # Object files (MSVC style)
           )
@@ -532,7 +534,7 @@ jobs:
           $cleanupItems = @(
             ".qt", "speedynote_autogen", "CMakeFiles", "CMakeCache.txt",
             "cmake_install.cmake", "Makefile", "compile_commands.json",
-            "qrc_*.cpp", "*.o", "*.obj"
+            "qrc_*.cpp", "ui_*.h", "*.depends", "*.o", "*.obj"
           )
 
           $cleanedCount = 0

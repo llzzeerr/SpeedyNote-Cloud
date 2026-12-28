@@ -53,6 +53,13 @@
 #include <sys/resource.h>
 #endif
 
+#if defined(Q_OS_WIN)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <psapi.h>
+#endif
+
 namespace {
 
 // ============================================================================
@@ -254,6 +261,16 @@ double peakRssMb()
 #else
         return double(ru.ru_maxrss) / 1024.0;
 #endif
+    }
+    return -1.0;
+#elif defined(Q_OS_WIN)
+    // Peak working set of this process; requires linking psapi on Windows.
+    PROCESS_MEMORY_COUNTERS_EX pmc;
+    ZeroMemory(&pmc, sizeof(pmc));
+    if (GetProcessMemoryInfo(GetCurrentProcess(),
+                             reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc),
+                             sizeof(pmc))) {
+        return double(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
     }
     return -1.0;
 #else
@@ -712,16 +729,35 @@ void runOpenSuite(const Fixture& fx, Recorder& rec, Validation& val,
         return;
     }
 
+    // viewport.create is sampled several times: a single construction sample
+    // mixes allocator state and lazy Qt init into the reported number, while
+    // a multi-sample row reports p50 (and p95) over identical fresh viewports.
+    {
+        const int createReps = fx.spec.name == QLatin1String("heavy") ? 3 : 5;
+        QVector<double> createSamples;
+        createSamples.reserve(createReps);
+        for (int r = 0; r < createReps; ++r) {
+            QElapsedTimer createTimer;
+            createTimer.start();
+            auto tempViewport = std::make_unique<DocumentViewport>();
+            tempViewport->resize(kViewportW, kViewportH);
+            tempViewport->setAttribute(Qt::WA_DontShowOnScreen, true);
+            tempViewport->show();
+            pumpEvents();
+            createSamples.append(createTimer.nsecsElapsed() / 1e6);
+            tempViewport.reset();
+            pumpEvents();
+        }
+        rec.add(QStringLiteral("open"), QStringLiteral("viewport.create"), fx.spec.name,
+                QStringLiteral("ms"), createSamples);
+    }
+
     QElapsedTimer timer;
-    timer.start();
     auto viewport = std::make_unique<DocumentViewport>();
     viewport->resize(kViewportW, kViewportH);
     viewport->setAttribute(Qt::WA_DontShowOnScreen, true);
     viewport->show();
     pumpEvents();
-    const double createMs = timer.nsecsElapsed() / 1e6;
-    rec.add(QStringLiteral("open"), QStringLiteral("viewport.create"), fx.spec.name,
-            QStringLiteral("ms"), QVector<double>{createMs});
     pumpEvents();  // deferred constructor prewarm
 
     const DocumentViewport::GpuDiagStats diagAttach0 = gpuDiagOf(viewport.get());
@@ -1205,8 +1241,20 @@ void runSaveSuite(const Fixture& fx, Recorder& rec, Validation& val,
     rec.add(QStringLiteral("save"), QStringLiteral("page"), fx.spec.name,
             QStringLiteral("ms"), pageSamples);
 
-    const int saveAsReps = fx.spec.name == QLatin1String("heavy") ? 1 : 2;
+    // saveBundle(newPath) writes a fresh directory tree: filesystem metadata
+    // and cache state make the first call slower than steady state, so pay it
+    // in an unrecorded warm-up and then report the p50 of >= 3 samples.
+    {
+        const QString warmupPath = QDir(ctx.tempRoot).filePath(
+            QStringLiteral("saveas_%1_warmup.snb").arg(fx.spec.name));
+        const bool ok = doc->saveBundle(warmupPath);
+        val.check(ok, QStringLiteral("save: Document::saveBundle(saveAs warmup) failed"));
+        QDir(warmupPath).removeRecursively();
+    }
+
+    const int saveAsReps = 3;
     QVector<double> saveAsSamples;
+    saveAsSamples.reserve(saveAsReps);
     QString savedPath;
     qint64 savedBytes = 0;
     for (int r = 0; r < saveAsReps; ++r) {
@@ -1562,6 +1610,21 @@ int run(int argc, char** argv)
         }
         printf("[BENCH] wrote %s\n", qUtf8Printable(options.outPath));
     }
+
+    printf("[BENCH] meta: gpu_active_observed=%s peak_rss_mb=%.1f "
+           "gpu_default_on=%s build_type=%s\n",
+           ctx.gpuActive ? "true" : "false", peakRssMb(),
+#if defined(SPEEDYNOTE_GPU_DEFAULT_ON) && SPEEDYNOTE_GPU_DEFAULT_ON
+           "true",
+#else
+           "false",
+#endif
+#ifdef QT_NO_DEBUG
+           "release");
+#else
+           "debug");
+#endif
+    fflush(stdout);
 
     printf("[BENCH] done: %d rows, wall=%.1fms, gpuActive=%s, peakRss=%.1fMB, failures=%d, warnings=%d\n",
            int(recorder.toJson().size()), totalMs,

@@ -39,17 +39,42 @@ jobs:
     name: Offscreen unit tests (Linux, core)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # Picked up by CMake; the launcher only exists because ccache is in the
+      # apt list below.
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # Cache the downloaded .deb archives between runs. The cache action runs
+      # as the runner user, so the root-owned apt archive dir is handed over
+      # before restoring; apt still writes into it as root during install.
+      - name: Make the apt archive cache writable
+        run: sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-ubuntu-24.04-core-${{ hashFiles('.github/workflows/test.yml') }}
+          restore-keys: |
+            apt-ubuntu-24.04-core-
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: linux-core-tests
+          max-size: 500M
+
       - name: Install build dependencies
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config \
+          sudo apt-get -o Acquire::Languages=none update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none install -y --no-install-recommends \
+            build-essential cmake pkg-config ccache \
             qt6-base-dev qt6-declarative-dev libqt6svg6-dev \
             libmupdf-dev libmujs-dev \
             libasound2-dev libfreetype-dev libharfbuzz-dev \

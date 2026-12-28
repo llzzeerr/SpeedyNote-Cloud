@@ -647,6 +647,8 @@ if ($dirty) {
         "compile_commands.json",  # Clang compilation database
         ".speedynote-build-profile.json", # Dirty-build compatibility metadata
         "qrc_*.cpp",              # Generated resource files
+        "ui_*.h",                 # Generated Qt Designer headers
+        "*.depends",              # Qt resource/ui dependency stubs
         "*.o",                    # Object files
         "*.obj"                   # Object files (MSVC style)
     )

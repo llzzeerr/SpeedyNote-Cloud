@@ -1,12 +1,12 @@
 name: SpeedyNote Benchmarks
 
-# End-to-end benchmark harness (`speedynote --benchmark`). Runs headless on a
-# Linux runner only: no macOS/iPadOS runner queue is consumed. Results are
-# uploaded as JSON + log artefacts so runs can be diffed over time.
+# End-to-end benchmark harness (`speedynote --benchmark`). Runs headless on
+# Linux, macOS and Windows runners: results are uploaded as JSON + log
+# artefacts so runs can be diffed over time.
 #
 # The CPU baseline (SPEEDYNOTE_GPU=0) is always measured. A second run uses
 # the build default (GPU compositor ON) so the GPU path is exercised where the
-# offscreen platform can provide a scene graph; the JSON records
+# platform can provide a scene graph; the JSON records
 # `meta.gpu_active_observed` so runs where it fell back to CPU are obvious.
 on:
   push:
@@ -28,17 +28,38 @@ jobs:
     name: End-to-end benchmarks (Linux, offscreen)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      # Picked up by CMake; ccache comes from the apt list below.
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Make the apt archive cache writable
+        run: sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-ubuntu-24.04-bench-${{ hashFiles('.github/workflows/benchmark.yml') }}
+          restore-keys: |
+            apt-ubuntu-24.04-bench-
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: linux-bench-release
+          max-size: 500M
+
       - name: Install build dependencies
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config \
+          sudo apt-get -o Acquire::Languages=none update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none install -y --no-install-recommends \
+            build-essential cmake pkg-config ccache \
             qt6-base-dev qt6-declarative-dev libqt6svg6-dev \
             libmupdf-dev libmujs-dev \
             libasound2-dev libfreetype-dev libharfbuzz-dev \
@@ -85,11 +106,269 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Report benchmark metadata
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          for name in ("benchmark-cpu.json", "benchmark-gpu.json"):
+              p = pathlib.Path(name)
+              if not p.exists():
+                  continue
+              data = json.loads(p.read_text())
+              meta = data.get("meta", {})
+              print(f"- `{name}`: gpu_active_observed={meta.get('gpu_active_observed')} "
+                    f"peak_rss_mb={meta.get('peak_rss_mb')} "
+                    f"gpu_default_on={meta.get('gpu_default_on')} "
+                    f"build_type={meta.get('build_type')} "
+                    f"rows={len(data.get('results', []))}")
+          PY
+
       - name: Upload benchmark results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-${{ github.sha }}
+          name: benchmark-linux-${{ github.sha }}
+          path: |
+            benchmark-cpu.json
+            benchmark-gpu.json
+            bench-cpu.log
+            bench-gpu.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  benchmark-macos:
+    name: End-to-end benchmarks (macOS, offscreen)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      QT_VERSION: 6.9.3
+      MUPDF_VERSION: 1.24.10
+      HOMEBREW_NO_AUTO_UPDATE: 1
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          cache: true
+          cache-key-prefix: qt-macos-bench-${{ env.QT_VERSION }}
+
+      - name: Setup Qt environment
+        run: |
+          set -euo pipefail
+          echo "SPEEDYNOTE_QT_PREFIX=${QT_ROOT_DIR}" >> $GITHUB_ENV
+          echo "${QT_ROOT_DIR}/bin" >> $GITHUB_PATH
+
+      - name: Record toolchain identity
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE_RAW=$(xcodebuild -version)
+          XCODE_LINE=${XCODE_RAW%%$'\n'*}
+          echo "xcode=${XCODE_LINE##* }" >> "$GITHUB_OUTPUT"
+
+      - name: Restore MuPDF cache
+        id: cache-mupdf
+        uses: actions/cache@v4
+        with:
+          path: macos/mupdf-build
+          key: macos-mupdf-${{ env.MUPDF_VERSION }}-bench-xcode${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('macos/build-mupdf.sh') }}
+
+      - name: Build MuPDF (skipped on cache hit)
+        if: steps.cache-mupdf.outputs.cache-hit != 'true'
+        run: ./macos/build-mupdf.sh
+
+      - name: Configure (Release, GPU default on)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-bench \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSPEEDYNOTE_GPU_DEFAULT_ON=ON \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
+
+      - name: Build
+        run: cmake --build build-bench --parallel "$(sysctl -n hw.ncpu)"
+
+      - name: Run benchmark (CPU baseline)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SPEEDYNOTE_GPU: '0'
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark --benchmark-out benchmark-cpu.json \
+            2>&1 | tee bench-cpu.log
+          {
+            echo '### CPU baseline (SPEEDYNOTE_GPU=0)'
+            echo '```'
+            grep '^\[BENCH\]' bench-cpu.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run benchmark (default build / GPU path)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark --benchmark-out benchmark-gpu.json \
+            2>&1 | tee bench-gpu.log
+          {
+            echo '### Build default (GPU compositor enabled)'
+            echo '```'
+            grep '^\[BENCH\]' bench-gpu.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report benchmark metadata
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          for name in ("benchmark-cpu.json", "benchmark-gpu.json"):
+              p = pathlib.Path(name)
+              if not p.exists():
+                  continue
+              data = json.loads(p.read_text())
+              meta = data.get("meta", {})
+              print(f"- `{name}`: gpu_active_observed={meta.get('gpu_active_observed')} "
+                    f"peak_rss_mb={meta.get('peak_rss_mb')} "
+                    f"gpu_default_on={meta.get('gpu_default_on')} "
+                    f"build_type={meta.get('build_type')} "
+                    f"rows={len(data.get('results', []))}")
+          PY
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-macos-${{ github.sha }}
+          path: |
+            benchmark-cpu.json
+            benchmark-gpu.json
+            bench-cpu.log
+            bench-gpu.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  benchmark-windows:
+    name: End-to-end benchmarks (Windows, offscreen)
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-make
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-pkg-config
+            mingw-w64-clang-x86_64-qt6-base
+            mingw-w64-clang-x86_64-qt6-tools
+            mingw-w64-clang-x86_64-qt6-svg
+            mingw-w64-clang-x86_64-qt6-declarative
+            mingw-w64-clang-x86_64-qt6-translations
+            mingw-w64-clang-x86_64-mupdf
+
+      - name: Configure (Release, GPU default on)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
+          $env:PATH = "$toolchainPath\bin;$env:PATH"
+          & cmake -S . -B build-bench -G "MinGW Makefiles" `
+            -DCMAKE_C_COMPILER=clang `
+            -DCMAKE_CXX_COMPILER=clang++ `
+            -DCMAKE_MAKE_PROGRAM=mingw32-make `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DENABLE_DEBUG_OUTPUT=OFF `
+            -DSPEEDYNOTE_GPU_DEFAULT_ON=ON `
+            -DQT_PATH="$toolchainPath"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
+          $env:PATH = "$toolchainPath\bin;$env:PATH"
+          & cmake --build build-bench --config Release -- -j4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run benchmark (CPU baseline)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SPEEDYNOTE_GPU: '0'
+        run: |
+          $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
+          $env:PATH = "$toolchainPath\bin;$env:PATH"
+          $env:QT_PLUGIN_PATH = "$toolchainPath\share\qt6\plugins"
+          $env:QT_QPA_PLATFORM_PLUGIN_PATH = "$toolchainPath\share\qt6\plugins\platforms"
+          & build-bench\speedynote.exe --benchmark --benchmark-out benchmark-cpu.json 2>&1 |
+            Tee-Object -FilePath bench-cpu.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "### CPU baseline (SPEEDYNOTE_GPU=0)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "``````" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          (Get-Content bench-cpu.log | Where-Object { $_ -match '^\[BENCH\]' }) |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "``````" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Run benchmark (default build / GPU path)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
+          $env:PATH = "$toolchainPath\bin;$env:PATH"
+          $env:QT_PLUGIN_PATH = "$toolchainPath\share\qt6\plugins"
+          $env:QT_QPA_PLATFORM_PLUGIN_PATH = "$toolchainPath\share\qt6\plugins\platforms"
+          & build-bench\speedynote.exe --benchmark --benchmark-out benchmark-gpu.json 2>&1 |
+            Tee-Object -FilePath bench-gpu.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "### Build default (GPU compositor enabled)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "``````" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          (Get-Content bench-gpu.log | Where-Object { $_ -match '^\[BENCH\]' }) |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "``````" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Report benchmark metadata
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($name in @("benchmark-cpu.json", "benchmark-gpu.json")) {
+            if (-not (Test-Path $name)) { continue }
+            $data = Get-Content $name -Raw | ConvertFrom-Json
+            $meta = $data.meta
+            $line = "- ``$name``: gpu_active_observed=$($meta.gpu_active_observed) " +
+                    "peak_rss_mb=$($meta.peak_rss_mb) " +
+                    "gpu_default_on=$($meta.gpu_default_on) " +
+                    "build_type=$($meta.build_type) " +
+                    "rows=$($data.results.Count)"
+            Write-Host $line
+            $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-windows-${{ github.sha }}
           path: |
             benchmark-cpu.json
             benchmark-gpu.json

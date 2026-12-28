@@ -59,7 +59,7 @@ QT_QPA_PLATFORM=offscreen SPEEDYNOTE_GPU=1 speedynote --benchmark --benchmark-ou
 | suite   | stage                                      | 测量内容 |
 |---------|--------------------------------------------|----------|
 | `open`  | `load.bundle`                              | `Document::loadBundle` 解析 manifest（bundle 是懒加载，页面内容要到首次访问才读） |
-|         | `viewport.create`                          | 构造/显示 `DocumentViewport`（不含文档） |
+|         | `viewport.create`                          | 构造/显示 `DocumentViewport`（不含文档），多次采样取 p50 |
 |         | `attach.firstPaint`                        | `setDocument` + 布局 + 首次完整绘制 |
 |         | `repaint.full`                             | 文档已挂载后的整窗 `update()` 重绘 |
 | `scroll`| `pan.step`                                 | 程序化 `setPanOffset` 每步平移 + 重绘（zoom 1.0；非 light 档另测 zoom 2.0） |
@@ -75,7 +75,7 @@ QT_QPA_PLATFORM=offscreen SPEEDYNOTE_GPU=1 speedynote --benchmark --benchmark-ou
 |         | `style`                                    | 改笔色/笔粗/荧光笔色/荧光笔粗/橡皮尺寸，循环 3 轮 |
 | `edit`  | `undo` / `redo`                            | 画 6 笔后撤销 5 次、重做 5 次 |
 | `save`  | `page`                                     | 单页 `savePage(0)`（先标脏） |
-|         | `saveAs`                                   | 整本 `saveBundle(newPath)` |
+|         | `saveAs`                                   | 整本 `saveBundle(newPath)`：1 次不记录预热 + 3 次采样取 p50 |
 |         | `overwrite`                                | 对同一目标覆盖保存 |
 | `export`| `pdf.direct`                               | `MuPdfExporter::exportPdf`，150 DPI（未编译 MuPDF 时跳过并 WARN） |
 |         | `pdf.batch`                                | `BatchOps::exportPdfBatch`，150 DPI |
@@ -139,7 +139,7 @@ JSON 结构（schema 1）：
 被回退为 CPU，该字段为 `false`，可据此判断这次结果实际测的是哪条路径。
 
 `peak_rss_mb`：Linux 读 `/proc/self/status` 的 `VmHWM`，其他 Unix 用 `getrusage`，
-Windows 为 `-1`。
+Windows 用 `GetProcessMemoryInfo`（`PeakWorkingSetSize`，链接 `psapi`）。
 
 ## 口径与已知限制
 
@@ -215,15 +215,16 @@ for key in sorted(set(b) & set(h), key=lambda t: tuple(str(x) for x in t)):
 
 ## 在 CI 中运行
 
-`.github/workflows/benchmark.yml` 每次向 `feat/**` / `fix/**` push 或手动触发时，在
-`ubuntu-24.04` 上以 Release（`SPEEDYNOTE_GPU_DEFAULT_ON=ON`）构建并运行两次：
+`.github/workflows/benchmark.yml` 每次向 `feat/**` / `fix/**` / `main` push 或手动触发时，
+在 `ubuntu-24.04`、`macos-latest`、`windows-latest` 上分别以 Release
+（`SPEEDYNOTE_GPU_DEFAULT_ON=ON`）构建并运行两次：
 
 1. `SPEEDYNOTE_GPU=0`：纯 CPU 基线（`benchmark-cpu.json`）；
 2. 构建默认（GPU 开启）：`benchmark-gpu.json`，用 `meta.gpu_active_observed` 判断是否
    真正走了 GPU 路径。
 
-结果 JSON 与日志作为 `benchmark-<sha>` artifact 保留 30 天，并写入 job summary。
-只占用 Linux runner，不消耗 macOS/iPadOS 队列。
+结果 JSON 与日志作为 `benchmark-<os>-<sha>` artifact 保留 30 天，并写入 job summary
+（含 `gpu_active_observed` / `peak_rss_mb`）。
 
 ## 如何扩展
 
