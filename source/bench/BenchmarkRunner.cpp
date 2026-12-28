@@ -1481,8 +1481,8 @@ void runMemorySuite(const Fixture& fx, Recorder& rec, Validation& val,
 
     if (rssDelta.size() >= 3 && rssDelta.last() > 32.0) {
         val.warn(QStringLiteral(
-            "memory: RSS grew %.1f MB over an open/close cycle on '%s'"),
-                 .arg(rssDelta.last()).arg(fx.spec.name));
+            "memory: RSS grew %.1f MB over an open/close cycle on '%s'")
+                     .arg(rssDelta.last()).arg(fx.spec.name));
     }
 }
 

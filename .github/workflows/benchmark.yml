@@ -190,6 +190,8 @@ jobs:
       QT_VERSION: 6.9.3
       MUPDF_VERSION: 1.24.10
       HOMEBREW_NO_AUTO_UPDATE: 1
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
 
     steps:
       - name: Checkout code
@@ -219,6 +221,24 @@ jobs:
           XCODE_LINE=${XCODE_RAW%%$'\n'*}
           echo "xcode=${XCODE_LINE##* }" >> "$GITHUB_OUTPUT"
 
+      # Use the official universal binary instead of Homebrew (which has no
+      # Intel bottles and otherwise builds LLVM from source on every run).
+      - name: Install ccache (universal binary)
+        run: |
+          set -euo pipefail
+          CCACHE_VERSION=4.14.4
+          curl -fsSL -o /tmp/ccache.tar.gz \
+            "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/ccache-${CCACHE_VERSION}-darwin.tar.gz"
+          tar -xzf /tmp/ccache.tar.gz -C /tmp
+          sudo install -m 0755 "/tmp/ccache-${CCACHE_VERSION}-darwin/ccache" /usr/local/bin/ccache
+          ccache --version | head -1
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: macos-bench-release-xcode${{ steps.toolchain.outputs.xcode }}
+          max-size: 500M
+
       - name: Restore MuPDF cache
         id: cache-mupdf
         uses: actions/cache@v4
@@ -239,7 +259,9 @@ jobs:
             -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
 
       - name: Build
-        run: cmake --build build-bench --parallel "$(sysctl -n hw.ncpu)"
+        run: |
+          cmake --build build-bench --parallel "$(sysctl -n hw.ncpu)"
+          ccache --show-stats || true
 
       - name: Run benchmark (CPU baseline)
         env:
@@ -324,6 +346,7 @@ jobs:
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-pkg-config
             mingw-w64-clang-x86_64-cppwinrt
+            mingw-w64-clang-x86_64-ccache
             mingw-w64-clang-x86_64-qt6-base
             mingw-w64-clang-x86_64-qt6-tools
             mingw-w64-clang-x86_64-qt6-svg
@@ -331,12 +354,39 @@ jobs:
             mingw-w64-clang-x86_64-qt6-translations
             mingw-w64-clang-x86_64-mupdf
 
+      # Restore the MSYS2 ccache directory between runs. A commit-specific key
+      # with a prefix restore-key lets each run start from the previous commit's
+      # objects while uploading the newly compiled ones.
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\ccache
+          key: ccache-win-clang64-bench-${{ github.sha }}
+          restore-keys: |
+            ccache-win-clang64-bench-
+
+      - name: Configure ccache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
+          $env:PATH = "$toolchainPath\bin;$env:PATH"
+          $env:CCACHE_DIR = "$env:RUNNER_TEMP\ccache"
+          & ccache --set-config=max_size='500M'
+          & ccache --set-config=compression=true
+          & ccache --set-config=compiler_check=content
+          & ccache --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Configure (Release, GPU default on)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
           $env:PATH = "$toolchainPath\bin;$env:PATH"
+          $env:CCACHE_DIR = "$env:RUNNER_TEMP\ccache"
+          $env:CMAKE_C_COMPILER_LAUNCHER = "ccache"
+          $env:CMAKE_CXX_COMPILER_LAUNCHER = "ccache"
           & cmake -S . -B build-bench -G "MinGW Makefiles" `
             -DCMAKE_C_COMPILER=clang `
             -DCMAKE_CXX_COMPILER=clang++ `
@@ -353,7 +403,10 @@ jobs:
           $ErrorActionPreference = "Stop"
           $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
           $env:PATH = "$toolchainPath\bin;$env:PATH"
+          $env:CCACHE_DIR = "$env:RUNNER_TEMP\ccache"
           & cmake --build build-bench --config Release -- -j4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ccache --show-stats
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run benchmark (CPU baseline)
