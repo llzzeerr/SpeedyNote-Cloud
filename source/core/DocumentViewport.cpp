@@ -3413,6 +3413,9 @@ void DocumentViewport::disableGpuRendering(const QString& reason)
     m_gpuFailed = true;
     m_gpuContentRenderUsable = false;
     m_gpuTileContentActive = false;
+    m_gpuFrameLayersValid = false;
+    m_gpuSceneSignatureValid = false;
+    m_gpuSceneDirty = true;
     clearGpuTiles();
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuCanvas) {
@@ -3684,6 +3687,97 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuBackgroundLayers(qreal dpr
     return layers;
 }
 
+namespace {
+void gpuSignatureMix(quint64& hash, quint64 value)
+{
+    hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+}
+
+quint64 gpuSignatureReal(qreal value)
+{
+    return quint64(qRound64(value * 256.0));
+}
+}
+
+quint64 DocumentViewport::computeGpuSceneSignature(qreal dpr)
+{
+    quint64 hash = 0xcbf29ce484222325ULL;
+    gpuSignatureMix(hash, quint64(width()));
+    gpuSignatureMix(hash, quint64(height()));
+    gpuSignatureMix(hash, gpuSignatureReal(m_zoomLevel));
+    gpuSignatureMix(hash, gpuSignatureReal(m_panOffset.x()));
+    gpuSignatureMix(hash, gpuSignatureReal(m_panOffset.y()));
+    gpuSignatureMix(hash, quint64(qRound64(dpr * 1024.0)));
+    gpuSignatureMix(hash, m_isDarkMode ? 1u : 0u);
+    gpuSignatureMix(hash, quint64(m_backgroundColor.rgba()));
+    gpuSignatureMix(hash, m_documentGeneration);
+    gpuSignatureMix(hash, quint64(reinterpret_cast<quintptr>(m_document)));
+    gpuSignatureMix(hash, quint64(static_cast<int>(m_layoutMode)));
+    gpuSignatureMix(hash, gpuTileContentUsable() ? 1u : 0u);
+    gpuSignatureMix(hash, isScrolling() ? 1u : 0u);
+    if (m_document) {
+        gpuSignatureMix(hash, m_document->isEdgeless() ? 1u : 0u);
+        gpuSignatureMix(hash, quint64(m_document->pageCount()));
+        const QVector<int> visible = visiblePages();
+        gpuSignatureMix(hash, quint64(visible.size()));
+        for (int pageIdx : visible) {
+            Page* page = m_document->page(pageIdx);
+            if (!page) {
+                continue;
+            }
+            gpuSignatureMix(hash, quint64(pageIdx) + 1);
+            gpuSignatureMix(hash, quint64(reinterpret_cast<quintptr>(page)));
+            const QPointF pos = pagePosition(pageIdx);
+            gpuSignatureMix(hash, gpuSignatureReal(pos.x()));
+            gpuSignatureMix(hash, gpuSignatureReal(pos.y()));
+            gpuSignatureMix(hash, gpuSignatureReal(page->size.width()));
+            gpuSignatureMix(hash, gpuSignatureReal(page->size.height()));
+            gpuSignatureMix(hash, page->contentRevision);
+            gpuSignatureMix(hash, quint64(static_cast<int>(page->backgroundType)));
+            gpuSignatureMix(hash, quint64(paperColorForPage(page).rgba()));
+            gpuSignatureMix(hash, quint64(page->gridColor.rgba()));
+            gpuSignatureMix(hash, gpuSignatureReal(page->gridSpacing));
+            gpuSignatureMix(hash, gpuSignatureReal(page->lineSpacing));
+            gpuSignatureMix(hash, quint64(page->pdfPageNumber + 2));
+            gpuSignatureMix(hash, quint64(qHash(page->pdfSourceId)));
+            gpuSignatureMix(hash, quint64(qHash(page->customBackground.cacheKey())));
+            gpuSignatureMix(hash, page->customBackground.isNull() ? 1u : 0u);
+            if (page->backgroundType == Page::BackgroundType::PDF
+                && page->pdfPageNumber >= 0) {
+                const QRectF content = page->pdfContentRect();
+                gpuSignatureMix(hash, gpuSignatureReal(content.x()));
+                gpuSignatureMix(hash, gpuSignatureReal(content.y()));
+                gpuSignatureMix(hash, gpuSignatureReal(content.width()));
+                gpuSignatureMix(hash, gpuSignatureReal(content.height()));
+                QPixmap pdfPixmap = resolveGpuPdfPixmap(page, effectivePdfDpi());
+                gpuSignatureMix(hash, quint64(pdfPixmap.cacheKey()));
+                gpuSignatureMix(hash, pdfPixmap.isNull() ? 1u : 0u);
+            }
+        }
+    } else {
+        gpuSignatureMix(hash, 0x5eedULL);
+    }
+    return hash;
+}
+
+QVector<GpuBackgroundLayer> DocumentViewport::gpuSceneLayers(qreal dpr)
+{
+    const quint64 signature = computeGpuSceneSignature(dpr);
+    if (m_gpuFrameLayersValid
+        && signature == m_gpuFrameLayersSignature
+        && qFuzzyCompare(dpr + 1.0, m_gpuFrameLayersDpr + 1.0)) {
+        return m_gpuFrameLayers;
+    }
+    QVector<GpuBackgroundLayer> layers = buildGpuBackgroundLayers(dpr);
+    m_gpuFrameLayers = layers;
+    m_gpuFrameLayersSignature = signature;
+    m_gpuFrameLayersDpr = dpr;
+    m_gpuFrameLayersValid = true;
+    m_gpuSceneSignature = signature;
+    m_gpuSceneSignatureValid = true;
+    return layers;
+}
+
 bool DocumentViewport::gpuTileContentUsable() const
 {
     if (!gpuBaseInUse() || !m_document || m_document->isEdgeless()) {
@@ -3702,11 +3796,6 @@ bool DocumentViewport::gpuTileContentUsable() const
         return false;
     }
     if (m_inlineEditSession.active) {
-        return false;
-    }
-    // Erasers mutate committed strokes live, so the base tiles would go
-    // stale between updates; keep the CPU path while erasing.
-    if (m_isDrawing && m_currentTool == ToolType::Eraser) {
         return false;
     }
     return true;
@@ -3756,6 +3845,10 @@ void DocumentViewport::clearGpuTiles()
     m_gpuTiles.clear();
     m_gpuContentPendingRegion = QRegion();
     m_gpuTileContentActive = false;
+    m_gpuFrameLayers.clear();
+    m_gpuFrameLayersValid = false;
+    m_gpuSceneSignatureValid = false;
+    m_gpuSceneDirty = true;
 }
 
 void DocumentViewport::evictGpuTiles(quint64 frameSerial)
@@ -3863,15 +3956,32 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
         }
 
         QRectF dirtyPageLocal;
+        bool pageDirtyKnown = false;
+        if (!page->gpuDirtyAll && page->gpuDirtyRectValid) {
+            dirtyPageLocal = page->gpuDirtyRect;
+            pageDirtyKnown = true;
+        }
         if (pendingIsLocal) {
+            QRectF fromPending;
             for (const QRect& r : pendingRegion) {
                 const QRectF local(
                     r.x() * invZoom + m_panOffset.x() - pos.x(),
                     r.y() * invZoom + m_panOffset.y() - pos.y(),
                     r.width() * invZoom, r.height() * invZoom);
-                dirtyPageLocal = dirtyPageLocal.isNull()
-                    ? local : dirtyPageLocal.united(local);
+                fromPending = fromPending.isNull()
+                    ? local : fromPending.united(local);
             }
+            if (!fromPending.isNull()) {
+                dirtyPageLocal = dirtyPageLocal.isNull()
+                    ? fromPending : dirtyPageLocal.united(fromPending);
+                pageDirtyKnown = true;
+            }
+        }
+        if (page->gpuDirtyAll) {
+            // Unknown change extent (plain markPageDirty): rebuild every
+            // visible tile of this page, ignoring any incidental repaint area.
+            dirtyPageLocal = QRectF();
+            pageDirtyKnown = false;
         }
 
         const quint64 pageRevision = page->contentRevision;
@@ -3905,11 +4015,11 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 if (it != m_gpuTiles.end() && !it->image.isNull()) {
                     if (it->pageRevision == pageRevision) {
                         reused = true;
-                    } else if (pendingIsLocal && !dirtyPageLocal.isNull()
+                    } else if (pageDirtyKnown && !dirtyPageLocal.isNull()
                                && !dirtyPageLocal.intersects(tileRect)) {
                         // The page changed, but this tile lies outside the
-                        // dirty region reported for the change: its pixels
-                        // are still valid, only its revision stamp is stale.
+                        // known dirty region: its pixels are still valid,
+                        // only its revision stamp is stale.
                         it->pageRevision = pageRevision;
                         reused = true;
                     }
@@ -3957,6 +4067,11 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 layers.append(layer);
             }
         }
+
+        // The dirty hints for this page have been consumed by the tile loop.
+        page->gpuDirtyAll = false;
+        page->gpuDirtyRectValid = false;
+        page->gpuDirtyRect = QRectF();
     }
 
     m_gpuContentPendingRegion = QRegion();
@@ -3976,29 +4091,36 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         }
         if (useGpu) {
             syncGpuChildrenGeometry();
+            const qreal dpr = gpuPixelRatio();
             const bool tilesActive = gpuTileContentUsable();
-            if (tilesActive) {
-                m_gpuContentPendingRegion += event->region();
-                buildGpuTileLayers(gpuPixelRatio());
-            } else {
-                m_gpuContentPendingRegion = QRegion();
-                m_gpuTileContentActive = false;
-            }
-            const bool contentModeChanged =
-                (tilesActive != m_gpuLastContentActive);
-            m_gpuLastContentActive = tilesActive;
-            // Repaint the GPU canvas (scene-graph sync pulls fresh layers) and
-            // the transparent overlay that paints overlays (and, when tiles
-            // are not active, full content) on top.
-            if (m_gpuItem) {
-                m_gpuItem->update();
-            }
-            m_gpuCanvas->update();
-            if (contentModeChanged) {
-                // Switching the overlay between "draws static content" and
-                // "overlays only" leaves stale pixels otherwise.
+            const quint64 signature = computeGpuSceneSignature(dpr);
+            const bool sceneChanged = m_gpuSceneDirty
+                || !m_gpuSceneSignatureValid
+                || signature != m_gpuSceneSignature;
+            m_gpuContentRenderUsable = tilesActive && m_gpuTileContentActive;
+            if (sceneChanged) {
+                m_gpuSceneDirty = false;
+                // Rebuild backgrounds/tiles once on the GUI thread and cache
+                // the list for the scene-graph sync below. The signature also
+                // covers page revisions, so this is the only place tiles are
+                // rebuilt; overlay-only repaints never touch the scene graph.
+                m_gpuFrameLayers = buildGpuBackgroundLayers(dpr);
+                m_gpuFrameLayersSignature = signature;
+                m_gpuFrameLayersDpr = dpr;
+                m_gpuFrameLayersValid = true;
+                m_gpuSceneSignature = signature;
+                m_gpuSceneSignatureValid = true;
+                m_gpuContentRenderUsable = tilesActive && m_gpuTileContentActive;
+                m_gpuLastContentActive = tilesActive;
+                if (m_gpuItem) {
+                    m_gpuItem->update();
+                }
+                m_gpuCanvas->update();
                 m_gpuOverlay->update();
             } else {
+                // Live stroke, cursor, selection or other overlay-only change:
+                // leave the Qt Quick canvas untouched and repaint just the
+                // affected overlay region on the CPU.
                 m_gpuOverlay->update(event->region());
             }
             return;
@@ -4015,14 +4137,10 @@ void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect
     if (!gpuBaseInUse()) {
         return;
     }
-    // Layer 2/3: make sure the document-space content tiles for this frame
-    // exist; paintScene() will then skip strokes/objects in the overlay pass.
-    const QVector<GpuBackgroundLayer> tiles = gpuTileContentUsable()
-        ? buildGpuTileLayers(gpuPixelRatio())
-        : QVector<GpuBackgroundLayer>();
-    m_gpuContentRenderUsable = !tiles.isEmpty();
+    // paintScene() will skip static strokes/objects when the GPU tiles are
+    // available; m_gpuContentRenderUsable is kept up to date by paintEvent()
+    // so this pass never has to rebuild/re-walk the tile layer list.
     paintScene(painter, dirtyRect, dirtyRegion, true, true);
-    m_gpuContentRenderUsable = false;
 }
 
 void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,
@@ -8454,8 +8572,12 @@ void DocumentViewport::finishStroke()
         if (layer) {
             layer->addStroke(m_currentStroke);
             
-            // Mark page dirty for lazy save (BUG FIX: was missing, causing strokes to not save)
-            m_document->markPageDirty(m_activeDrawingPage);
+            // Mark page dirty for lazy save (BUG FIX: was missing, causing strokes to not save).
+            // Report the stroke bounds so GPU tiles rebuild only the tiles it touches.
+            QRectF strokeDirty = m_currentStroke.boundingBox;
+            const qreal strokePad = m_currentStroke.baseThickness * 2.0 + 8.0;
+            strokeDirty.adjust(-strokePad, -strokePad, strokePad, strokePad);
+            m_document->markPageDirtyRect(m_activeDrawingPage, strokeDirty);
             
             // Push to undo stack
             pushPageStrokeUndo(m_activeDrawingPage, UndoAction::AddStroke, m_currentStroke, page->activeLayerIndex);
@@ -20475,9 +20597,21 @@ void DocumentViewport::eraseAt(const PointerEvent& pe)
     
     // Stroke cache is incrementally patched by removeStroke()
     
-    // Mark page dirty for lazy save (BUG FIX: was missing)
+    // Mark page dirty for lazy save (BUG FIX: was missing). Include the erased
+    // strokes' own bounds (not just the cursor disc) so GPU tiles rebuild
+    // exactly the regions whose ink disappeared.
     if (!removedStrokes.isEmpty()) {
-        m_document->markPageDirty(pe.pageHit.pageIndex);
+        QRectF eraseDirty;
+        for (const VectorStroke& removed : removedStrokes) {
+            eraseDirty = eraseDirty.isNull()
+                ? removed.boundingBox : eraseDirty.united(removed.boundingBox);
+        }
+        const QPointF hitPt = pe.pageHit.pagePoint;
+        eraseDirty = eraseDirty.united(
+            QRectF(hitPt.x() - radius, hitPt.y() - radius,
+                   radius * 2.0, radius * 2.0));
+        eraseDirty.adjust(-4.0, -4.0, 4.0, 4.0);
+        m_document->markPageDirtyRect(pe.pageHit.pageIndex, eraseDirty);
     }
     
     // Push undo action
@@ -20603,7 +20737,16 @@ void DocumentViewport::erasePartialAt(const PointerEvent& pe)
         return;
     }
 
-    finishEraserCuts(cutTargets);
+    QRectF pagedDirtyLocal;
+    if (!m_document->isEdgeless() && pageIndex >= 0) {
+        const QPointF origin = pagePosition(pageIndex);
+        for (const QRectF& docRect : dirtyDocRects) {
+            const QRectF local = docRect.translated(-origin).adjusted(-4.0, -4.0, 4.0, 4.0);
+            pagedDirtyLocal = pagedDirtyLocal.isNull()
+                ? local : pagedDirtyLocal.united(local);
+        }
+    }
+    finishEraserCuts(cutTargets, pagedDirtyLocal.isNull() ? nullptr : &pagedDirtyLocal);
     // One undo entry per pass comes from the snapshot diff in
     // commitEraserGesture(); recording each move here would bury the history
     // (and, because the cuts chain, restore a half-cut state).
@@ -20708,7 +20851,8 @@ int DocumentViewport::cutStrokesInTarget(const EraserTarget& target,
     return cut;
 }
 
-void DocumentViewport::finishEraserCuts(const QVector<EraserTarget>& cutTargets)
+void DocumentViewport::finishEraserCuts(const QVector<EraserTarget>& cutTargets,
+                                        const QRectF* pagedDirtyLocal)
 {
     for (const EraserTarget& target : cutTargets) {
         if (target.edgeless) {
@@ -20717,7 +20861,11 @@ void DocumentViewport::finishEraserCuts(const QVector<EraserTarget>& cutTargets)
             // The cut may have emptied the tile; this frees it.
             m_document->removeTileIfEmpty(target.tile.first, target.tile.second);
         } else {
-            m_document->markPageDirty(target.pageIndex);
+            if (pagedDirtyLocal && !pagedDirtyLocal->isEmpty()) {
+                m_document->markPageDirtyRect(target.pageIndex, *pagedDirtyLocal);
+            } else {
+                m_document->markPageDirty(target.pageIndex);
+            }
             m_ocrDirtyPages.insert(target.pageIndex);
         }
     }
@@ -21808,10 +21956,14 @@ static void restoreStroke(VectorLayer* layer, const UndoAction::StrokeSegment& s
 
 static void markSegDirty(Document* doc, const UndoAction::StrokeSegment& seg)
 {
-    if (doc->isEdgeless())
+    if (doc->isEdgeless()) {
         doc->markTileDirty(seg.tileCoord);
-    else
-        doc->markPageDirty(seg.pageIndex);
+    } else {
+        QRectF dirty = seg.stroke.boundingBox;
+        const qreal pad = seg.stroke.baseThickness * 2.0 + 8.0;
+        dirty.adjust(-pad, -pad, pad, pad);
+        doc->markPageDirtyRect(seg.pageIndex, dirty);
+    }
 }
 
 static void tryRemoveEmptyTile(Document* doc, const UndoAction::StrokeSegment& seg)
@@ -23697,6 +23849,7 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                 // ~67 MB without serving any frame. (Never while rendering the
                 // Zoom Window slice: it must not evict the viewport's caches.)
                 if (!m_regionRenderActive
+                    && !m_gpuTileRenderActive
                     && tier != VectorLayer::RenderTier::Capped &&
                     layer->hasStrokeCacheAllocated()) {
                     layer->releaseStrokeCache();

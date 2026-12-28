@@ -1634,6 +1634,15 @@ public:
      * @param index 0-based page index.
      */
     void markPageDirty(int index);
+
+    /**
+     * @brief Mark a page as dirty while recording the changed area.
+     *
+     * GPU tile caches use the page-local rectangle to rebuild only the
+     * intersecting tiles. An unknown / empty rectangle falls back to the
+     * whole-page behaviour of markPageDirty().
+     */
+    void markPageDirtyRect(int index, const QRectF& pageLocalRect);
     
     /**
      * @brief Check if a page is dirty.

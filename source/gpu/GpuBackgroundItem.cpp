@@ -16,35 +16,27 @@
 
 namespace {
 
-// Video-memory bound for cached page textures. Old textures are only freed
-// when the scene-graph root is rebuilt, never while a node still references
-// them, so eviction is deliberately lazy and generous.
-constexpr int kMaxCachedTextures = 48;
+// Video-memory bound for cached textures. Unused textures are evicted in LRU
+// order, so panning back to recently seen tiles reuses their upload instead of
+// converting and uploading the image again.
+constexpr int kMaxCachedTextures = 96;
 
-QSGGeometryNode* makeSolidNode(const QRectF& rect, const QColor& color)
+void syncSolidGeometry(QSGGeometryNode* node, const QRectF& rect)
 {
-    auto* geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
-    geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+    QSGGeometry* geometry = node->geometry();
+    if (!geometry) {
+        return;
+    }
     QSGGeometry::Point2D* v = geometry->vertexDataAsPoint2D();
     v[0].set(float(rect.left()), float(rect.top()));
     v[1].set(float(rect.right()), float(rect.top()));
     v[2].set(float(rect.left()), float(rect.bottom()));
     v[3].set(float(rect.right()), float(rect.bottom()));
-
-    auto* material = new QSGFlatColorMaterial;
-    material->setColor(color);
-    if (color.alpha() < 255) {
-        material->setFlag(QSGMaterial::Blending, true);
-    }
-
-    auto* node = new QSGGeometryNode;
-    node->setGeometry(geometry);
-    node->setMaterial(material);
-    node->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
-    return node;
+    geometry->markVertexDataDirty();
+    node->markDirty(QSGNode::DirtyGeometry);
 }
 
-QSGGeometryNode* makeLinesNode(const GpuBackgroundLayer& layer)
+QSGGeometry* makeLinesGeometry(const GpuBackgroundLayer& layer)
 {
     if (layer.lineSpacing <= 0.0 || layer.rect.isEmpty()) {
         return nullptr;
@@ -84,18 +76,7 @@ QSGGeometryNode* makeLinesNode(const GpuBackgroundLayer& layer)
     for (int i = 0; i < segments.size(); ++i) {
         v[i].set(float(segments[i].x()), float(segments[i].y()));
     }
-
-    auto* material = new QSGFlatColorMaterial;
-    material->setColor(layer.color);
-    if (layer.color.alpha() < 255) {
-        material->setFlag(QSGMaterial::Blending, true);
-    }
-
-    auto* node = new QSGGeometryNode;
-    node->setGeometry(geometry);
-    node->setMaterial(material);
-    node->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
-    return node;
+    return geometry;
 }
 
 } // namespace
@@ -119,8 +100,8 @@ void GpuBackgroundItem::setViewport(DocumentViewport* viewport)
 
 void GpuBackgroundItem::clearTextures()
 {
-    for (QSGTexture* texture : m_textures) {
-        delete texture;
+    for (auto it = m_textures.begin(); it != m_textures.end(); ++it) {
+        delete it.value().texture;
     }
     m_textures.clear();
 }
@@ -128,6 +109,9 @@ void GpuBackgroundItem::clearTextures()
 void GpuBackgroundItem::releaseResources()
 {
     clearTextures();
+    // The scene graph discards its node tree around this call; drop our raw
+    // node pointers without deleting them.
+    m_slots.clear();
 }
 
 QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
@@ -136,45 +120,77 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
         if (oldNode) {
             delete oldNode;
         }
+        m_slots.clear();
         clearTextures();
         return nullptr;
     }
 
-    // Replace the child list; textures remain cached in m_textures.
-    if (oldNode) {
+    if (!oldNode) {
+        oldNode = new QSGNode;
+        m_slots.clear();
+    } else if (oldNode->childCount() != m_slots.size()) {
+        // Defensive resync if the scene graph's children and our slots
+        // diverged (e.g. after a render-context reset).
         while (QSGNode* child = oldNode->firstChild()) {
+            oldNode->removeChildNode(child);
             delete child;
         }
-    } else {
-        oldNode = new QSGNode;
+        m_slots.clear();
     }
 
-    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-    const QVector<GpuBackgroundLayer> layers =
-        m_viewport->buildGpuBackgroundLayers(dpr);
+    const qreal dpr = window()->effectiveDevicePixelRatio();
+    const QVector<GpuBackgroundLayer> layers = m_viewport->gpuSceneLayers(dpr);
+    ++m_textureFrameSerial;
 
     QSet<QString> usedKeys;
-    for (const GpuBackgroundLayer& layer : layers) {
+    QVector<NodeSlot> oldSlots;
+    oldSlots.swap(m_slots);
+    QVector<bool> reused(oldSlots.size(), false);
+    QVector<NodeSlot> nextSlots;
+    nextSlots.reserve(layers.size());
+    QVector<QSGNode*> desiredNodes;
+    desiredNodes.reserve(layers.size());
+
+    auto takeOldSlot = [&](const GpuBackgroundLayer& layer, int preferredIndex) -> int {
+        if (preferredIndex >= 0 && preferredIndex < oldSlots.size()
+            && !reused[preferredIndex] && oldSlots[preferredIndex].node
+            && oldSlots[preferredIndex].kind == layer.kind) {
+            return preferredIndex;
+        }
+        if (layer.kind == GpuBackgroundLayer::Kind::Texture) {
+            for (int i = 0; i < oldSlots.size(); ++i) {
+                if (!reused[i] && oldSlots[i].node
+                    && oldSlots[i].kind == layer.kind
+                    && oldSlots[i].textureKey == layer.textureKey) {
+                    return i;
+                }
+            }
+        }
+        for (int i = 0; i < oldSlots.size(); ++i) {
+            if (!reused[i] && oldSlots[i].node && oldSlots[i].kind == layer.kind) {
+                return i;
+            }
+        }
+        return -1;
+    };
+
+    for (int i = 0; i < layers.size(); ++i) {
+        const GpuBackgroundLayer& layer = layers[i];
         if (layer.rect.isEmpty()) {
             continue;
         }
-        switch (layer.kind) {
-        case GpuBackgroundLayer::Kind::Solid:
-            oldNode->appendChildNode(makeSolidNode(layer.rect, layer.color));
-            break;
-        case GpuBackgroundLayer::Kind::Lines:
-            if (auto* node = makeLinesNode(layer)) {
-                oldNode->appendChildNode(node);
-            }
-            break;
-        case GpuBackgroundLayer::Kind::Texture: {
+
+        QSGTexture* texture = nullptr;
+        if (layer.kind == GpuBackgroundLayer::Kind::Texture) {
             if ((layer.image.isNull() && layer.pixmap.isNull())
                 || layer.textureKey.isEmpty()) {
-                break;
+                continue;
             }
-            usedKeys.insert(layer.textureKey);
-            QSGTexture* texture = m_textures.value(layer.textureKey, nullptr);
-            if (!texture) {
+            auto texIt = m_textures.find(layer.textureKey);
+            if (texIt != m_textures.end() && texIt.value().texture) {
+                texture = texIt.value().texture;
+                texIt.value().lastUsed = m_textureFrameSerial;
+            } else {
                 QImage image = !layer.image.isNull()
                     ? layer.image : layer.pixmap.toImage();
                 if (image.format() != QImage::Format_RGBA8888_Premultiplied) {
@@ -182,47 +198,192 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                 }
                 texture = window()->createTextureFromImage(image);
                 if (!texture) {
-                    break;
+                    continue;
                 }
                 texture->setFiltering(QSGTexture::Linear);
-                m_textures.insert(layer.textureKey, texture);
+                CachedTexture entry;
+                entry.texture = texture;
+                entry.lastUsed = m_textureFrameSerial;
+                m_textures.insert(layer.textureKey, entry);
             }
-            auto* node = new QSGSimpleTextureNode;
-            node->setTexture(texture);
-            node->setOwnsTexture(false);
-            node->setRect(layer.rect);
-            oldNode->appendChildNode(node);
-            break;
+            usedKeys.insert(layer.textureKey);
         }
-        }
-    }
 
-    // Document-space content tiles and viewport snapshots are regenerated
-    // by the viewport's own cache. Textures not referenced by this frame's
-    // nodes are stale (the CPU side keeps the pixels it wants), so release
-    // them immediately instead of letting them occupy video memory.
-    for (auto it = m_textures.begin(); it != m_textures.end();) {
-        const bool ownedByViewportCache =
-            it.key().startsWith(QLatin1String("content:"))
-            || it.key().startsWith(QLatin1String("tile:"));
-        if (ownedByViewportCache && !usedKeys.contains(it.key())) {
-            delete it.value();
-            it = m_textures.erase(it);
-        } else {
-            ++it;
+        const int reuseIndex = takeOldSlot(layer, i);
+        NodeSlot slot;
+        if (reuseIndex >= 0) {
+            reused[reuseIndex] = true;
+            slot = oldSlots[reuseIndex];
         }
-    }
 
-    // Lazy LRU-ish eviction: only when the cache grows past the cap, drop
-    // textures not used by this frame. Old nodes were deleted above.
-    if (m_textures.size() > kMaxCachedTextures) {
-        for (auto it = m_textures.begin(); it != m_textures.end();) {
-            if (!usedKeys.contains(it.key())) {
-                delete it.value();
-                it = m_textures.erase(it);
+        if (!slot.node) {
+            if (layer.kind == GpuBackgroundLayer::Kind::Solid) {
+                auto* geometryNode = new QSGGeometryNode;
+                auto* geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
+                geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+                geometryNode->setGeometry(geometry);
+                geometryNode->setMaterial(new QSGFlatColorMaterial);
+                geometryNode->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+                syncSolidGeometry(geometryNode, layer.rect);
+                slot.node = geometryNode;
+            } else if (layer.kind == GpuBackgroundLayer::Kind::Lines) {
+                QSGGeometry* geometry = makeLinesGeometry(layer);
+                if (!geometry) {
+                    continue;
+                }
+                auto* geometryNode = new QSGGeometryNode;
+                geometryNode->setGeometry(geometry);
+                geometryNode->setMaterial(new QSGFlatColorMaterial);
+                geometryNode->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+                slot.node = geometryNode;
             } else {
-                ++it;
+                if (!texture) {
+                    continue;
+                }
+                auto* textureNode = new QSGSimpleTextureNode;
+                textureNode->setOwnsTexture(false);
+                textureNode->setTexture(texture);
+                textureNode->setRect(layer.rect);
+                slot.node = textureNode;
             }
+            slot.kind = layer.kind;
+            slot.textureKey = layer.textureKey;
+            slot.rect = layer.rect;
+            slot.color = layer.color;
+            slot.drawVerticalLines = layer.drawVerticalLines;
+            slot.lineSpacing = layer.lineSpacing;
+            slot.lineStartX = layer.lineStartX;
+            slot.lineStartY = layer.lineStartY;
+        } else {
+            switch (layer.kind) {
+            case GpuBackgroundLayer::Kind::Solid: {
+                auto* geometryNode = static_cast<QSGGeometryNode*>(slot.node);
+                if (slot.rect != layer.rect) {
+                    syncSolidGeometry(geometryNode, layer.rect);
+                    slot.rect = layer.rect;
+                }
+                if (slot.color != layer.color) {
+                    auto* material = static_cast<QSGFlatColorMaterial*>(
+                        geometryNode->material());
+                    material->setColor(layer.color);
+                    material->setFlag(QSGMaterial::Blending, layer.color.alpha() < 255);
+                    geometryNode->markDirty(QSGNode::DirtyMaterial);
+                    slot.color = layer.color;
+                }
+                break;
+            }
+            case GpuBackgroundLayer::Kind::Lines: {
+                auto* geometryNode = static_cast<QSGGeometryNode*>(slot.node);
+                const bool geometryChanged = slot.rect != layer.rect
+                    || !qFuzzyCompare(slot.lineSpacing + 1.0, layer.lineSpacing + 1.0)
+                    || slot.drawVerticalLines != layer.drawVerticalLines
+                    || !qFuzzyCompare(slot.lineStartX + 1.0, layer.lineStartX + 1.0)
+                    || !qFuzzyCompare(slot.lineStartY + 1.0, layer.lineStartY + 1.0);
+                if (geometryChanged) {
+                    QSGGeometry* geometry = makeLinesGeometry(layer);
+                    if (!geometry) {
+                        if (slot.node->parent()) {
+                            slot.node->parent()->removeChildNode(slot.node);
+                        }
+                        delete slot.node;
+                        slot.node = nullptr;
+                        continue;
+                    }
+                    geometryNode->setGeometry(geometry);
+                    geometryNode->markDirty(QSGNode::DirtyGeometry);
+                    slot.rect = layer.rect;
+                    slot.drawVerticalLines = layer.drawVerticalLines;
+                    slot.lineSpacing = layer.lineSpacing;
+                    slot.lineStartX = layer.lineStartX;
+                    slot.lineStartY = layer.lineStartY;
+                }
+                if (slot.color != layer.color) {
+                    auto* material = static_cast<QSGFlatColorMaterial*>(
+                        geometryNode->material());
+                    material->setColor(layer.color);
+                    material->setFlag(QSGMaterial::Blending, layer.color.alpha() < 255);
+                    geometryNode->markDirty(QSGNode::DirtyMaterial);
+                    slot.color = layer.color;
+                }
+                break;
+            }
+            case GpuBackgroundLayer::Kind::Texture: {
+                auto* textureNode = static_cast<QSGSimpleTextureNode*>(slot.node);
+                if (slot.textureKey != layer.textureKey) {
+                    textureNode->setTexture(texture);
+                    slot.textureKey = layer.textureKey;
+                }
+                if (slot.rect != layer.rect) {
+                    textureNode->setRect(layer.rect);
+                    slot.rect = layer.rect;
+                }
+                break;
+            }
+            }
+        }
+
+        if (!slot.node) {
+            continue;
+        }
+        nextSlots.append(slot);
+        desiredNodes.append(slot.node);
+    }
+
+    // Delete old nodes that were not reused this frame.
+    for (int i = 0; i < oldSlots.size(); ++i) {
+        if (reused[i] || !oldSlots[i].node) {
+            continue;
+        }
+        if (oldSlots[i].node->parent()) {
+            oldSlots[i].node->parent()->removeChildNode(oldSlots[i].node);
+        }
+        delete oldSlots[i].node;
+    }
+
+    // Keep the QSG child order identical to the layer order. Order normally
+    // stays stable across frames, so the fast path only walks the list.
+    bool orderOk = oldNode->childCount() == desiredNodes.size();
+    if (orderOk) {
+        int idx = 0;
+        for (QSGNode* child = oldNode->firstChild(); child;
+             child = child->nextSibling(), ++idx) {
+            if (idx >= desiredNodes.size() || child != desiredNodes[idx]) {
+                orderOk = false;
+                break;
+            }
+        }
+    }
+    if (!orderOk) {
+        while (QSGNode* child = oldNode->firstChild()) {
+            oldNode->removeChildNode(child);
+        }
+        for (QSGNode* node : desiredNodes) {
+            if (node->parent()) {
+                node->parent()->removeChildNode(node);
+            }
+            oldNode->appendChildNode(node);
+        }
+    }
+    m_slots = nextSlots;
+
+    // LRU-evict textures that the current frame no longer references.
+    if (m_textures.size() > kMaxCachedTextures) {
+        while (m_textures.size() > kMaxCachedTextures) {
+            auto victim = m_textures.end();
+            for (auto it = m_textures.begin(); it != m_textures.end(); ++it) {
+                if (usedKeys.contains(it.key())) {
+                    continue;
+                }
+                if (victim == m_textures.end()
+                    || it.value().lastUsed < victim.value().lastUsed) {
+                    victim = it;
+                }
+            }
+            if (victim == m_textures.end()) {
+                break;
+            }
+            delete victim.value().texture;
+            m_textures.erase(victim);
         }
     }
 

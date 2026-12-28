@@ -8196,16 +8196,10 @@ public:
 
         // A content edit with a known dirty region only re-rasterises the
         // tile intersecting it.
-        const QPointF pos = viewport.pagePosition(0);
-        const QRectF strokeVp(
-            (pos.x() + 80.0 - viewport.panOffset().x()) * viewport.zoomLevel(),
-            (pos.y() + 285.0 - viewport.panOffset().y()) * viewport.zoomLevel(),
-            250.0 * viewport.zoomLevel(), 70.0 * viewport.zoomLevel());
-        viewport.m_gpuContentPendingRegion = QRegion(strokeVp.toAlignedRect());
         const quint64 buildsBeforeEdit = viewport.m_gpuTileBuilds;
         const quint64 reusesBeforeEdit = viewport.m_gpuTileReuses;
         page->activeLayer()->addStroke(strokeAtY(320.0, Qt::blue));
-        doc->markPageDirty(0);
+        doc->markPageDirtyRect(0, QRectF(80.0, 285.0, 250.0, 70.0));
         tiles = viewport.buildGpuTileLayers(1.0);
         if (viewport.m_gpuTileBuilds != buildsBeforeEdit + 1)
             return fail("dirty edit did not rebuild exactly the affected tile");
@@ -8215,8 +8209,8 @@ public:
             return fail("edited tile is missing the new ink");
         if (sampleTiles(tiles, QPointF(200.0, 150.0)).alpha() == 0)
             return fail("edited tile lost untouched ink");
-        if (viewport.m_gpuContentPendingRegion.rectCount() != 0)
-            return fail("tile build did not consume the dirty region");
+        if (page->gpuDirtyAll || page->gpuDirtyRectValid)
+            return fail("tile build did not consume the page dirty hint");
 
         // Without a dirty region, every visible tile of the edited page is
         // rebuilt so no stale pixels can survive.

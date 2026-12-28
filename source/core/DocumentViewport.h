@@ -5609,7 +5609,8 @@ private:
      * @brief Bookkeeping after cuts: dirty flags, OCR, and freeing emptied tiles.
      * @param cutTargets The targets in which at least one stroke was cut.
      */
-    void finishEraserCuts(const QVector<EraserTarget>& cutTargets);
+    void finishEraserCuts(const QVector<EraserTarget>& cutTargets,
+                          const QRectF* pagedDirtyLocal = nullptr);
 
     /**
      * @brief Turn the buffered eraser actions into undo entries.
@@ -5739,6 +5740,14 @@ private:
     bool gpuBaseInUse() const;
     void syncGpuChildrenGeometry();
     QVector<GpuBackgroundLayer> buildGpuBackgroundLayers(qreal dpr);
+    /// Cached layer list handed to the scene graph so an update does not
+    /// rebuild backgrounds and tiles a second/third time.
+    QVector<GpuBackgroundLayer> gpuSceneLayers(qreal dpr);
+    /// Cheap hash of everything that affects the GPU background/tile layers.
+    /// The scene graph is only refreshed when this changes (plus explicit
+    /// dirty flags), so overlay-only repaints (live strokes, cursors) never
+    /// re-render the full Qt Quick canvas.
+    quint64 computeGpuSceneSignature(qreal dpr);
     QPixmap resolveGpuPdfPixmap(Page* page, qreal dpi);
     /// Paint the not-yet-migrated document content and interactive overlays
     /// on top of the GPU background canvas (used by GpuOverlayWidget).
@@ -5790,6 +5799,13 @@ private:
     quint64 m_gpuTileBuilds = 0;
     quint64 m_gpuTileReuses = 0;
     quint64 m_gpuTileEvictions = 0;
+    QVector<GpuBackgroundLayer> m_gpuFrameLayers;
+    quint64 m_gpuFrameLayersSignature = 0;
+    qreal m_gpuFrameLayersDpr = 0.0;
+    bool m_gpuFrameLayersValid = false;
+    quint64 m_gpuSceneSignature = 0;
+    bool m_gpuSceneSignatureValid = false;
+    bool m_gpuSceneDirty = true;
 
     // ===== Rendering Helpers (Task 1.3.3) =====
     

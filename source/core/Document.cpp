@@ -1838,6 +1838,37 @@ void Document::markPageDirty(int index)
     auto loaded = m_loadedPages.find(uuid);
     if (loaded != m_loadedPages.end() && loaded->second) {
         ++loaded->second->contentRevision;
+        // Unknown extent: every visible tile of the page must be rebuilt.
+        loaded->second->gpuDirtyAll = true;
+        loaded->second->gpuDirtyRectValid = false;
+        loaded->second->gpuDirtyRect = QRectF();
+    }
+    markModified();
+}
+
+void Document::markPageDirtyRect(int index, const QRectF& pageLocalRect)
+{
+    if (index < 0 || index >= m_pageOrder.size()) {
+        return;
+    }
+    if (pageLocalRect.isNull() || pageLocalRect.isEmpty()) {
+        markPageDirty(index);
+        return;
+    }
+    QString uuid = m_pageOrder[index];
+    m_dirtyPages.insert(uuid);
+    auto loaded = m_loadedPages.find(uuid);
+    if (loaded != m_loadedPages.end() && loaded->second) {
+        Page* page = loaded->second.get();
+        ++page->contentRevision;
+        if (!page->gpuDirtyAll) {
+            if (page->gpuDirtyRectValid) {
+                page->gpuDirtyRect = page->gpuDirtyRect.united(pageLocalRect);
+            } else {
+                page->gpuDirtyRect = pageLocalRect;
+                page->gpuDirtyRectValid = true;
+            }
+        }
     }
     markModified();
 }

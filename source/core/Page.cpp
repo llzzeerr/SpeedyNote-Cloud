@@ -10,6 +10,7 @@
 #include <QUuid>       // Phase C.0.1: UUID generation for LinkObject position links
 #include <algorithm>
 #include <climits>  // For INT_MIN (Phase O3.5.5: affinity filtering)
+#include <cmath>
 
 // ===== Constructors =====
 
@@ -340,6 +341,7 @@ void Page::addObject(std::unique_ptr<InsertedObject> obj)
         
         objects.push_back(std::move(obj));
         objectsByAffinity[affinity].push_back(ptr);
+        invalidateSortedObjectCache();
         
         modified = true;
     }
@@ -368,6 +370,7 @@ bool Page::removeObject(const QString& id)
             
             // Remove from objects vector
             objects.erase(objects.begin() + i);
+            invalidateSortedObjectCache();
             modified = true;
             return true;
         }
@@ -398,6 +401,7 @@ std::unique_ptr<InsertedObject> Page::extractObject(const QString& id)
             // Extract from objects vector (move ownership out)
             std::unique_ptr<InsertedObject> extracted = std::move(objects[i]);
             objects.erase(objects.begin() + i);
+            invalidateSortedObjectCache();
             modified = true;
             return extracted;
         }
@@ -456,6 +460,7 @@ void Page::sortObjectsByZOrder()
                  const std::unique_ptr<InsertedObject>& b) {
                   return a->zOrder < b->zOrder;
               });
+    invalidateSortedObjectCache();
 }
 
 void Page::rebuildAffinityMap()
@@ -470,6 +475,7 @@ void Page::rebuildAffinityMap()
             objectsByAffinity[affinity].push_back(obj.get());
         }
     }
+    invalidateSortedObjectCache();
 }
 
 bool Page::updateObjectAffinity(const QString& id, int newAffinity)
@@ -506,6 +512,7 @@ bool Page::updateObjectAffinity(const QString& id, int newAffinity)
     
     // Add to new affinity group
     objectsByAffinity[newAffinity].push_back(obj);
+    invalidateSortedObjectCache();
     
     modified = true;
     return true;
@@ -686,17 +693,41 @@ void Page::renderObjectsWithAffinity(QPainter& painter, qreal zoom, int affinity
     if (it == objectsByAffinity.end()) {
         return;  // No objects with this affinity
     }
-    
-    // Get the objects for this affinity group
-    // Note: We need to copy and sort because the map stores non-const pointers
-    // but we're in a const method. We sort by zOrder within this affinity group.
-    std::vector<InsertedObject*> objs = it->second;
-    
-    std::sort(objs.begin(), objs.end(),
-              [](InsertedObject* a, InsertedObject* b) {
-                  return a->zOrder < b->zOrder;
-              });
-    
+
+    // Lazily build the z-order-sorted cache once per object change instead of
+    // copying and sorting the pointer list on every paint/tile rasterisation.
+    if (!objectsByAffinitySortedValid) {
+        objectsByAffinitySorted.clear();
+        for (const auto& group : objectsByAffinity) {
+            std::vector<InsertedObject*> sorted = group.second;
+            std::sort(sorted.begin(), sorted.end(),
+                      [](InsertedObject* a, InsertedObject* b) {
+                          return a->zOrder < b->zOrder;
+                      });
+            objectsByAffinitySorted.emplace(group.first, std::move(sorted));
+        }
+        objectsByAffinitySortedValid = true;
+    }
+    auto sortedIt = objectsByAffinitySorted.find(affinity);
+    if (sortedIt == objectsByAffinitySorted.end()) {
+        return;
+    }
+    const std::vector<InsertedObject*>& objs = sortedIt->second;
+
+    // Cull objects against the painter's clip rectangle when one is active
+    // (GPU tiles clip to their tile rect; partial repaints clip to the dirty
+    // region). Text boxes in particular would otherwise re-draw their whole
+    // laid-out document only for QPainter to clip it away.
+    QRectF clipRect;
+    bool hasClip = false;
+    if (painter.hasClipping()) {
+        const QRectF cb = painter.clipBoundingRect();
+        if (cb.isValid() && !cb.isEmpty()) {
+            clipRect = cb;
+            hasClip = true;
+        }
+    }
+
     // Render each visible object in this affinity group
     for (InsertedObject* obj : objs) {
         // Phase O4.1: Skip excluded objects (used during background snapshot capture)
@@ -705,6 +736,22 @@ void Page::renderObjectsWithAffinity(QPainter& painter, qreal zoom, int affinity
         }
         
         if (obj->visible) {
+            if (hasClip) {
+                QRectF bounds = obj->boundingRect();
+                if (!qFuzzyIsNull(obj->rotation)) {
+                    // Conservative axis-aligned bounds for rotated objects.
+                    const QPointF c = bounds.center();
+                    const qreal halfDiag = std::sqrt(bounds.width() * bounds.width()
+                                                     + bounds.height() * bounds.height()) * 0.5;
+                    bounds = QRectF(c.x() - halfDiag, c.y() - halfDiag,
+                                    halfDiag * 2.0, halfDiag * 2.0);
+                }
+                // Small pad for outlines, shadows and antialiased edges.
+                bounds.adjust(-8.0, -8.0, 8.0, 8.0);
+                if (!bounds.intersects(clipRect)) {
+                    continue;
+                }
+            }
             if (!suppressTextObjectId.isEmpty()
                 && obj->id == suppressTextObjectId
                 && obj->type() == QLatin1String("textbox")) {
@@ -987,6 +1034,7 @@ void Page::clearContent()
     // Clear objects and affinity map
     objects.clear();
     objectsByAffinity.clear();
+    invalidateSortedObjectCache();
     
     modified = true;
 }

@@ -8,10 +8,17 @@
 // existing Qt painter path until later migration layers move them over.
 // ============================================================================
 
+#include "GpuBackgroundScene.h"
+
+#include <QColor>
 #include <QHash>
 #include <QQuickItem>
+#include <QRectF>
+#include <QString>
+#include <QVector>
 
 class DocumentViewport;
+class QSGNode;
 class QSGTexture;
 
 class GpuBackgroundItem : public QQuickItem
@@ -29,8 +36,30 @@ protected:
     void releaseResources() override;
 
 private:
+    struct CachedTexture {
+        QSGTexture* texture = nullptr;
+        quint64 lastUsed = 0;
+    };
+
+    // Bookkeeping for one live QSG child node. Nodes are reused across frames
+    // and only their geometry / material / texture reference is updated, so a
+    // repaint no longer deletes and recreates the whole QSG tree.
+    struct NodeSlot {
+        GpuBackgroundLayer::Kind kind = GpuBackgroundLayer::Kind::Solid;
+        QSGNode* node = nullptr;
+        QString textureKey;
+        QRectF rect;
+        QColor color;
+        bool drawVerticalLines = false;
+        qreal lineSpacing = 0.0;
+        qreal lineStartX = 0.0;
+        qreal lineStartY = 0.0;
+    };
+
     void clearTextures();
 
     DocumentViewport* m_viewport = nullptr;
-    QHash<QString, QSGTexture*> m_textures;
+    QHash<QString, CachedTexture> m_textures;
+    QVector<NodeSlot> m_slots;
+    quint64 m_textureFrameSerial = 0;
 };

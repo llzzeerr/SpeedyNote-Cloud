@@ -50,6 +50,14 @@ public:
     /// Document::markPageDirty so GPU tile caches can invalidate just the
     /// edited page without giving up reuse of every other visible page.
     quint64 contentRevision = 0;
+    /// Runtime-only GPU tile dirty hint accumulated since the last tile build
+    /// for this page. `gpuDirtyAll` means the change extent is unknown, so
+    /// every visible tile of the page has to be re-rasterised. Otherwise
+    /// `gpuDirtyRect` (page-local coordinates) is the union of the known
+    /// changed areas and only intersecting tiles need rebuilding.
+    bool gpuDirtyAll = true;
+    bool gpuDirtyRectValid = false;
+    QRectF gpuDirtyRect;
     
     // ===== Background =====
     
@@ -109,6 +117,14 @@ public:
      * Call rebuildAffinityMap() after bulk operations or loading from JSON.
      */
     std::map<int, std::vector<InsertedObject*>> objectsByAffinity;
+
+    /// Lazily built z-order-sorted copy of `objectsByAffinity` used by
+    /// renderObjectsWithAffinity() so every paint does not copy and sort the
+    /// object pointers again. Invalidated by the mutators below.
+    mutable std::map<int, std::vector<InsertedObject*>> objectsByAffinitySorted;
+    mutable bool objectsByAffinitySortedValid = false;
+
+    void invalidateSortedObjectCache() const { objectsByAffinitySortedValid = false; }
     
     // ===== OCR Data (Phase 1A - derived cache) =====
     QVector<OcrTextBlock> ocrTextBlocks;    ///< Recognized text blocks (derived from strokes)
