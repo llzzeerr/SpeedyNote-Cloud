@@ -1010,10 +1010,13 @@ public:
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const bool rasterTarget = !target.isNull() && target.isDetached()
-            && target.devicePixelRatio() == 1.0
             && (target.format() == QImage::Format_ARGB32_Premultiplied
                 || target.format() == QImage::Format_RGB32);
-        const QTransform world = painter.worldTransform();
+        // combinedTransform() includes the target's device-pixel scaling (the
+        // focus cache maps logical page units to physical cache pixels through
+        // its devicePixelRatio); band views are DPR-1 images backed by the
+        // target's scanlines, so their world transform is that full mapping.
+        const QTransform world = painter.combinedTransform();
         const QRect deviceClip = world.mapRect(clipRect).toAlignedRect()
                                      .intersected(target.rect());
         const int maxThreads = qBound(2, int(std::thread::hardware_concurrency()), 4);
@@ -1564,14 +1567,32 @@ private:
     void rebuildFocusCache(qreal zoom, qreal dpr,
                            const QRectF& focusRect,
                            const QSize& physicalSize) const {
-        m_focusCache = QPixmap(physicalSize);
-        m_focusCache.setDevicePixelRatio(zoom * dpr);
-        m_focusCache.fill(Qt::transparent);
-
         m_focusZoom = zoom;
         m_focusDpr  = dpr;
         m_focusRect = focusRect;
         m_focusCacheDirty = false;
+
+        const bool useParallelImage = m_strokes.size() >= 48
+            && physicalSize.width() > 0 && physicalSize.height() > 0;
+        if (useParallelImage) {
+            // Render into a parallel QImage, then hand the pixels to QPixmap.
+            QImage image(physicalSize, QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(zoom * dpr);
+            image.fill(Qt::transparent);
+            {
+                QPainter p(&image);
+                beginFocusPainter(p);
+                p.setClipRect(focusRect);
+                renderDirectIntoImage(p, image, focusRect);
+            }
+            m_focusCache = QPixmap::fromImage(image);
+            m_focusCache.setDevicePixelRatio(zoom * dpr);
+            return;
+        }
+
+        m_focusCache = QPixmap(physicalSize);
+        m_focusCache.setDevicePixelRatio(zoom * dpr);
+        m_focusCache.fill(Qt::transparent);
 
         if (m_strokes.isEmpty()) return;
 
@@ -1618,17 +1639,41 @@ private:
         qreal cacheDpr = rawScale;
 #endif
         
-        m_strokeCache = QPixmap(physicalSize);
-        m_strokeCache.setDevicePixelRatio(cacheDpr);
-        m_strokeCache.fill(Qt::transparent);
-        
         if (m_strokes.isEmpty()) {
+            m_strokeCache = QPixmap(physicalSize);
+            m_strokeCache.setDevicePixelRatio(cacheDpr);
+            m_strokeCache.fill(Qt::transparent);
             m_strokeCacheDirty = false;
             m_cacheZoom = zoom;
             m_cacheDpr = dpr;
             m_cacheDivisor = divisor;
             return;
         }
+
+        if (m_strokes.size() >= 48 && physicalSize.width() > 0
+            && physicalSize.height() > 0) {
+            QImage image(physicalSize, QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(cacheDpr);
+            image.fill(Qt::transparent);
+            {
+                QPainter cachePainter(&image);
+                cachePainter.setRenderHint(QPainter::Antialiasing, true);
+                applyCachePainterScale(cachePainter, rawScale);
+                renderDirectIntoImage(cachePainter, image,
+                                      QRectF(QPointF(0, 0), size));
+            }
+            m_strokeCache = QPixmap::fromImage(image);
+            m_strokeCache.setDevicePixelRatio(cacheDpr);
+            m_strokeCacheDirty = false;
+            m_cacheZoom = zoom;
+            m_cacheDpr = dpr;
+            m_cacheDivisor = divisor;
+            return;
+        }
+
+        m_strokeCache = QPixmap(physicalSize);
+        m_strokeCache.setDevicePixelRatio(cacheDpr);
+        m_strokeCache.fill(Qt::transparent);
         
         QPainter cachePainter(&m_strokeCache);
         cachePainter.setRenderHint(QPainter::Antialiasing, true);
