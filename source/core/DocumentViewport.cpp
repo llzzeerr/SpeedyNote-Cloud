@@ -6185,6 +6185,12 @@ void DocumentViewport::mouseReleaseEvent(QMouseEvent* event)
 
 void DocumentViewport::contextMenuEvent(QContextMenuEvent* event)
 {
+    // Band editing uses right-click to remove a band; do not open menus.
+    if (m_pdfGapEditMode) {
+        event->accept();
+        return;
+    }
+
     if (m_contextMenuTargetsInlineEditor) {
         m_contextMenuTargetsInlineEditor = false;
         if (m_inlineTextBoxEditor && m_inlineEditSession.active) {

@@ -3051,6 +3051,7 @@ void MainWindow::connectViewportScrollSignals(DocumentViewport* viewport) {
             m_pagePanelActionBar->setCurrentPage(viewport->currentPageIndex());
             m_pagePanelActionBar->setAutoLayoutEnabled(viewport->autoLayoutEnabled());
         }
+        m_pagePanelActionBar->setPdfGapEditChecked(viewport->pdfGapEditMode());
     }
     
     // Phase M.3 / M.8: Refresh markdown notes sidebar when page changes
