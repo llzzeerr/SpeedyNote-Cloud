@@ -3922,7 +3922,10 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
         m_gpuTileContentActive = false;
         return layers;
     }
-    const qreal tileLogical = qreal(kGpuTilePixels) / rasterScale;
+    // At low raster scales keep tiles at most 256 logical pixels so a single
+    // stroke/undo only re-rasterises a small region (512 physical pixels at
+    // DPR 2 / zoom 2+ stays unchanged).
+    const qreal tileLogical = qMin(qreal(256.0), qreal(kGpuTilePixels) / rasterScale);
 
     const QRectF viewportRect(rect());
     const QRectF visibleDoc = visibleRect();
@@ -4052,6 +4055,12 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                     fresh.pageRevision = pageRevision;
                     fresh.textureKey = QStringLiteral("tile:%1:%2")
                         .arg(key).arg(++m_gpuTileVersionSerial);
+                    fresh.structuralKey = key;
+                    fresh.pageIndex = pageIdx;
+                    fresh.scaleKey = scaleKey;
+                    fresh.pageLocalRect = tileRect;
+                    fresh.documentGeneration = m_documentGeneration;
+                    fresh.darkMode = m_isDarkMode;
                     it = m_gpuTiles.insert(key, fresh);
                     ++m_gpuTileBuilds;
                 } else {
@@ -4064,6 +4073,7 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 layer.rect = tileVp;
                 layer.image = it->image;
                 layer.textureKey = it->textureKey;
+                layer.textureGroup = key;
                 layers.append(layer);
             }
         }
@@ -4078,6 +4088,99 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
     m_gpuTileContentActive = !layers.isEmpty();
     evictGpuTiles(frameSerial);
     return layers;
+}
+
+QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int pageIndex,
+                                                            const VectorStroke& stroke,
+                                                            quint64 expectedRevision)
+{
+    QVector<QString> patched;
+    if (!page || !m_document || m_document->isEdgeless()
+        || stroke.points.isEmpty() || stroke.boundingBox.isEmpty()) {
+        return patched;
+    }
+    // Only useful while tiles are the live content path: otherwise the
+    // frame still goes through the CPU painter, and a pending full-page
+    // rebuild would re-rasterise these tiles anyway.
+    if (!gpuTileContentUsable() || page->gpuDirtyAll) {
+        return patched;
+    }
+    const int activeLayerIdx = page->activeLayerIndex;
+    VectorLayer* activeLayer = page->activeLayer();
+    if (!activeLayer || !activeLayer->visible
+        || activeLayerIdx != page->layerCount() - 1) {
+        return patched;
+    }
+    // Objects with affinity >= active layer are drawn after this layer, so a
+    // stroke patched on top would cover them.
+    for (auto it = page->objectsByAffinity.lower_bound(activeLayerIdx);
+         it != page->objectsByAffinity.end(); ++it) {
+        if (!it->second.empty()) {
+            return patched;
+        }
+    }
+
+    const qreal baseDpr = gpuPixelRatio();
+    const qreal effectiveScale = qBound(kGpuTileMinScale,
+                                        (baseDpr > 0.0 ? baseDpr : devicePixelRatioF())
+                                            * m_zoomLevel,
+                                        kGpuTileMaxScale);
+    const int currentScaleKey = qMax(1, qRound(effectiveScale
+                                               * qreal(kGpuTileScaleQuantization)));
+    const QRectF pageLocal(0.0, 0.0, page->size.width(), page->size.height());
+    const QRectF strokeBounds = stroke.boundingBox;
+
+    for (auto it = m_gpuTiles.begin(); it != m_gpuTiles.end(); ++it) {
+        GpuTileEntry& entry = it.value();
+        if (entry.pageIndex != pageIndex || entry.scaleKey != currentScaleKey
+            || entry.documentGeneration != m_documentGeneration
+            || entry.darkMode != m_isDarkMode
+            || entry.pageRevision != expectedRevision
+            || entry.image.isNull() || entry.structuralKey.isEmpty()
+            || entry.pageLocalRect.isEmpty()
+            || !entry.pageLocalRect.intersects(strokeBounds)) {
+            continue;
+        }
+        const qreal tileScale = qreal(entry.scaleKey)
+            / qreal(kGpuTileScaleQuantization);
+        if (tileScale <= 0.0) {
+            continue;
+        }
+        const qreal tileLogical = qMin(qreal(256.0),
+                                       qreal(kGpuTilePixels) / tileScale);
+        const int col = qRound(entry.pageLocalRect.x() / tileLogical);
+        const int row = qRound(entry.pageLocalRect.y() / tileLogical);
+        const QRectF gridRect(col * tileLogical, row * tileLogical,
+                              tileLogical, tileLogical);
+        if (entry.pageLocalRect != gridRect.intersected(pageLocal)
+            || entry.structuralKey
+                != gpuTileStructuralKey(page, pageIndex, col, row,
+                                        entry.scaleKey)) {
+            continue;
+        }
+
+        // Mirror exactly how buildGpuTileLayers() sets up its tile painter.
+        QPainter painter(&entry.image);
+        if (!painter.isActive()) {
+            continue;
+        }
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.scale(tileScale, tileScale);
+        painter.translate(-entry.pageLocalRect.x(), -entry.pageLocalRect.y());
+        painter.setClipRect(entry.pageLocalRect);
+        // Topmost element on the page: replaying only the new stroke over the
+        // cached pixels is identical to re-rendering the whole tile.
+        VectorLayer::renderStroke(painter, stroke);
+        painter.end();
+
+        // New key so the Qt Quick item uploads the updated pixels; the old
+        // texture for this tile group is dropped by GpuBackgroundItem.
+        entry.textureKey = QStringLiteral("tile:%1:%2")
+            .arg(entry.structuralKey).arg(++m_gpuTileVersionSerial);
+        patched.append(it.key());
+    }
+    return patched;
 }
 
 void DocumentViewport::paintEvent(QPaintEvent* event)
@@ -8570,6 +8673,7 @@ void DocumentViewport::finishStroke()
     if (page) {
         VectorLayer* layer = page->activeLayer();
         if (layer) {
+            const quint64 previousRevision = page->contentRevision;
             layer->addStroke(m_currentStroke);
             
             // Mark page dirty for lazy save (BUG FIX: was missing, causing strokes to not save).
@@ -8577,7 +8681,20 @@ void DocumentViewport::finishStroke()
             QRectF strokeDirty = m_currentStroke.boundingBox;
             const qreal strokePad = m_currentStroke.baseThickness * 2.0 + 8.0;
             strokeDirty.adjust(-strokePad, -strokePad, strokePad, strokePad);
+
+            // Paint the new stroke straight into cached GPU tiles when it is
+            // the topmost element on the page; the tile builder then reuses
+            // those pixels instead of re-rasterising the whole tile.
+            const QVector<QString> patchedTiles = appendStrokeIntoGpuTiles(
+                page, m_activeDrawingPage, m_currentStroke, previousRevision);
+
             m_document->markPageDirtyRect(m_activeDrawingPage, strokeDirty);
+            for (const QString& tileKey : patchedTiles) {
+                auto tileIt = m_gpuTiles.find(tileKey);
+                if (tileIt != m_gpuTiles.end()) {
+                    tileIt->pageRevision = page->contentRevision;
+                }
+            }
             
             // Push to undo stack
             pushPageStrokeUndo(m_activeDrawingPage, UndoAction::AddStroke, m_currentStroke, page->activeLayerIndex);
@@ -8929,10 +9046,22 @@ void DocumentViewport::createStraightLineStroke(const QPointF& start, const QPoi
         VectorLayer* layer = page->activeLayer();
         if (!layer) return;
         
+        const quint64 previousRevision = page->contentRevision;
         layer->addStroke(stroke);
         
         // Mark page dirty for lazy save (BUG FIX: was missing)
-        m_document->markPageDirty(m_straightLinePageIndex);
+        QRectF strokeDirty = stroke.boundingBox;
+        const qreal strokePad = stroke.baseThickness * 2.0 + 8.0;
+        strokeDirty.adjust(-strokePad, -strokePad, strokePad, strokePad);
+        const QVector<QString> patchedTiles = appendStrokeIntoGpuTiles(
+            page, m_straightLinePageIndex, stroke, previousRevision);
+        m_document->markPageDirtyRect(m_straightLinePageIndex, strokeDirty);
+        for (const QString& tileKey : patchedTiles) {
+            auto tileIt = m_gpuTiles.find(tileKey);
+            if (tileIt != m_gpuTiles.end()) {
+                tileIt->pageRevision = page->contentRevision;
+            }
+        }
         
         // Push to undo stack (same pattern as finishStroke)
         pushPageStrokeUndo(m_straightLinePageIndex, UndoAction::AddStroke, stroke, page->activeLayerIndex);

@@ -143,6 +143,7 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
     ++m_textureFrameSerial;
 
     QSet<QString> usedKeys;
+    QHash<QString, QString> groupKeys;
     QVector<NodeSlot> oldSlots;
     oldSlots.swap(m_slots);
     QVector<bool> reused(oldSlots.size(), false);
@@ -203,10 +204,14 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                 texture->setFiltering(QSGTexture::Linear);
                 CachedTexture entry;
                 entry.texture = texture;
+                entry.group = layer.textureGroup;
                 entry.lastUsed = m_textureFrameSerial;
                 m_textures.insert(layer.textureKey, entry);
             }
             usedKeys.insert(layer.textureKey);
+            if (!layer.textureGroup.isEmpty()) {
+                groupKeys.insert(layer.textureGroup, layer.textureKey);
+            }
         }
 
         const int reuseIndex = takeOldSlot(layer, i);
@@ -365,6 +370,20 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
         }
     }
     m_slots = nextSlots;
+
+    // A tile that was incremented in place gets a new texture key; drop its
+    // previous upload right away so repeated stroke commits do not pile up
+    // dead tile textures in the LRU cache.
+    for (auto it = m_textures.begin(); it != m_textures.end();) {
+        const QString& group = it.value().group;
+        if (!group.isEmpty() && !usedKeys.contains(it.key())
+            && groupKeys.contains(group) && groupKeys.value(group) != it.key()) {
+            delete it.value().texture;
+            it = m_textures.erase(it);
+        } else {
+            ++it;
+        }
+    }
 
     // LRU-evict textures that the current frame no longer references.
     if (m_textures.size() > kMaxCachedTextures) {

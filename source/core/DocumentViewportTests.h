@@ -8195,17 +8195,28 @@ public:
             return fail("returning to a cached scale rebuilt tiles");
 
         // A content edit with a known dirty region only re-rasterises the
-        // tile intersecting it.
+        // tile intersecting it. Keep this stroke and its dirty rect inside a
+        // single 256-logical-pixel tile so exactly one tile rebuilds.
+        VectorStroke smallStroke;
+        smallStroke.color = Qt::blue;
+        smallStroke.baseThickness = 8.0;
+        for (int i = 0; i <= 10; ++i) {
+            StrokePoint pt;
+            pt.pos = QPointF(60.0 + i * 8.0, 320.0);
+            pt.pressure = 1.0;
+            smallStroke.points.append(pt);
+        }
+        smallStroke.updateBoundingBox();
         const quint64 buildsBeforeEdit = viewport.m_gpuTileBuilds;
         const quint64 reusesBeforeEdit = viewport.m_gpuTileReuses;
-        page->activeLayer()->addStroke(strokeAtY(320.0, Qt::blue));
-        doc->markPageDirtyRect(0, QRectF(80.0, 285.0, 250.0, 70.0));
+        page->activeLayer()->addStroke(smallStroke);
+        doc->markPageDirtyRect(0, QRectF(40.0, 290.0, 140.0, 60.0));
         tiles = viewport.buildGpuTileLayers(1.0);
         if (viewport.m_gpuTileBuilds != buildsBeforeEdit + 1)
             return fail("dirty edit did not rebuild exactly the affected tile");
         if (viewport.m_gpuTileReuses <= reusesBeforeEdit)
             return fail("dirty edit failed to reuse unaffected tiles");
-        if (sampleTiles(tiles, QPointF(200.0, 320.0)).alpha() == 0)
+        if (sampleTiles(tiles, QPointF(100.0, 320.0)).alpha() == 0)
             return fail("edited tile is missing the new ink");
         if (sampleTiles(tiles, QPointF(200.0, 150.0)).alpha() == 0)
             return fail("edited tile lost untouched ink");

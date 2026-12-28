@@ -5775,9 +5775,21 @@ private:
     struct GpuTileEntry {
         QImage image;
         QString textureKey;
+        QString structuralKey;
         quint64 pageRevision = 0;
         quint64 lastUsed = 0;
+        int pageIndex = -1;
+        int scaleKey = 0;
+        QRectF pageLocalRect;
+        quint64 documentGeneration = 0;
+        bool darkMode = false;
     };
+    /// Append a freshly committed stroke on top of cached tiles when the
+    /// active layer is topmost and nothing renders above it. Returns the hash
+    /// keys of patched entries so the caller can stamp the new revision.
+    QVector<QString> appendStrokeIntoGpuTiles(Page* page, int pageIndex,
+                                              const VectorStroke& stroke,
+                                              quint64 expectedRevision);
 
     QQuickWidget* m_gpuCanvas = nullptr;
     GpuBackgroundItem* m_gpuItem = nullptr;

@@ -43,6 +43,12 @@ struct GpuBackgroundLayer {
     /// Stable cache identity for a texture. Must change when the pixels change.
     QString textureKey;
 
+    /// Optional identity of the logical image a texture represents (e.g. one
+    /// document tile). When a newer key for the same group arrives, the item
+    /// drops the stale upload immediately instead of letting it sit in the
+    /// LRU cache; empty for standalone textures.
+    QString textureGroup;
+
     /// Kind::Lines parameters, all in viewport logical pixels.
     bool drawVerticalLines = false;   ///< Grid: both directions; Lines: horizontal only
     qreal lineSpacing = 0.0;          ///< Distance between adjacent lines

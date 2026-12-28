@@ -38,6 +38,7 @@ protected:
 private:
     struct CachedTexture {
         QSGTexture* texture = nullptr;
+        QString group;
         quint64 lastUsed = 0;
     };
 
