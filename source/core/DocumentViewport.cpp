@@ -66,6 +66,8 @@ bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include <QUuid>      // For stroke IDs
 #include <QAtomicInt>
 #include <QSet>       // For efficient ID lookup in eraseAt
+#include <cstdlib>    // For std::malloc / std::free in the GPU raster pool
+#include <mutex>
 #include <QClipboard>     // For clipboard access (O2.4)
 #include <QGuiApplication> // For clipboard access (O2.4)
 #include <QScreen>         // For refresh rate in the perf HUD context
@@ -3897,15 +3899,89 @@ qreal gpuTileLogicalForScale(qreal rasterScale)
 constexpr qreal kGpuTileMinScale = 0.05;
 constexpr qreal kGpuTileMaxScale = 64.0;
 
+// Free-list for GPU tile-group rasters. Every zoom step / scroll rebuild used
+// to allocate a fresh multi-megabyte QImage (malloc -> mmap -> thousands of
+// first-touch page faults) and free the previous one a frame later; recycling
+// the pixel buffers keeps them mapped. Slots are handed out when the requested
+// group rect fits inside their stride/rows, so a buffer allocated at a higher
+// zoom level is reused at lower zoom levels without touching the kernel.
+struct GpuRasterPool {
+    struct Slot {
+        uchar* data = nullptr;
+        int stride = 0;
+        int rows = 0;
+        qint64 capacityBytes() const { return qint64(stride) * rows; }
+        bool canHold(int w, int h) const {
+            return data && stride >= w * 4 && rows >= h;
+        }
+    };
+    std::mutex mutex;
+    QVector<Slot> freeSlots;
+    qint64 freeBytes = 0;
+    static constexpr qint64 kMaxPooledBytes = 12 * 1024 * 1024;
+
+    Slot acquire(int w, int h)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        int best = -1;
+        for (int i = 0; i < freeSlots.size(); ++i) {
+            const Slot& s = freeSlots.at(i);
+            if (s.canHold(w, h)
+                && (best < 0
+                    || s.capacityBytes() < freeSlots.at(best).capacityBytes())) {
+                best = i;
+            }
+        }
+        if (best >= 0) {
+            Slot s = freeSlots.takeAt(best);
+            freeBytes -= s.capacityBytes();
+            return s;
+        }
+        Slot s;
+        s.stride = w * 4;
+        s.rows = h;
+        s.data = static_cast<uchar*>(std::malloc(size_t(s.stride) * size_t(s.rows)));
+        if (!s.data) {
+            s.stride = 0;
+            s.rows = 0;
+        }
+        return s;
+    }
+
+    void recycle(Slot s)
+    {
+        if (!s.data) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        if (freeBytes + s.capacityBytes() <= kMaxPooledBytes) {
+            freeBytes += s.capacityBytes();
+            freeSlots.append(s);
+        } else {
+            std::free(s.data);
+        }
+    }
+};
+
+GpuRasterPool& gpuRasterPool()
+{
+    // Intentionally never destroyed: tile views may be released from the
+    // render thread while the application is tearing down.
+    static GpuRasterPool* pool = new GpuRasterPool;
+    return *pool;
+}
+
 // Backing store shared by the tile views sliced out of one GPU tile-group
-// raster. The group image is uploaded tile by tile as RGBA8888 textures; the
-// views write nothing, so slicing them out costs no copy at all, and the
-// QImage cleanup hook keeps the group raster alive exactly as long as any
-// view (or a texture still holding one) references it.
+// raster. The group image is uploaded tile by tile; the views write nothing,
+// so slicing them out costs no copy at all, and the QImage cleanup hook keeps
+// the group raster alive exactly as long as any view (or a texture still
+// holding one) references it. The pixel buffer belongs to the pool slot; in
+// the malloc-failure fallback `image` owns it instead.
 struct SharedTileRaster {
     QImage image;
     QAtomicInt refCount {0};
     qint64 bytes = 0;
+    GpuRasterPool::Slot slot;
 };
 
 void releaseSharedTileRaster(void* info)
@@ -3914,6 +3990,7 @@ void releaseSharedTileRaster(void* info)
     // QAtomicInt::deref() returns true while references remain; only the
     // last view to go away (false) owns the deletion.
     if (!backing->refCount.deref()) {
+        gpuRasterPool().recycle(backing->slot);
         delete backing;
     }
 }
@@ -4246,8 +4323,13 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
             }
             QElapsedTimer setupTimer;
             setupTimer.start();
-            QImage groupImage(gx, gy, QImage::Format_ARGB32_Premultiplied);
+            GpuRasterPool::Slot rasterSlot = gpuRasterPool().acquire(gx, gy);
+            QImage groupImage = rasterSlot.data
+                ? QImage(rasterSlot.data, gx, gy, rasterSlot.stride,
+                         QImage::Format_ARGB32_Premultiplied)
+                : QImage(gx, gy, QImage::Format_ARGB32_Premultiplied);
             if (groupImage.isNull()) {
+                gpuRasterPool().recycle(rasterSlot);
                 return;
             }
             groupImage.fill(Qt::transparent);
@@ -4255,6 +4337,7 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
             {
                 QPainter painter(&groupImage);
                 if (!painter.isActive()) {
+                    gpuRasterPool().recycle(rasterSlot);
                     return;
                 }
                 painter.setRenderHint(QPainter::Antialiasing, true);
@@ -4270,45 +4353,59 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
             SharedTileRaster* sharedRaster = nullptr;
             const int groupBpl = groupImage.bytesPerLine();
             uchar* const groupBits = groupImage.bits();
+            // First tile of the group claims the pool slot for the backing;
+            // tiles skipped below leave it owned by `rasterSlot` so it still
+            // goes back to the pool.
+            auto ensureBacking = [&]() -> SharedTileRaster* {
+                if (!sharedRaster) {
+                    sharedRaster = new SharedTileRaster;
+                    sharedRaster->image = groupImage;
+                    sharedRaster->bytes = qint64(groupBpl) * gy;
+                    sharedRaster->slot = rasterSlot;
+                    rasterSlot = GpuRasterPool::Slot();
+                }
+                return sharedRaster;
+            };
             for (int pi : group) {
                 TilePlan& plan = plans[pi];
                 QImage tileImage;
                 const void* rasterKey = nullptr;
                 qint64 rasterBytes = 0;
-                if (group.size() == 1) {
-                    tileImage = groupImage;
-                } else {
-                    const int offX = qRound((plan.tileRect.x() - groupRect.x())
-                                            * rasterScale);
-                    const int offY = qRound((plan.tileRect.y() - groupRect.y())
-                                            * rasterScale);
-                    const QRect slice(offX, offY, plan.pxW, plan.pxH);
+                int offX = 0;
+                int offY = 0;
+                int pxW = gx;
+                int pxH = gy;
+                if (group.size() > 1) {
+                    offX = qRound((plan.tileRect.x() - groupRect.x())
+                                  * rasterScale);
+                    offY = qRound((plan.tileRect.y() - groupRect.y())
+                                  * rasterScale);
+                    pxW = plan.pxW;
+                    pxH = plan.pxH;
+                    const QRect slice(offX, offY, pxW, pxH);
                     if (slice.left() < 0 || slice.top() < 0
                         || slice.right() >= gx || slice.bottom() >= gy) {
                         continue;
                     }
-                    // Zero-copy view: the tile's pixels are rows of the group
-                    // raster at the slice offset. Painting on the view later
-                    // (incremental commit/patch) triggers Qt's copy-on-write
-                    // detach, so sibling tiles and in-flight texture uploads
-                    // keep seeing the untouched group raster.
-                    if (!sharedRaster) {
-                        sharedRaster = new SharedTileRaster;
-                        sharedRaster->image = groupImage;
-                        sharedRaster->bytes = groupImage.sizeInBytes();
-                    }
-                    sharedRaster->refCount.ref();
-                    tileImage = QImage(groupBits + qsizetype(offY) * groupBpl
-                                           + qsizetype(offX) * 4,
-                                       plan.pxW, plan.pxH, groupBpl,
-                                       QImage::Format_ARGB32_Premultiplied,
-                                       &releaseSharedTileRaster, sharedRaster);
-                    rasterKey = sharedRaster;
-                    rasterBytes = sharedRaster->bytes;
                 }
+                // Zero-copy view: the tile's pixels are rows of the group
+                // raster at the slice offset. Painting on the view later
+                // (incremental commit/patch) triggers Qt's copy-on-write
+                // detach, so sibling tiles and in-flight texture uploads
+                // keep seeing the untouched group raster.
+                SharedTileRaster* backing = ensureBacking();
+                backing->refCount.ref();
+                tileImage = QImage(groupBits + qsizetype(offY) * groupBpl
+                                       + qsizetype(offX) * 4,
+                                   pxW, pxH, groupBpl,
+                                   QImage::Format_ARGB32_Premultiplied,
+                                   &releaseSharedTileRaster, backing);
                 if (tileImage.isNull()) {
+                    releaseSharedTileRaster(backing);
                     continue;
                 }
+                rasterKey = backing;
+                rasterBytes = backing->bytes;
                 GpuTileEntry fresh;
                 fresh.image = tileImage;
                 fresh.sharedRasterKey = rasterKey;
@@ -4329,6 +4426,10 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 plan.pending = false;
                 plan.image = fresh.image;
                 plan.textureKey = fresh.textureKey;
+            }
+            if (!sharedRaster) {
+                // Every tile was skipped; return the unclaimed pixel buffer.
+                gpuRasterPool().recycle(rasterSlot);
             }
         };
 
