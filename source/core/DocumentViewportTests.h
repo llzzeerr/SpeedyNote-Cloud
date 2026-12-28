@@ -8700,7 +8700,22 @@ public:
             return fail("partial eraser did not cut the stroke");
         }
         if (!viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
-            return fail("partial eraser sweep forced a full GPU scene rebuild");
+            const QRectF pr = viewport.m_gpuTilePatchedDirty.value(0);
+            printf("FAILED: partial eraser sweep forced a full GPU scene rebuild "
+                   "(gpuDirtyAll=%d gpuDirtyRectValid=%d gpuDirtyRect=(%.1f,%.1f,%.1f,%.1f) "
+                   "patchedRect=(%.1f,%.1f,%.1f,%.1f) frameValid=%d sigValid=%d "
+                   "pageRev=%llu frameRev=%llu structMatch=%d)\n",
+                   page->gpuDirtyAll ? 1 : 0, page->gpuDirtyRectValid ? 1 : 0,
+                   page->gpuDirtyRect.x(), page->gpuDirtyRect.y(),
+                   page->gpuDirtyRect.width(), page->gpuDirtyRect.height(),
+                   pr.x(), pr.y(), pr.width(), pr.height(),
+                   viewport.m_gpuFrameLayersValid ? 1 : 0,
+                   viewport.m_gpuSceneSignatureValid ? 1 : 0,
+                   (unsigned long long)page->contentRevision,
+                   (unsigned long long)viewport.m_gpuFramePageRevisions.value(0),
+                   viewport.computeGpuSceneStructuralSignature(dpr)
+                       == viewport.m_gpuFrameStructuralSignature ? 1 : 0);
+            return false;
         }
 
         printf("PASSED\n");
