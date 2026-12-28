@@ -298,6 +298,11 @@ public:
         qreal startCapRadius = 0;       ///< Radius of start cap
         QPointF endCapCenter;           ///< Center of end cap ellipse
         qreal endCapRadius = 0;         ///< Radius of end cap
+        // Cached fill outline with the round caps folded in (see
+        // strokeFillOutline). Building it per draw allocated a new QPolygonF
+        // and ran 24 trig calls for every stroke of every tile/zoom step.
+        QPolygonF fillOutline;
+        bool fillOutlineValid = false;
     };
     
     /**
@@ -538,7 +543,14 @@ public:
         }
 
         // Caps folded into the body outline: one filled polygon per stroke.
-        const QPolygonF outline = strokeFillOutline(poly);
+        // Use the cached outline when the polygon came from cachedStrokePolygon();
+        // ad-hoc polygons (renderStroke with a temporary result) build it once.
+        QPolygonF outlineFallback;
+        if (!poly.fillOutlineValid) {
+            outlineFallback = strokeFillOutline(poly);
+        }
+        const QPolygonF& outline = poly.fillOutlineValid ? poly.fillOutline
+                                                         : outlineFallback;
         
         // Check if we need special handling for semi-transparent strokes with round caps
         // The issue: polygon body + cap ellipses overlap, causing alpha compounding
@@ -579,7 +591,7 @@ public:
             // stroke per rasterised tile).
             QImage tempBuffer(bufW, bufH, QImage::Format_ARGB32_Premultiplied);
             tempBuffer.setDevicePixelRatio(dpr);
-            tempBuffer.fill(Qt::transparent);
+            clearImageToTransparent(tempBuffer);
             
             // Transform chain: input coords → device logical coords (xform)
             //                  → buffer coords (translate by -mappedBounds.topLeft)
@@ -1282,6 +1294,9 @@ private:
         const quint64 fp = strokeGeometryFingerprint(m_strokes[index]);
         if (m_polyFingerprints[index] != fp) {
             m_polyCache[index] = buildStrokePolygon(m_strokes[index]);
+            // Build the folded outline now so worker bands only read it.
+            m_polyCache[index].fillOutline = strokeFillOutline(m_polyCache[index]);
+            m_polyCache[index].fillOutlineValid = true;
             m_polyFingerprints[index] = fp;
         }
         return m_polyCache[index];
