@@ -102,147 +102,209 @@ struct PdfDiagTimer {
 
 // MuPDF's pdf_save_document() deflates every uncompressed stream serially on
 // the calling thread, which dominated stroke-heavy exports (~730 ms of an
-// 840 ms heavy export). Page content streams are independent, so deflate them
-// ahead of time in a small worker pool, wrap each as /FlateDecode and let
+// 840 ms heavy export). Page content streams are independent, so this
+// compressor deflates them on background workers while the next pages are
+// still being built; finish() then wraps each as /FlateDecode and lets
 // pdf_save_document copy the already-compressed bytes through unchanged.
-// Work is batched (page count and raw bytes) so peak memory stays bounded on
-// documents with many pages. Workers only touch Qt byte arrays, never MuPDF.
-static void precompressOutputPageStreams(fz_context* ctx, pdf_document* doc)
-{
-    if (!ctx || !doc) return;
-    struct StreamTask {
-        pdf_obj* obj = nullptr;   // kept indirect Contents stream object
-        QByteArray raw;
-        QByteArray compressed;
-    };
-    constexpr int kMaxBatchTasks = 6;
-    constexpr qsizetype kMaxBatchRawBytes = 8 * 1024 * 1024;
-    constexpr qsizetype kMinCompressBytes = 512;
-    // Page content streams are mostly numeric path coordinates; zlib level 1
-    // is ~6x faster than the default level 6 for ~10% larger stream data.
-    // The time is what users feel during export, and the loss is small next
-    // to the embedded images.
-    constexpr int kDeflateLevel = 1;
-
-    auto compressBatch = [&](std::vector<StreamTask>& batch) {
-        if (batch.empty()) return;
-        const int count = static_cast<int>(batch.size());
-        const int maxThreads = qBound(1, int(std::thread::hardware_concurrency()), 4);
-        const int threads = qMin(maxThreads, count);
-        auto runSlice = [&batch, count, threads](int tid) {
-            for (int i = tid; i < count; i += threads) {
-                batch[size_t(i)].compressed =
-                    qCompress(batch[size_t(i)].raw, kDeflateLevel);
+// The main thread stays the only MuPDF caller: submitPage()/finish() do all
+// MuPDF work, workers only see Qt byte arrays.
+class BackgroundPageStreamCompressor {
+public:
+    BackgroundPageStreamCompressor(fz_context* ctx, pdf_document* doc)
+        : m_ctx(ctx), m_doc(doc)
+    {
+        if (!m_ctx || !m_doc) return;
+        const int hw = qMax(1, int(std::thread::hardware_concurrency()));
+        // Leave one core for the main thread that is building the next pages.
+        const int wanted = qBound(1, hw - 1, 3);
+        try {
+            for (int i = 0; i < wanted; ++i) {
+                m_workers.emplace_back([this]() { workerLoop(); });
             }
-        };
-        if (threads <= 1) {
-            runSlice(0);
-        } else {
-            std::vector<std::thread> workers;
-            workers.reserve(size_t(threads - 1));
-            int started = 1;
-            try {
-                for (; started < threads; ++started) {
-                    workers.emplace_back(runSlice, started);
-                }
-            } catch (...) {
-                // Thread creation failed: finish remaining slices inline.
-            }
-            runSlice(0);
-            for (std::thread& worker : workers) worker.join();
+        } catch (...) {
+            // Keep whichever workers started; finish() compresses any leftovers.
         }
-        for (StreamTask& task : batch) {
-            // qCompress output = 4-byte big-endian size hint + zlib stream.
-            if (task.obj && task.compressed.size() > 4) {
-                const unsigned char* payload = reinterpret_cast<const unsigned char*>(
-                    task.compressed.constData()) + 4;
-                const size_t payloadSize = size_t(task.compressed.size() - 4);
-                fz_buffer* buf = nullptr;
-                fz_try(ctx) {
-                    buf = fz_new_buffer_from_copied_data(ctx, payload, payloadSize);
-                    if (buf) {
-                        pdf_dict_put(ctx, task.obj, PDF_NAME(Filter), PDF_NAME(FlateDecode));
-                        pdf_dict_del(ctx, task.obj, PDF_NAME(DecodeParms));
-                        pdf_update_stream(ctx, doc, task.obj, buf, /*compressed=*/1);
-                    }
-                }
-                fz_always(ctx) {
-                    if (buf) fz_drop_buffer(ctx, buf);
-                }
-                fz_catch(ctx) {
-                    qWarning() << "[MuPdfExporter] precompress stream failed:"
-                               << fz_caught_message(ctx);
-                }
-            }
-            if (task.obj) pdf_drop_obj(ctx, task.obj);
-            task.obj = nullptr;
-            g_pdfExportDiag.precompressRawBytes += task.raw.size();
-            g_pdfExportDiag.precompressCompBytes += task.compressed.size() - 4;
-            g_pdfExportDiag.precompressStreams += 1;
-            task.raw.clear();
-            task.compressed.clear();
-        }
-        batch.clear();
-    };
+    }
 
-    std::vector<StreamTask> batch;
-    qsizetype batchRawBytes = 0;
-    const int pageCount = pdf_count_pages(ctx, doc);
-    for (int i = 0; i < pageCount; ++i) {
+    ~BackgroundPageStreamCompressor()
+    {
+        finish();
+    }
+
+    bool isActive() const { return m_ctx && m_doc; }
+
+    // Main thread, right after a page was inserted into the output document.
+    void submitPage(int pageIndex)
+    {
+        if (!isActive()) return;
         pdf_obj* keepObj = nullptr;
         QByteArray rawBytes;
-        qint64 rawLen = 0;
         fz_buffer* raw = nullptr;
-        fz_try(ctx) {
-            pdf_obj* pageObj = pdf_lookup_page_obj(ctx, doc, i);
+        fz_try(m_ctx) {
+            pdf_obj* pageObj = pdf_lookup_page_obj(m_ctx, m_doc, pageIndex);
             pdf_obj* contents = pageObj
-                ? pdf_dict_get(ctx, pageObj, PDF_NAME(Contents)) : nullptr;
+                ? pdf_dict_get(m_ctx, pageObj, PDF_NAME(Contents)) : nullptr;
             // Only raw, single, unfiltered streams are ours to pre-compress.
             // Grafted source-PDF pages and images already carry a Filter.
-            if (contents && pdf_is_indirect(ctx, contents)
-                && pdf_is_stream(ctx, contents)
-                && !pdf_dict_get(ctx, contents, PDF_NAME(Filter))
-                && !pdf_dict_get(ctx, contents, PDF_NAME(DecodeParms))) {
-                raw = pdf_load_raw_stream(ctx, contents);
+            if (contents && pdf_is_indirect(m_ctx, contents)
+                && pdf_is_stream(m_ctx, contents)
+                && !pdf_dict_get(m_ctx, contents, PDF_NAME(Filter))
+                && !pdf_dict_get(m_ctx, contents, PDF_NAME(DecodeParms))) {
+                raw = pdf_load_raw_stream(m_ctx, contents);
                 if (raw) {
                     unsigned char* data = nullptr;
-                    const size_t len = fz_buffer_storage(ctx, raw, &data);
+                    const size_t len = fz_buffer_storage(m_ctx, raw, &data);
                     if (data && len >= size_t(kMinCompressBytes)) {
-                        keepObj = pdf_keep_obj(ctx, contents);
-                        rawLen = qint64(len);
+                        keepObj = pdf_keep_obj(m_ctx, contents);
                         rawBytes = QByteArray(reinterpret_cast<const char*>(data),
                                               qsizetype(len));
                     }
                 }
             }
         }
-        fz_always(ctx) {
-            if (raw) fz_drop_buffer(ctx, raw);
+        fz_always(m_ctx) {
+            if (raw) fz_drop_buffer(m_ctx, raw);
         }
-        fz_catch(ctx) {
+        fz_catch(m_ctx) {
             // Leave this stream for MuPDF's writer to compress normally.
             if (keepObj) {
-                pdf_drop_obj(ctx, keepObj);
+                pdf_drop_obj(m_ctx, keepObj);
                 keepObj = nullptr;
             }
             rawBytes.clear();
         }
-        if (keepObj) {
-            StreamTask task;
-            task.obj = keepObj;
-            task.raw = std::move(rawBytes);
-            batchRawBytes += rawLen;
-            batch.push_back(std::move(task));
+        if (!keepObj) return;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_tasks.push_back(Task{keepObj, std::move(rawBytes), QByteArray()});
         }
-        if (static_cast<int>(batch.size()) >= kMaxBatchTasks
-            || batchRawBytes >= kMaxBatchRawBytes) {
-            compressBatch(batch);
-            batchRawBytes = 0;
+        m_cv.notify_one();
+    }
+
+    // Main thread, after the page loop: wait for the workers, then apply the
+    // compressed bytes to the document and release every kept object.
+    void finish()
+    {
+        if (!isActive() || m_finished) return;
+        m_finished = true;
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            // With no worker threads alive (creation failure) there is nobody
+            // to signal completion; finish() compresses those tasks inline below.
+            if (!m_workers.empty()) {
+                m_doneCv.wait(lock, [this]() {
+                    return m_completed == m_tasks.size();
+                });
+            }
+            m_stop = true;
+        }
+        m_cv.notify_all();
+        for (std::thread& worker : m_workers) {
+            if (worker.joinable()) worker.join();
+        }
+        m_workers.clear();
+        for (Task& task : m_tasks) {
+            if (task.compressed.isEmpty() && !task.raw.isEmpty()) {
+                // Worker creation/computation failed: compress inline so the
+                // stream still avoids MuPDF's serial save-time deflate.
+                try {
+                    task.compressed = qCompress(task.raw, kDeflateLevel);
+                } catch (...) {
+                    task.compressed.clear();
+                }
+            }
+            // qCompress output = 4-byte big-endian size hint + zlib stream.
+            if (task.obj && task.compressed.size() > 4) {
+                const unsigned char* payload = reinterpret_cast<const unsigned char*>(
+                    task.compressed.constData()) + 4;
+                const size_t payloadSize = size_t(task.compressed.size() - 4);
+                fz_buffer* buf = nullptr;
+                fz_try(m_ctx) {
+                    buf = fz_new_buffer_from_copied_data(m_ctx, payload, payloadSize);
+                    if (buf) {
+                        pdf_dict_put(m_ctx, task.obj, PDF_NAME(Filter), PDF_NAME(FlateDecode));
+                        pdf_dict_del(m_ctx, task.obj, PDF_NAME(DecodeParms));
+                        pdf_update_stream(m_ctx, m_doc, task.obj, buf, /*compressed=*/1);
+                    }
+                }
+                fz_always(m_ctx) {
+                    if (buf) fz_drop_buffer(m_ctx, buf);
+                }
+                fz_catch(m_ctx) {
+                    qWarning() << "[MuPdfExporter] precompress stream failed:"
+                               << fz_caught_message(m_ctx);
+                }
+                g_pdfExportDiag.precompressRawBytes += task.raw.size();
+                g_pdfExportDiag.precompressCompBytes += task.compressed.size() - 4;
+                g_pdfExportDiag.precompressStreams += 1;
+            }
+            if (task.obj) pdf_drop_obj(m_ctx, task.obj);
+            task.obj = nullptr;
+            task.raw.clear();
+            task.compressed.clear();
+        }
+        m_tasks.clear();
+    }
+
+private:
+    struct Task {
+        pdf_obj* obj = nullptr;   // kept indirect Contents stream object
+        QByteArray raw;
+        QByteArray compressed;
+    };
+    static constexpr qsizetype kMinCompressBytes = 512;
+    // Page content streams are mostly numeric path coordinates; zlib level 1
+    // is ~6x faster than the default level 6 for ~10% larger stream data.
+    // The time is what users feel during export, and the loss is small next
+    // to the embedded images.
+    static constexpr int kDeflateLevel = 1;
+
+    void workerLoop()
+    {
+        for (;;) {
+            size_t idx = 0;
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_cv.wait(lock, [this]() {
+                    return m_nextTask < m_tasks.size() || m_stop;
+                });
+                if (m_nextTask >= m_tasks.size()) {
+                    if (m_stop) return;
+                    continue;
+                }
+                idx = m_nextTask++;
+            }
+            // std::deque never invalidates references to existing elements when
+            // the main thread pushes later pages, and each task is owned by one
+            // worker after m_nextTask++.
+            Task& task = m_tasks[idx];
+            QByteArray compressed;
+            try {
+                compressed = qCompress(task.raw, kDeflateLevel);
+            } catch (...) {
+                compressed.clear();
+            }
+            task.compressed = std::move(compressed);
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                ++m_completed;
+            }
+            m_doneCv.notify_one();
         }
     }
-    compressBatch(batch);
-}
 
+    fz_context* m_ctx = nullptr;
+    pdf_document* m_doc = nullptr;
+    std::vector<std::thread> m_workers;
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::condition_variable m_doneCv;
+    std::deque<Task> m_tasks;
+    size_t m_nextTask = 0;
+    size_t m_completed = 0;
+    bool m_stop = false;
+    bool m_finished = false;
+};
 
 // ============================================================================
 // Content Stream Color Rewriting (for vector-preserving dark mode export)
@@ -950,6 +1012,10 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         g_pdfExportDiag.initNs += initTimer.nsecsElapsed();
     }
     
+    // Deflate page content streams on background threads while pages are built;
+    // pdf_save_document() would otherwise compress them serially at save time.
+    BackgroundPageStreamCompressor streamCompressor(m_ctx, m_outputDoc);
+
     // Process each page
     QElapsedTimer pagesTimer;
     if (g_pdfExportDiag.enabled) pagesTimer.start();
@@ -957,6 +1023,7 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
     for (int i = 0; i < total; ++i) {
         if (m_cancelled.load()) {
             result.errorMessage = tr("Export cancelled");
+            streamCompressor.finish();
             cleanup();
             emit exportCancelled();
             m_isExporting = false;
@@ -1016,6 +1083,7 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         
         if (!pageSuccess) {
             result.errorMessage = tr("Failed to export page %1").arg(pageIndex + 1);
+            streamCompressor.finish();
             cleanup();
             emit exportFailed(result.errorMessage);
             m_isExporting = false;
@@ -1023,18 +1091,19 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         }
         
         result.pagesExported++;
+        streamCompressor.submitPage(result.pagesExported - 1);
     }
     
     if (g_pdfExportDiag.enabled) {
         g_pdfExportDiag.buildPagesNs += pagesTimer.nsecsElapsed();
     }
 
-    // Deflate page content streams in parallel; pdf_save_document() would
-    // otherwise compress them one by one on this thread.
+    // Collect the background-compressed streams (the tail that was not hidden
+    // behind page construction) and attach them to the output pages.
     {
         QElapsedTimer precompressTimer;
         if (g_pdfExportDiag.enabled) precompressTimer.start();
-        precompressOutputPageStreams(m_ctx, m_outputDoc);
+        streamCompressor.finish();
         if (g_pdfExportDiag.enabled) {
             g_pdfExportDiag.precompressNs += precompressTimer.nsecsElapsed();
         }
