@@ -29,6 +29,7 @@
 #include "../ui/widgets/ColorPresetButton.h"
 #include "../ui/widgets/LinkSlotButton.h"
 #include "../ui/widgets/ToggleButton.h"  // Contains SubToolbarToggle
+#include "../gpu/GpuRenderingStatus.h"
 #include "../../markdown/qmarkdowntextedit.h"
 #include "../strokes/VectorStroke.h"
 #include "../strokes/StrokePoint.h"
@@ -7899,6 +7900,79 @@ public:
     }
 
     /**
+     * @brief The disc eraser exposes a ring cursor pixmap to the mouse.
+     *
+     * Hover used to repaint the overlay circle on every mouse move, which also
+     * re-composited the Quick canvas. The ring is now a QCursor pixmap; only
+     * erasers too large for a cursor image fall back to the painted ring.
+     */
+    static bool testEraserHoverUsesSystemCursor() {
+        printf("  testEraserHoverUsesSystemCursor... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        DocumentViewport vp;
+        vp.resize(800, 600);
+        vp.setAttribute(Qt::WA_DontShowOnScreen, true);
+        vp.show();
+        QApplication::processEvents();
+        vp.setZoomLevel(1.0);
+
+        vp.setCurrentTool(ToolType::Eraser);
+        vp.setEraserSize(24.0);
+        vp.setEraserMode(DocumentViewport::EraserMode::Partial);
+        QApplication::processEvents();
+
+        if (vp.cursor().shape() != Qt::BitmapCursor) {
+            return fail("eraser did not install a ring cursor pixmap");
+        }
+        const QPixmap ring = vp.cursor().pixmap();
+        if (ring.isNull() || ring.width() < 40) {
+            return fail("ring cursor image is missing or too small");
+        }
+        // The ring must be transparent in the middle: it is an outline, not a
+        // filled disc that would hide the ink under the pointer.
+        const QImage ringImage = ring.toImage();
+        const QRgb center = ringImage.pixel(ringImage.width() / 2,
+                                           ringImage.height() / 2);
+        if (qAlpha(center) != 0) {
+            return fail("ring cursor centre is not transparent");
+        }
+
+        // Whole-stroke mode draws the same disc; lasso mode has no disc.
+        vp.setEraserMode(DocumentViewport::EraserMode::Normal);
+        if (vp.cursor().shape() != Qt::BitmapCursor) {
+            return fail("normal eraser lost the ring cursor");
+        }
+        vp.setEraserMode(DocumentViewport::EraserMode::Lasso);
+        if (vp.cursor().shape() != Qt::ArrowCursor) {
+            return fail("lasso eraser kept the disc ring cursor");
+        }
+
+        // Too large for a cursor image: painted overlay ring, plain arrow.
+        vp.setEraserMode(DocumentViewport::EraserMode::Normal);
+        vp.setZoomLevel(4.0);
+        vp.setEraserSize(40.0);  // radius 160 px exceeds the cursor size limit
+        if (vp.cursor().shape() == Qt::BitmapCursor) {
+            return fail("oversized eraser installed an oversized cursor");
+        }
+        vp.setZoomLevel(1.0);
+        if (vp.cursor().shape() != Qt::BitmapCursor) {
+            return fail("ring cursor did not return after zooming back");
+        }
+
+        vp.setCurrentTool(ToolType::Pen);
+        if (vp.cursor().shape() != Qt::ArrowCursor) {
+            return fail("leaving the eraser did not restore the arrow cursor");
+        }
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Layer-1 GPU compositor: page backgrounds described as GPU layers.
      *
      * The QSG item is compiled only when Qt Quick is available, so these tests
@@ -8232,6 +8306,162 @@ public:
         tiles = viewport.buildGpuTileLayers(1.0);
         if (viewport.m_gpuTileBuilds != buildsBeforeFull + quint64(visibleTileCount))
             return fail("edit without dirty region did not rebuild all visible tiles");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
+     * @brief Tile patches refresh the cached GPU scene without a full rebuild.
+     *
+     * Erasing used to bump the page revision on every tile patch, which
+     * invalidated the cached layer list and made paintEvent rebuild every
+     * background and tile layer per erase step. publishGpuTilePatches() advances
+     * the cached layer entries and their page revision so the cache stays valid.
+     */
+    /**
+     * @brief GPU status line shown in the About tab / dialog.
+     *
+     * Covers the pure formatting plus the state machine: a fallback must stay
+     * visible even if another viewport later reports a working scene graph.
+     */
+    static bool testGpuRenderingStatusText() {
+        printf("  testGpuRenderingStatusText... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        using Status = GpuRenderingStatus;
+        Status::Snapshot enabled;
+        enabled.state = Status::State::Enabled;
+        enabled.backend = QStringLiteral("Metal");
+        const QString enabledText = Status::displayText(enabled);
+        if (!enabledText.contains(QStringLiteral("Enabled"))
+            || !enabledText.contains(QStringLiteral("Metal")))
+            return fail("enabled status text misses state or backend");
+
+        Status::Snapshot fallback;
+        fallback.state = Status::State::Fallback;
+        fallback.reason = QStringLiteral("scene graph error");
+        const QString fallbackText = Status::displayText(fallback);
+        if (!fallbackText.contains(QStringLiteral("CPU fallback"))
+            || !fallbackText.contains(QStringLiteral("scene graph error")))
+            return fail("fallback status text misses state or reason");
+
+        Status::Snapshot disabled;
+        disabled.state = Status::State::Disabled;
+        disabled.reason = QStringLiteral("SPEEDYNOTE_GPU=0");
+        const QString disabledText = Status::displayText(disabled);
+        if (!disabledText.contains(QStringLiteral("Disabled"))
+            || !disabledText.contains(QStringLiteral("SPEEDYNOTE_GPU=0")))
+            return fail("disabled status text misses state or reason");
+        if (!Status::displayText(Status::Snapshot()).contains(QStringLiteral("Not reported")))
+            return fail("unknown status text is missing");
+
+        // State machine: enabled -> fallback sticks even if another viewport
+        // reports enabled afterwards; reset clears it.
+        Status& status = Status::instance();
+        status.reset();
+        status.reportEnabled(QStringLiteral("Vulkan"));
+        if (status.snapshot().state != Status::State::Enabled
+            || status.snapshot().backend != QStringLiteral("Vulkan"))
+            return fail("reportEnabled did not record backend");
+        status.reportFallback(QStringLiteral("device lost"));
+        if (status.snapshot().state != Status::State::Fallback)
+            return fail("reportFallback did not record fallback");
+        status.reportEnabled(QStringLiteral("Vulkan"));
+        if (status.snapshot().state != Status::State::Fallback)
+            return fail("reportEnabled hid an existing fallback");
+        status.reset();
+        if (status.snapshot().state != Status::State::Unknown)
+            return fail("reset did not clear the status");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    static bool testGpuTilePatchKeepsSceneLayers() {
+        printf("  testGpuTilePatchKeepsSceneLayers... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("GPU tile patch publish");
+        Page* page = doc->page(0);
+        if (!page || !page->activeLayer()) return fail("document has no first page");
+
+        VectorStroke stroke;
+        stroke.color = Qt::black;
+        stroke.baseThickness = 8.0;
+        for (int i = 0; i <= 10; ++i) {
+            StrokePoint pt;
+            pt.pos = QPointF(80.0 + i * 8.0, 150.0);
+            pt.pressure = 1.0;
+            stroke.points.append(pt);
+        }
+        stroke.updateBoundingBox();
+        page->activeLayer()->addStroke(stroke);
+        doc->markPageDirty(0);
+
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+
+        // Seed the cache the way paintEvent() would after a full build.
+        const qreal dpr = 1.0;
+        const QVector<GpuBackgroundLayer> tiles = viewport.buildGpuTileLayers(dpr);
+        if (tiles.isEmpty()) return fail("no GPU tiles built");
+        viewport.m_gpuFrameLayers = tiles;
+        viewport.m_gpuFrameLayersDpr = dpr;
+        viewport.m_gpuFrameLayersValid = true;
+        viewport.m_gpuSceneSignature = viewport.computeGpuSceneSignature(dpr);
+        viewport.m_gpuFrameLayersSignature = viewport.m_gpuSceneSignature;
+        viewport.m_gpuSceneSignatureValid = true;
+        viewport.m_gpuSceneDirty = false;
+        viewport.noteGpuSceneBuilt(dpr);
+
+        const quint64 structural0 = viewport.computeGpuSceneStructuralSignature(dpr);
+        const QString patchedTile = tiles.first().textureGroup;
+        if (patchedTile.isEmpty()) return fail("tile layer has no textureGroup");
+        auto tileIt = viewport.m_gpuTiles.find(patchedTile);
+        if (tileIt == viewport.m_gpuTiles.end()) return fail("tile entry missing");
+        const QString oldTexture = tileIt->textureKey;
+
+        // A tile patch assigns a new texture key, then the page revision is
+        // bumped and published.
+        tileIt->textureKey = oldTexture + QStringLiteral(":patched");
+        doc->markPageDirtyRect(0, QRectF(60.0, 120.0, 120.0, 60.0));
+        viewport.publishGpuTilePatches(page, 0, QVector<QString>{patchedTile});
+
+        if (viewport.m_gpuFrameLayers.first().textureKey != tileIt->textureKey) {
+            return fail("publish did not refresh the cached layer texture key");
+        }
+        if (viewport.computeGpuSceneStructuralSignature(dpr) != structural0) {
+            return fail("page revision changed the structural signature");
+        }
+        if (!viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
+            return fail("patched tile revision was not accepted as cached");
+        }
+
+        // Any page edit not patched into the layers must force a rebuild.
+        doc->markPageDirty(0);
+        if (viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
+            return fail("unpatched page edit kept the cached scene layers");
+        }
+        // Publishing again re-validates; a structural change (zoom) does not.
+        viewport.publishGpuTilePatches(page, 0, QVector<QString>{patchedTile});
+        if (!viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
+            return fail("publish did not re-validate the cache");
+        }
+        viewport.setZoomLevel(2.0);
+        if (viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
+            return fail("zoom kept the cached scene layers");
+        }
 
         printf("PASSED\n");
         return true;
@@ -10473,8 +10703,11 @@ public:
         runTest(testPdfWarningState, "testPdfWarningState");
         runTest(testGpuBackgroundLayers, "testGpuBackgroundLayers");
         runTest(testGpuTileContentCache, "testGpuTileContentCache");
+        runTest(testGpuRenderingStatusText, "testGpuRenderingStatusText");
+        runTest(testGpuTilePatchKeepsSceneLayers, "testGpuTilePatchKeepsSceneLayers");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");
         runTest(testGpuRuntimeGuard, "testGpuRuntimeGuard");
+        runTest(testEraserHoverUsesSystemCursor, "testEraserHoverUsesSystemCursor");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");
         runTest(testEraserPartialRepaintMatchesFull, "testEraserPartialRepaintMatchesFull");

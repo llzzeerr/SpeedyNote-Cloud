@@ -2,6 +2,8 @@
 
 #ifdef Q_OS_MACOS
 
+#include "../gpu/GpuRenderingStatus.h"
+
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
@@ -19,7 +21,7 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent)
 {
     setWindowTitle(tr("About SpeedyNote"));
     setWindowIcon(QIcon(":/resources/icons/mainicon.svg"));
-    setFixedSize(360, 420);
+    setFixedSize(360, 440);
 
     auto* layout = new QVBoxLayout(this);
     layout->addSpacing(20);
@@ -88,6 +90,19 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent)
     copyrightLabel->setAlignment(Qt::AlignCenter);
     copyrightLabel->setStyleSheet("font-size: 10px; color: #95a5a6;");
     layout->addWidget(copyrightLabel);
+
+    layout->addSpacing(10);
+
+    // Mirror the GPU line from ControlPanelDialog::createAboutTab() so a
+    // macOS screenshot of either dialog carries the same diagnostic.
+    auto* gpuStatusLabel = new QLabel(
+        GpuRenderingStatus::displayText(GpuRenderingStatus::instance().snapshot()),
+        this);
+    gpuStatusLabel->setAlignment(Qt::AlignCenter);
+    gpuStatusLabel->setWordWrap(true);
+    gpuStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    gpuStatusLabel->setStyleSheet("font-size: 10px; color: #7f8c8d;");
+    layout->addWidget(gpuStatusLabel);
 
     layout->addStretch();
 
