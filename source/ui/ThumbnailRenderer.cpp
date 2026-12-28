@@ -255,6 +255,11 @@ ThumbnailRenderer::ThumbnailSnapshot ThumbnailRenderer::createSnapshot(
             snapshot.pdfSourceId = page->pdfSourceId;
             snapshot.pdfSourcePath = doc->pdfPathForSource(page->pdfSourceId);
             snapshot.pdfDarkMode = pdfDarkMode;
+            if (page->hasPdfMargins() || page->hasPdfGaps()) {
+                snapshot.pdfSegmented = true;
+                snapshot.pdfSegments = page->pdfSegments();
+                snapshot.pdfBaseSize = page->pdfBaseRect().size();
+            }
             qreal pdfDpi = (thumbnailWidth * dpr) / (pageSize.width() / 72.0);
             snapshot.pdfDpi = qMin(pdfDpi, 96.0);
         }
@@ -378,7 +383,23 @@ QPixmap ThumbnailRenderer::renderFromSnapshot(const ThumbnailSnapshot& snapshot)
     QRectF pageRect(0, 0, pageSize.width(), pageSize.height());
     
     if (!pdfBackground.isNull()) {
-        painter.drawPixmap(pageRect.toRect(), pdfBackground);
+        if (snapshot.pdfSegmented && snapshot.pdfBaseSize.width() > 0.0
+            && snapshot.pdfBaseSize.height() > 0.0) {
+            const qreal pixW = pdfBackground.width();
+            const qreal pixH = pdfBackground.height();
+            for (const Page::PdfSegment& seg : snapshot.pdfSegments) {
+                const QRectF src(
+                    seg.pdfRect.x() / snapshot.pdfBaseSize.width() * pixW,
+                    seg.pdfRect.y() / snapshot.pdfBaseSize.height() * pixH,
+                    seg.pdfRect.width() / snapshot.pdfBaseSize.width() * pixW,
+                    seg.pdfRect.height() / snapshot.pdfBaseSize.height() * pixH);
+                if (src.width() > 0.0 && src.height() > 0.0) {
+                    painter.drawPixmap(seg.pageRect, pdfBackground, src);
+                }
+            }
+        } else {
+            painter.drawPixmap(pageRect.toRect(), pdfBackground);
+        }
     } else {
         Page::renderBackgroundPattern(
             painter,

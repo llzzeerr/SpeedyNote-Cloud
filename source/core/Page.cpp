@@ -559,6 +559,87 @@ void Page::render(QPainter& painter, const QPixmap* pdfBackground, qreal zoom) c
     }
 }
 
+QVector<Page::PdfSegment> Page::pdfSegments() const
+{
+    QVector<PdfSegment> segments;
+    const QRectF content = pdfContentRect();
+    const qreal width = qMax<qreal>(1.0, content.width());
+    const qreal baseHeight = qMax<qreal>(1.0,
+        content.height() - pdfGapTotalHeight());
+
+    // No bands: one segment, exactly the legacy/margin placement.
+    if (pdfGaps.isEmpty()) {
+        PdfSegment s;
+        s.pdfRect = QRectF(0.0, 0.0, width, baseHeight);
+        // No margins -> PDF fills the whole page (matches legacy stretch).
+        s.pageRect = hasPdfMargins()
+            ? QRectF(content.left(), content.top(), width, baseHeight)
+            : QRectF(0.0, 0.0, size.width(), size.height());
+        segments.append(s);
+        return segments;
+    }
+
+    qreal pdfCursor = 0.0;
+    qreal pageCursor = content.top();
+    auto appendSlice = [&](qreal pdfFrom, qreal pdfTo) {
+        if (pdfTo <= pdfFrom) return;
+        PdfSegment s;
+        s.pdfRect = QRectF(0.0, pdfFrom, width, pdfTo - pdfFrom);
+        s.pageRect = QRectF(content.left(), pageCursor, width, pdfTo - pdfFrom);
+        segments.append(s);
+        pageCursor += pdfTo - pdfFrom;
+    };
+    for (const PdfGap& gap : pdfGaps) {
+        const qreal gy = qBound<qreal>(0.0, gap.y, baseHeight);
+        if (gy <= pdfCursor) {
+            // Two bands at the same seam (or a sanitized duplicate): just add
+            // the height between the surrounding slices.
+            if (gap.height > 0.0) pageCursor += gap.height;
+            continue;
+        }
+        appendSlice(pdfCursor, gy);
+        if (gap.height > 0.0) pageCursor += gap.height;
+        pdfCursor = gy;
+    }
+    appendSlice(pdfCursor, baseHeight);
+    return segments;
+}
+
+qreal Page::pdfYToPageY(qreal pdfY) const
+{
+    qreal y = pdfMargins.top();
+    qreal pdfCursor = 0.0;
+    for (const PdfGap& gap : pdfGaps) {
+        const qreal gy = gap.y;
+        if (pdfY <= gy) {
+            return y + (pdfY - pdfCursor);
+        }
+        y += (gy - pdfCursor) + qMax<qreal>(0.0, gap.height);
+        pdfCursor = gy;
+    }
+    return y + (pdfY - pdfCursor);
+}
+
+qreal Page::pageYToPdfY(qreal pageY) const
+{
+    qreal y = pageY - pdfMargins.top();
+    qreal pdfCursor = 0.0;
+    for (const PdfGap& gap : pdfGaps) {
+        const qreal length = qMax<qreal>(0.0, gap.y - pdfCursor);
+        if (y < length) {
+            return pdfCursor + y;
+        }
+        y -= length;
+        const qreal height = qMax<qreal>(0.0, gap.height);
+        if (y < height) {
+            return gap.y;
+        }
+        y -= height;
+        pdfCursor = gap.y;
+    }
+    return pdfCursor + y;
+}
+
 void Page::renderBackground(QPainter& painter, const QPixmap* pdfBackground, qreal zoom) const
 {
     QRectF pageRect(0, 0, size.width() * zoom, size.height() * zoom);
@@ -567,11 +648,27 @@ void Page::renderBackground(QPainter& painter, const QPixmap* pdfBackground, qre
     if (backgroundType == BackgroundType::PDF) {
         painter.fillRect(pageRect, backgroundColor);
         if (pdfBackground && !pdfBackground->isNull()) {
-            if (hasPdfMargins()) {
-                const QRectF target = pdfContentRect();
-                painter.drawPixmap(target, *pdfBackground,
-                                   QRectF(0, 0, pdfBackground->width(),
-                                          pdfBackground->height()));
+            if (hasPdfMargins() || hasPdfGaps()) {
+                // Margins / inserted blank bands: draw each vertical slice of
+                // the PDF at its true size instead of stretching it.
+                const QRectF base = pdfBaseRect();
+                const qreal pixW = pdfBackground->width();
+                const qreal pixH = pdfBackground->height();
+                const QVector<PdfSegment> segments = pdfSegments();
+                for (const PdfSegment& seg : segments) {
+                    const QRectF src(
+                        seg.pdfRect.x() / base.width() * pixW,
+                        seg.pdfRect.y() / base.height() * pixH,
+                        seg.pdfRect.width() / base.width() * pixW,
+                        seg.pdfRect.height() / base.height() * pixH);
+                    const QRectF dst(seg.pageRect.x() * zoom,
+                                     seg.pageRect.y() * zoom,
+                                     seg.pageRect.width() * zoom,
+                                     seg.pageRect.height() * zoom);
+                    if (src.width() > 0.0 && src.height() > 0.0) {
+                        painter.drawPixmap(dst, *pdfBackground, src);
+                    }
+                }
             } else {
                 painter.drawPixmap(pageRect.toRect(), *pdfBackground);
             }
@@ -797,6 +894,21 @@ QJsonObject Page::toJson() const
         margins["bottom"] = pdfMargins.bottom();
         obj["pdfMargins"] = margins;
     }
+    // Inserted blank bands inside the PDF page: written only when non-empty
+    // so pages without bands stay byte-identical to legacy output.
+    if (!pdfGaps.isEmpty()) {
+        QJsonArray gapsArray;
+        for (const PdfGap& gap : pdfGaps) {
+            if (!(gap.height > 0.0)) continue;
+            QJsonObject g;
+            g["y"] = gap.y;
+            g["height"] = gap.height;
+            gapsArray.append(g);
+        }
+        if (!gapsArray.isEmpty()) {
+            obj["pdfGaps"] = gapsArray;
+        }
+    }
     // Note: customBackground pixmap is not serialized - path should be stored separately
     
     // Bookmarks (Task 1.2.6)
@@ -869,6 +981,44 @@ std::unique_ptr<Page> Page::fromJson(const QJsonObject& obj)
         page->pdfMargins = QMarginsF(
             nonNeg(m["left"]), nonNeg(m["top"]),
             nonNeg(m["right"]), nonNeg(m["bottom"]));
+    }
+
+    // Inserted blank bands inside the PDF page (legacy pages have none).
+    if (obj.contains("pdfGaps") && obj["pdfGaps"].isArray()) {
+        const qreal top = page->pdfMargins.top();
+        const qreal bottom = page->pdfMargins.bottom();
+        const qreal baseWithoutGaps =
+            page->size.height() - top - bottom;
+        QVector<Page::PdfGap> loaded;
+        qreal totalHeight = 0.0;
+        const QJsonArray arr = obj["pdfGaps"].toArray();
+        for (const QJsonValue& val : arr) {
+            if (!val.isObject()) continue;
+            const QJsonObject g = val.toObject();
+            const double y = g["y"].toDouble(-1.0);
+            const double h = g["height"].toDouble(0.0);
+            if (!std::isfinite(y) || !std::isfinite(h)) continue;
+            if (h <= 0.0 || h >= 100000.0) continue;
+            if (y < 0.0 || y >= 100000.0) continue;
+            Page::PdfGap gap;
+            gap.y = y;
+            gap.height = h;
+            loaded.append(gap);
+            totalHeight += h;
+        }
+        // The stored page height is the PDF base plus every band. Recover the
+        // PDF base height so band positions can be clamped to the PDF itself.
+        const qreal baseHeight = baseWithoutGaps - totalHeight;
+        if (baseHeight >= 1.0 && !loaded.isEmpty()) {
+            std::sort(loaded.begin(), loaded.end(),
+                      [](const Page::PdfGap& a, const Page::PdfGap& b) {
+                          return a.y < b.y;
+                      });
+            for (Page::PdfGap& gap : loaded) {
+                gap.y = qBound<qreal>(0.0, gap.y, baseHeight);
+            }
+            page->pdfGaps = loaded;
+        }
     }
 
     // Bookmarks (Task 1.2.6)

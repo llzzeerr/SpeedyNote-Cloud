@@ -6744,6 +6744,138 @@ public:
     }
 
     /**
+     * @brief PDF blank bands: insert shifts notes below and grows the page,
+     *        resize/remove track the band, multi-page batch is one undo step,
+     *        and undo/redo restore both geometry and serialized gaps.
+     */
+    static bool testPdfBlankBands() {
+        printf("  testPdfBlankBands... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("PDF gaps");
+        Page* p0 = doc->page(0);
+        Page* p1 = doc->addPage();
+        Page* p2 = doc->addPage();
+        auto makePdfPage = [](Page* p, int pdfPage, const QSizeF& size) {
+            p->backgroundType = Page::BackgroundType::PDF;
+            p->pdfPageNumber = pdfPage;
+            p->pdfMargins = QMarginsF();
+            p->pdfGaps.clear();
+            p->size = size;
+        };
+        makePdfPage(p0, 0, QSizeF(816, 1056));
+        makePdfPage(p1, 1, QSizeF(816, 1056));
+        makePdfPage(p2, 2, QSizeF(612, 792));
+
+        VectorStroke ink;
+        StrokePoint a; a.pos = QPointF(400, 300);
+        StrokePoint b; b.pos = QPointF(400, 800);
+        ink.points << a << b;
+        ink.updateBoundingBox();
+        p0->activeLayer()->addStroke(ink);
+
+        auto above = std::make_unique<ImageObject>();
+        above->position = QPointF(50, 100);
+        above->size = QSizeF(50, 50);
+        p0->addObject(std::move(above));
+        auto below = std::make_unique<ImageObject>();
+        below->position = QPointF(50, 800);
+        below->size = QSizeF(50, 50);
+        p0->addObject(std::move(below));
+
+        DocumentViewport vp;
+        vp.setDocument(doc.get());
+
+        // 1. Insert a 100px band at PDF y=500.
+        if (!vp.insertPdfGap(0, 500, 100))
+            return fail("insertPdfGap failed");
+        if (vp.pdfGaps(0).size() != 1 || !qFuzzyCompare(vp.pdfGaps(0)[0].y + 1.0, 501.0)
+            || !qFuzzyCompare(vp.pdfGaps(0)[0].height + 1.0, 101.0))
+            return fail("gap not stored with exact y/height");
+        if (!qFuzzyCompare(p0->size.height() + 1.0, 1157.0))
+            return fail("page height not grown by the band");
+        const VectorStroke s1 = p0->layer(0)->strokes().first();
+        // Point above unchanged, point below moved +100 (stroke stretches across).
+        if (!qFuzzyCompare(s1.points[0].pos.y() + 1.0, 301.0)
+            || !qFuzzyCompare(s1.points[1].pos.y() + 1.0, 901.0))
+            return fail("stroke points not shifted by band height");
+        if (p0->objects[0]->position.y() != 100.0)
+            return fail("object above the band moved");
+        if (p0->objects[1]->position.y() != 900.0)
+            return fail("object below the band did not move down");
+        // Mapping: inside band maps to seam y.
+        if (!qFuzzyCompare(p0->pageYToPdfY(550.0) + 1.0, 501.0))
+            return fail("pageYToPdfY inside band wrong");
+
+        // 2. Undo/redo the insertion.
+        if (!vp.canUndo())
+            return fail("gap insertion left no undo entry");
+        vp.undo();
+        p0 = doc->page(0);
+        if (!p0->pdfGaps.isEmpty() || !qFuzzyCompare(p0->size.height() + 1.0, 1057.0))
+            return fail("undo did not remove the band");
+        if (!qFuzzyCompare(p0->layer(0)->strokes().first().points[1].pos.y() + 1.0, 801.0)
+            || p0->objects[1]->position.y() != 800.0)
+            return fail("undo did not restore note positions");
+        vp.redo();
+        p0 = doc->page(0);
+        if (p0->pdfGaps.size() != 1 || !qFuzzyCompare(p0->size.height() + 1.0, 1157.0))
+            return fail("redo did not reapply the band");
+
+        // 3. Resize the band to 160px -> page grows by 60 more, notes below move.
+        if (!vp.setPdfGapHeight(0, 0, 160))
+            return fail("setPdfGapHeight failed");
+        p0 = doc->page(0);
+        if (!qFuzzyCompare(p0->pdfGaps[0].height + 1.0, 161.0)
+            || !qFuzzyCompare(p0->size.height() + 1.0, 1217.0))
+            return fail("band resize did not update height/page size");
+        if (!qFuzzyCompare(p0->layer(0)->strokes().first().points[1].pos.y() + 1.0, 961.0)
+            || p0->objects[1]->position.y() != 960.0)
+            return fail("band resize did not shift notes below");
+        if (vp.setPdfGapHeight(0, 0, 160))
+            return fail("identical band height must be a no-op");
+
+        // 4. Remove the band -> page back to 1056, notes back to 800.
+        if (!vp.removePdfGap(0, 0))
+            return fail("removePdfGap failed");
+        p0 = doc->page(0);
+        if (!p0->pdfGaps.isEmpty() || !qFuzzyCompare(p0->size.height() + 1.0, 1057.0))
+            return fail("removePdfGap did not shrink the page");
+        if (!qFuzzyCompare(p0->layer(0)->strokes().first().points[1].pos.y() + 1.0, 801.0)
+            || p0->objects[1]->position.y() != 800.0)
+            return fail("removePdfGap did not restore notes");
+
+        // 5. Multi-page batch: pages 0 and 1 (same base size) get a band at 400,
+        //    page 2 (different size) stays untouched; one undo reverts both.
+        if (!vp.insertPdfGapOnPages({0, 1, 2}, 400, 60))
+            return fail("batch insert failed");
+        if (vp.pdfGaps(0).size() != 1 || vp.pdfGaps(1).size() != 1
+            || !vp.pdfGaps(2).isEmpty())
+            return fail("batch insert did not hit exactly the same-size pages");
+        if (!qFuzzyCompare(vp.pdfGaps(1)[0].y + 1.0, 401.0)
+            || !qFuzzyCompare(doc->page(1)->size.height() + 1.0, 1117.0)
+            || !qFuzzyCompare(doc->page(2)->size.height() + 1.0, 793.0))
+            return fail("batch insert geometry wrong");
+        vp.undo();
+        if (!doc->page(0)->pdfGaps.isEmpty() || !doc->page(1)->pdfGaps.isEmpty())
+            return fail("one undo did not revert the whole batch");
+        vp.redo();
+        if (doc->page(0)->pdfGaps.size() != 1 || doc->page(1)->pdfGaps.size() != 1)
+            return fail("one redo did not reapply the whole batch");
+
+        // 6. Serialization carries bands.
+        const QJsonObject json = doc->page(0)->toJson();
+        if (!json.contains("pdfGaps"))
+            return fail("page with band does not serialize pdfGaps");
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Smart text tool policy: a plain left click on an existing text
      * box edits it; right click / Ctrl+click force a new box; non-text modes
      * and clicks on empty canvas never edit.
@@ -10761,6 +10893,7 @@ public:
         runTest(testGestureContentSnapshot, "testGestureContentSnapshot");
         runTest(testTextPressEditsExistingBox, "testTextPressEditsExistingBox");
         runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
+        runTest(testPdfBlankBands, "testPdfBlankBands");
         runTest(testPasteSelectionState, "testPasteSelectionState");
         runTest(testObjectCopyClipboardSemantics, "testObjectCopyClipboardSemantics");
         

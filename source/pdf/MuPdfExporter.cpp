@@ -1554,8 +1554,12 @@ bool MuPdfExporter::isPageModified(int pageIndex) const
     Page* page = m_document->page(pageIndex);
     if (!page) return false;  // Non-existent page is not modified
     
-    // Use Page's built-in content check (strokes in any layer + objects)
-    return page->hasContent();
+    // Use Page's built-in content check (strokes in any layer + objects).
+    // A PDF page whose layout differs from the source page (blank canvas
+    // margins or inserted blank bands) must also be rendered instead of
+    // grafted: graftPage() copies the source page as-is and would silently
+    // drop the margins/bands (and the shifted annotations).
+    return page->hasContent() || page->hasPdfMargins() || page->hasPdfGaps();
 }
 
 bool MuPdfExporter::graftPage(int pageIndex)
@@ -1636,8 +1640,14 @@ bool MuPdfExporter::renderModifiedPage(int pageIndex)
     // This renders only strokes/images on a blank white page
     pdf_obj* bgXObject = nullptr;
     bool bgIsRasterDarkMode = false;  // true when background is a dark-mode raster image
+    bool bgIsLayoutRaster = false;    // true when margins/blank bands require a page-shaped raster bg
     if (!m_options.annotationsOnly) {
-        if (m_options.darkModeBackground && m_options.skipImageMasking) {
+        if (page->hasPdfMargins() || page->hasPdfGaps()) {
+            // PDF content drawn piecewise (margins + inserted blank bands):
+            // embed one page-sized raster background. Vector annotations are
+            // still added below on top of it.
+            bgIsLayoutRaster = true;
+        } else if (m_options.darkModeBackground && m_options.skipImageMasking) {
             // skipImageMasking: user wants images inverted too, fall back to raster path
             bgIsRasterDarkMode = true;
         } else if (m_options.darkModeBackground) {
@@ -1671,16 +1681,57 @@ bool MuPdfExporter::renderModifiedPage(int pageIndex)
         // Create Resources dictionary
         resources = pdf_new_dict(m_ctx, m_outputDoc, 4);
         
-        // Dark mode background: rasterize PDF page, invert, embed as image
-        if (bgIsRasterDarkMode && m_sourceDoc) {
-            QImage bgImage = m_document->renderPdfPageToImage(m_currentSourceId, origPageNum, static_cast<qreal>(m_options.dpi));
-            if (!bgImage.isNull()) {
-                QVector<QRect> imgRegions;
-                if (!m_options.skipImageMasking) {
-                    imgRegions = m_document->pdfImageRegions(m_currentSourceId, origPageNum, static_cast<qreal>(m_options.dpi));
+        // Raster background: dark-mode PDF page, or a PDF page whose layout
+        // has margins / inserted blank bands (the PDF is re-composited into
+        // one page-shaped image, then embedded as an image XObject).
+        if ((bgIsRasterDarkMode || bgIsLayoutRaster) && m_sourceDoc) {
+            QImage bgImage;
+            const qreal rasterDpi = qMax<qreal>(36.0, static_cast<qreal>(m_options.dpi));
+            if (bgIsLayoutRaster) {
+                const qreal scale = rasterDpi / 96.0;
+                const int pxW = qMax(1, qRound(page->size.width() * scale));
+                const int pxH = qMax(1, qRound(page->size.height() * scale));
+                bgImage = QImage(pxW, pxH, QImage::Format_RGB888);
+                bgImage.fill(Qt::white);
+                QImage pdfImage = m_document->renderPdfPageToImage(
+                    m_currentSourceId, origPageNum, rasterDpi);
+                if (!pdfImage.isNull()) {
+                    QPainter p(&bgImage);
+                    if (p.isActive()) {
+                        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                        const QRectF base = page->pdfBaseRect();
+                        const QVector<Page::PdfSegment> segments = page->pdfSegments();
+                        for (const Page::PdfSegment& seg : segments) {
+                            const QRectF src(
+                                seg.pdfRect.x() / base.width() * pdfImage.width(),
+                                seg.pdfRect.y() / base.height() * pdfImage.height(),
+                                seg.pdfRect.width() / base.width() * pdfImage.width(),
+                                seg.pdfRect.height() / base.height() * pdfImage.height());
+                            const QRectF dst(seg.pageRect.x() * scale,
+                                             seg.pageRect.y() * scale,
+                                             seg.pageRect.width() * scale,
+                                             seg.pageRect.height() * scale);
+                            if (src.width() > 0.0 && src.height() > 0.0) {
+                                p.drawImage(dst, pdfImage, src);
+                            }
+                        }
+                        p.end();
+                    }
                 }
-                DarkModeUtils::invertImageLightness(bgImage, imgRegions);
-
+                if (m_options.darkModeBackground) {
+                    DarkModeUtils::invertImageLightness(bgImage, QVector<QRect>());
+                }
+            } else {
+                bgImage = m_document->renderPdfPageToImage(m_currentSourceId, origPageNum, rasterDpi);
+                if (!bgImage.isNull()) {
+                    QVector<QRect> imgRegions;
+                    if (!m_options.skipImageMasking) {
+                        imgRegions = m_document->pdfImageRegions(m_currentSourceId, origPageNum, rasterDpi);
+                    }
+                    DarkModeUtils::invertImageLightness(bgImage, imgRegions);
+                }
+            }
+            if (!bgImage.isNull()) {
                 QByteArray compressed = compressImage(bgImage, false,
                     QSizeF(widthPt, heightPt), m_options.dpi);
                 if (!compressed.isEmpty()) {
