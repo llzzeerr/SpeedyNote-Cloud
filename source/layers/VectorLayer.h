@@ -1039,15 +1039,17 @@ public:
             if (!bbox.intersects(clipRect)) continue;
             visibleStrokes.append({i, world.mapRect(bbox)});
         }
-        if (visibleStrokes.size() < 48) {
+        if (visibleStrokes.size() < 24) {
             renderDirectClipped(painter, clipRect);
             painter.restore();
             return;
         }
 
-        // Refresh the polygon cache on this thread before workers read it.
-        for (int i = 0; i < m_strokes.size(); ++i) {
-            cachedStrokePolygon(i);
+        // Refresh the polygon cache for the strokes the bands will draw (and
+        // only those: building polygons for off-clip strokes was pure waste on
+        // sparse pages) before workers read it.
+        for (const VisibleStroke& vs : visibleStrokes) {
+            cachedStrokePolygon(vs.index);
         }
 
         const int bandCount = maxThreads;

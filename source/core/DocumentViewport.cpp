@@ -3531,6 +3531,9 @@ DocumentViewport::GpuDiagStats DocumentViewport::gpuDiagStats() const
     stats.firstShowNs = m_gpuDiagFirstShowNs;
     stats.tileStrokeNs = m_gpuDiagTileStrokeNs;
     stats.tileObjectNs = m_gpuDiagTileObjectNs;
+    stats.tileSetupNs = m_gpuDiagTileSetupNs;
+    stats.tileEditNs = m_gpuDiagTileEditNs;
+    stats.tileEditCalls = m_gpuDiagTileEditCalls;
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuItem) {
         stats.sceneSyncs = m_gpuItem->sceneSyncCount();
@@ -4241,11 +4244,14 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
             if (gx <= 0 || gy <= 0) {
                 return;
             }
+            QElapsedTimer setupTimer;
+            setupTimer.start();
             QImage groupImage(gx, gy, QImage::Format_ARGB32_Premultiplied);
             if (groupImage.isNull()) {
                 return;
             }
             groupImage.fill(Qt::transparent);
+            m_gpuDiagTileSetupNs += setupTimer.nsecsElapsed();
             {
                 QPainter painter(&groupImage);
                 if (!painter.isActive()) {
@@ -4460,6 +4466,8 @@ QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int page
         }
 
         // Mirror exactly how buildGpuTileLayers() sets up its tile painter.
+        QElapsedTimer editTimer;
+        editTimer.start();
         QPainter painter(&entry.image);
         if (!painter.isActive()) {
             continue;
@@ -4473,6 +4481,8 @@ QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int page
         // cached pixels is identical to re-rendering the whole tile.
         VectorLayer::renderStrokeWithPolygon(painter, stroke, strokePoly);
         painter.end();
+        ++m_gpuDiagTileEditCalls;
+        m_gpuDiagTileEditNs += editTimer.nsecsElapsed();
 
         // Painting may have detached the view into a private buffer; the tile
         // no longer necessarily aliases the shared group raster.
@@ -4569,6 +4579,8 @@ QVector<QString> DocumentViewport::patchGpuTilesWithPageContent(
                              qreal(x1 - x0) / tileScale,
                              qreal(y1 - y0) / tileScale);
 
+        QElapsedTimer editTimer;
+        editTimer.start();
         QPainter painter(&entry.image);
         if (!painter.isActive()) {
             continue;
@@ -4589,6 +4601,8 @@ QVector<QString> DocumentViewport::patchGpuTilesWithPageContent(
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         renderGpuTileContentInto(painter, page, pageIndex, snapped);
         painter.end();
+        ++m_gpuDiagTileEditCalls;
+        m_gpuDiagTileEditNs += editTimer.nsecsElapsed();
 
         entry.sharedRasterKey = nullptr;
         entry.sharedRasterBytes = 0;

@@ -1256,6 +1256,9 @@ public:
         quint64 firstShowNs = 0;
         quint64 tileStrokeNs = 0;
         quint64 tileObjectNs = 0;
+        quint64 tileSetupNs = 0;
+        quint64 tileEditNs = 0;
+        quint64 tileEditCalls = 0;
     };
     GpuDiagStats gpuDiagStats() const;
     
@@ -5867,6 +5870,9 @@ private:
     quint64 m_gpuDiagFirstShowNs = 0;
     quint64 m_gpuDiagTileStrokeNs = 0;
     quint64 m_gpuDiagTileObjectNs = 0;
+    quint64 m_gpuDiagTileSetupNs = 0;
+    quint64 m_gpuDiagTileEditNs = 0;
+    quint64 m_gpuDiagTileEditCalls = 0;
 
     // ===== Rendering Helpers (Task 1.3.3) =====
     
