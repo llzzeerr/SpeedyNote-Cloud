@@ -5915,6 +5915,10 @@ private:
     /// advances the scene cache when every change since the build was patched
     /// into tiles (no unpatched edit hiding behind the cached layers).
     QHash<int, QRectF> m_gpuTilePatchedDirty;
+    /// Page index -> tile keys patched into tiles since the last full build.
+    /// Previous steps' tiles stay valid for newer revisions and their cached
+    /// layer entries are refreshed from these too.
+    QHash<int, QSet<QString>> m_gpuTilePatchedKeys;
     quint64 m_gpuDiagPaintEvents = 0;
     quint64 m_gpuDiagOverlayPaints = 0;
     std::atomic<quint64> m_gpuDiagFramesSwapped{0};

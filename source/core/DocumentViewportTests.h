@@ -8449,6 +8449,19 @@ public:
             return fail("patched tile revision was not accepted as cached");
         }
 
+        // A second erase step keeps the cache trusted: the earlier step's tile
+        // is still valid although it is not part of this call's patch list.
+        tileIt->textureKey = oldTexture + QStringLiteral(":patched2");
+        const QRectF erased2(240.0, 200.0, 40.0, 40.0);
+        doc->markPageDirtyRect(0, erased2);
+        viewport.publishGpuTilePatches(page, 0, erased2, QVector<QString>{patchedTile});
+        if (!viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
+            return fail("second patch step lost the cached scene layers");
+        }
+        if (viewport.m_gpuFrameLayers.first().textureKey != tileIt->textureKey) {
+            return fail("second publish did not refresh the layer texture");
+        }
+
         // Any page edit that was not patched into the layers must force a
         // rebuild.
         doc->markPageDirtyRect(0, QRectF(400.0, 400.0, 8.0, 8.0));
