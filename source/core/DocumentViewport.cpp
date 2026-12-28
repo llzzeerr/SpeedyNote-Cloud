@@ -63,30 +63,6 @@ bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include <QCryptographicHash>  // Universal paste clipboard fingerprint
 #include "PageTransferMime.h"
 
-#ifdef Q_OS_ANDROID
-
-// File-scope JNI cache for eraser detection (BUG-A008).
-// Initialized once via initEraserJni(), called during stylus hover
-// so the expensive FindClass/GetStaticMethodID doesn't hit pen-down latency.
-static jclass s_eraserActivityClass = nullptr;
-static jmethodID s_eraserIsEraserMethod = nullptr;
-static bool s_eraserJniInitialized = false;
-
-static void initEraserJni()
-{
-    if (s_eraserJniInitialized) return;
-    s_eraserJniInitialized = true;
-    
-    QJniEnvironment env;
-    jclass localClass = env->FindClass("org/speedynote/app/SpeedyNoteActivity");
-    if (localClass) {
-        s_eraserActivityClass = static_cast<jclass>(env->NewGlobalRef(localClass));
-        s_eraserIsEraserMethod = env->GetStaticMethodID(
-            s_eraserActivityClass, "isEraserToolActive", "()Z");
-        env->DeleteLocalRef(localClass);
-    }
-}
-#endif
 #include <QUrl>              // For URL handling (Phase C.4.3)
 
 // ===== Constants =====

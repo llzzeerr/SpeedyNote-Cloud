@@ -119,14 +119,15 @@ PointerEvent DocumentViewport::tabletToPointerEvent(QTabletEvent* event, Pointer
     // to QPointingDevice::PointerType::Eraser. Query Android directly via JNI.
     // 
     // Performance: JNI class/method lookup is pre-warmed during stylus hover
-    // (see initEraserJni()). Only the cheap CallStaticBooleanMethod runs here.
+    // (see AndroidEraserJni::init()). Only the cheap CallStaticBooleanMethod runs here.
     if (!pe.isEraser) {
-        initEraserJni();  // No-op after first call
-        
-        if (s_eraserActivityClass && s_eraserIsEraserMethod) {
+        AndroidEraserJni::init();  // No-op after first call
+
+        if (AndroidEraserJni::activityClass && AndroidEraserJni::isEraserMethod) {
             QJniEnvironment env;
             pe.isEraser = static_cast<bool>(
-                env->CallStaticBooleanMethod(s_eraserActivityClass, s_eraserIsEraserMethod));
+                env->CallStaticBooleanMethod(AndroidEraserJni::activityClass,
+                                             AndroidEraserJni::isEraserMethod));
         }
     }
 #endif

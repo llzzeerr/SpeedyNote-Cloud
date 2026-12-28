@@ -11,6 +11,7 @@
 // ============================================================================
 
 #include "DocumentViewport.h"
+#include "ViewportObjectHelpers.h"  // Shared Android eraser JNI cache
 #include "ObjectConstraints.h"      // Page containment for inserted objects
 #include "TouchGestureHandler.h"
 // Note: ShortcutManager.h no longer needed here - all shortcuts handled by MainWindow
@@ -1548,7 +1549,7 @@ void DocumentViewport::tabletEvent(QTabletEvent* event)
         // Pre-warm JNI eraser detection during hover (before first press).
         // FindClass + GetStaticMethodID are expensive (~20-50ms on slow devices);
         // doing it here moves the cost to hover time, not pen-down latency.
-        initEraserJni();
+        AndroidEraserJni::init();
 #endif
         // Some drivers do not emit a TabletPress when the tip is lowered while a
         // side button is already held: the tip landing instead shows up as a

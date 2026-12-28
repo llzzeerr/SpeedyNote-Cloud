@@ -8631,6 +8631,15 @@ public:
             return false;
         };
 
+        // Unit-test builds leave GPU opt-in; turn it on for this viewport so
+        // tile patching and the cached-scene fast path are actually exercised.
+        const QByteArray prevGpuEnv = qgetenv("SPEEDYNOTE_GPU");
+        qputenv("SPEEDYNOTE_GPU", "1");
+        struct GpuEnvScope {
+            QByteArray saved;
+            ~GpuEnvScope() { qputenv("SPEEDYNOTE_GPU", saved); }
+        } gpuEnvScope{prevGpuEnv};
+
         auto doc = Document::createNew("Partial eraser GPU patch");
         Page* page = doc->page(0);
         if (!page || !page->activeLayer()) return fail("document has no first page");
@@ -8658,6 +8667,7 @@ public:
         viewport.setZoomLevel(1.0);
         viewport.setPanOffset(QPointF(0, 0));
         QApplication::processEvents();
+        if (!viewport.gpuBaseInUse()) return fail("GPU canvas unavailable for test");
 
         const qreal dpr = viewport.gpuPixelRatio();
         const QVector<GpuBackgroundLayer> tiles = viewport.buildGpuTileLayers(dpr);
