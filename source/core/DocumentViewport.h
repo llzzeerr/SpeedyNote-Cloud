@@ -1254,6 +1254,8 @@ public:
         quint64 sceneBuildNs = 0;
         quint64 firstShowCount = 0;
         quint64 firstShowNs = 0;
+        quint64 tileStrokeNs = 0;
+        quint64 tileObjectNs = 0;
     };
     GpuDiagStats gpuDiagStats() const;
     
@@ -5856,6 +5858,8 @@ private:
     quint64 m_gpuDiagSceneBuildNs = 0;
     quint64 m_gpuDiagFirstShowCount = 0;
     quint64 m_gpuDiagFirstShowNs = 0;
+    quint64 m_gpuDiagTileStrokeNs = 0;
+    quint64 m_gpuDiagTileObjectNs = 0;
 
     // ===== Rendering Helpers (Task 1.3.3) =====
     

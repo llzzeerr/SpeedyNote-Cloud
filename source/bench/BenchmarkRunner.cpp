@@ -170,7 +170,8 @@ void printGpuDiagDelta(const char* label, const char* profile,
     printf("[BENCH][gpu-diag] %s[%s] paintEvents=%llu overlayPaints=%llu "
            "sceneSyncs=%llu sceneSyncMs=%.3f textureUploads=%llu framesSwapped=%llu "
            "tileBuilds=%llu tileBuildCalls=%llu tileBuildMs=%.3f "
-           "sceneBuildCalls=%llu sceneBuildMs=%.3f firstShow=%llu firstShowMs=%.3f\n",
+           "sceneBuildCalls=%llu sceneBuildMs=%.3f firstShow=%llu firstShowMs=%.3f "
+           "tileStrokeMs=%.3f tileObjectMs=%.3f\n",
            label, profile,
            (unsigned long long)(after.paintEvents - before.paintEvents),
            (unsigned long long)(after.overlayPaints - before.overlayPaints),
@@ -184,7 +185,9 @@ void printGpuDiagDelta(const char* label, const char* profile,
            (unsigned long long)(after.sceneBuildCalls - before.sceneBuildCalls),
            double(after.sceneBuildNs - before.sceneBuildNs) / 1e6,
            (unsigned long long)(after.firstShowCount - before.firstShowCount),
-           double(after.firstShowNs - before.firstShowNs) / 1e6);
+           double(after.firstShowNs - before.firstShowNs) / 1e6,
+           double(after.tileStrokeNs - before.tileStrokeNs) / 1e6,
+           double(after.tileObjectNs - before.tileObjectNs) / 1e6);
     fflush(stdout);
 }
 

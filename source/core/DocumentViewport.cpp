@@ -3528,6 +3528,8 @@ DocumentViewport::GpuDiagStats DocumentViewport::gpuDiagStats() const
     stats.sceneBuildNs = m_gpuDiagSceneBuildNs;
     stats.firstShowCount = m_gpuDiagFirstShowCount;
     stats.firstShowNs = m_gpuDiagFirstShowNs;
+    stats.tileStrokeNs = m_gpuDiagTileStrokeNs;
+    stats.tileObjectNs = m_gpuDiagTileObjectNs;
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuItem) {
         stats.sceneSyncs = m_gpuItem->sceneSyncCount();
@@ -24325,11 +24327,13 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
     
         {
             QElapsedTimer benchObj;
-            if (m_benchMode) benchObj.start();
+            const bool timeObj = m_benchMode || m_gpuContentOnlyPass;
+            if (timeObj) benchObj.start();
             page->renderObjectsWithAffinity(
                 painter, 1.0, -1, layer0Visible, objectExcludePtr,
                 suppressedTextObjectId);
             if (m_benchMode) m_benchStageObjectsNs += benchObj.nsecsElapsed();
+            else if (m_gpuContentOnlyPass) m_gpuDiagTileObjectNs += benchObj.nsecsElapsed();
         }
     
         // 4. Render vector layers with ZOOM-AWARE stroke cache, interleaved with objects
@@ -24392,17 +24396,21 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                 // own painter save/restore, so no extra wrapping needed here.
                 if (hasSelectionOnThisPage && layerIdx == m_lassoSelection.sourceLayerIndex) {
                     QElapsedTimer benchStroke;
-                    if (m_benchMode) benchStroke.start();
+                    const bool timeStroke = m_benchMode || m_gpuContentOnlyPass;
+                    if (timeStroke) benchStroke.start();
                     layer->renderExcludingTiered(painter, excludeIds,
                                                  pageSize, m_zoomLevel, dpr,
                                                  tier, focusRect);
                     if (m_benchMode) m_benchStageStrokesNs += benchStroke.nsecsElapsed();
+                    else if (m_gpuContentOnlyPass) m_gpuDiagTileStrokeNs += benchStroke.nsecsElapsed();
                 } else {
                     QElapsedTimer benchStroke;
-                    if (m_benchMode) benchStroke.start();
+                    const bool timeStroke = m_benchMode || m_gpuContentOnlyPass;
+                    if (timeStroke) benchStroke.start();
                     layer->renderTiered(painter, pageSize, m_zoomLevel, dpr,
                                         tier, focusRect);
                     if (m_benchMode) m_benchStageStrokesNs += benchStroke.nsecsElapsed();
+                    else if (m_gpuContentOnlyPass) m_gpuDiagTileStrokeNs += benchStroke.nsecsElapsed();
                 }
             }
         
@@ -24412,11 +24420,13 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
             bool nextLayerVisible = nextLayer ? nextLayer->visible : true;  // If no next layer, show objects
             {
                 QElapsedTimer benchObj;
-                if (m_benchMode) benchObj.start();
+                const bool timeObj = m_benchMode || m_gpuContentOnlyPass;
+                if (timeObj) benchObj.start();
                 page->renderObjectsWithAffinity(
                     painter, 1.0, layerIdx, nextLayerVisible,
                     objectExcludePtr, suppressedTextObjectId);
                 if (m_benchMode) m_benchStageObjectsNs += benchObj.nsecsElapsed();
+                else if (m_gpuContentOnlyPass) m_gpuDiagTileObjectNs += benchObj.nsecsElapsed();
             }
         }
     
