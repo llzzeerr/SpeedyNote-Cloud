@@ -318,6 +318,11 @@ void DocumentViewport::erasePartialAt(const PointerEvent& pe)
                                                     pagedDirtyLocal,
                                                     previousRevision);
     }
+    // Mark the page's dirty rect BEFORE publishing the tile patches.
+    // publishGpuTilePatches() compares its accumulated patchedRect against
+    // page->gpuDirtyRect to decide whether cached GPU layers can be advanced
+    // in place; marking dirty first makes them identical, so a partial eraser
+    // sweep no longer triggers a full scene rebuild on pointer release.
     finishEraserCuts(cutTargets, pagedDirtyLocal.isNull() ? nullptr : &pagedDirtyLocal);
     if (pagedPatchPage) {
         publishGpuTilePatches(pagedPatchPage, pageIndex, pagedDirtyLocal, patchedTiles);

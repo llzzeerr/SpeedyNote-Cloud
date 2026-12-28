@@ -53,6 +53,10 @@
 #include <sys/resource.h>
 #endif
 
+#if defined(Q_OS_MACOS)
+#include <mach/mach.h>
+#endif
+
 #if defined(Q_OS_WIN)
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -77,6 +81,7 @@ struct ProfileSpec {
     int textBoxesPerPage = 0;
     int images = 0;
     quint64 seed = 1;
+    bool largeScale = false;  // opt-in via --benchmark-profiles
 };
 
 QVector<ProfileSpec> profileCatalog()
@@ -108,6 +113,25 @@ QVector<ProfileSpec> profileCatalog()
     heavy.images = 8;
     heavy.seed = 303;
     all.append(heavy);
+
+    // Large-document profiles: they exercise page-count scaling, lazy
+    // loading/eviction, long-document memory use and open/close costs.
+    // Opt-in only, so the default benchmark stays fast for regressions.
+    auto addLarge = [&](const QString& name, int pages, int strokesPerPage,
+                        int textBoxesPerPage, int images, quint64 seed) {
+        ProfileSpec spec;
+        spec.name = name;
+        spec.pages = pages;
+        spec.strokesPerPage = strokesPerPage;
+        spec.textBoxesPerPage = textBoxesPerPage;
+        spec.images = images;
+        spec.seed = seed;
+        spec.largeScale = true;
+        all.append(spec);
+    };
+    addLarge(QStringLiteral("scale500"), 500, 24, 1, 2, 501);
+    addLarge(QStringLiteral("scale1000"), 1000, 16, 1, 2, 1001);
+    addLarge(QStringLiteral("scale3000"), 3000, 8, 1, 0, 3001);
     return all;
 }
 
@@ -271,6 +295,44 @@ double peakRssMb()
                              reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc),
                              sizeof(pmc))) {
         return double(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+    }
+    return -1.0;
+#else
+    return -1.0;
+#endif
+}
+
+double currentRssMb()
+{
+#if defined(Q_OS_LINUX)
+    QFile file(QStringLiteral("/proc/self/status"));
+    if (file.open(QIODevice::ReadOnly)) {
+        const QString text = QString::fromLatin1(file.readAll());
+        for (const QString& line : text.split(QLatin1Char('\n'))) {
+            if (line.startsWith(QLatin1String("VmRSS:"))) {
+                const QStringList parts = line.simplified().split(QLatin1Char(' '));
+                if (parts.size() >= 2) {
+                    return parts[1].toDouble() / 1024.0;
+                }
+            }
+        }
+    }
+    return -1.0;
+#elif defined(Q_OS_MACOS)
+    mach_task_basic_info info;
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                  reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS) {
+        return double(info.resident_size) / (1024.0 * 1024.0);
+    }
+    return -1.0;
+#elif defined(Q_OS_WIN)
+    PROCESS_MEMORY_COUNTERS_EX pmc;
+    ZeroMemory(&pmc, sizeof(pmc));
+    if (GetProcessMemoryInfo(GetCurrentProcess(),
+                             reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc),
+                             sizeof(pmc))) {
+        return double(pmc.WorkingSetSize) / (1024.0 * 1024.0);
     }
     return -1.0;
 #else
@@ -1354,6 +1416,76 @@ void runExportSuite(const Fixture& fx, Recorder& rec, Validation& val,
     }
 }
 
+void runMemorySuite(const Fixture& fx, Recorder& rec, Validation& val,
+                    RunContext&)
+{
+    // Repeated open → visit pages → close cycles reveal page-cache or
+    // GPU-tile leaks that a single pass cannot distinguish from one-time
+    // allocator growth.
+    const int cycles = 3;
+    QVector<double> openMs;
+    QVector<double> closeMs;
+    QVector<double> jumpMs;
+    QVector<double> rssLoaded;
+    QVector<double> rssAfterJump;
+    QVector<double> rssAfterClose;
+    QVector<double> rssDelta;
+
+    for (int c = 0; c < cycles; ++c) {
+        const double rssBefore = currentRssMb();
+        QElapsedTimer timer;
+        timer.start();
+        std::unique_ptr<Document> doc = Document::loadBundle(fx.dirPath);
+        val.check(doc != nullptr, QStringLiteral("memory: load failed"));
+        if (!doc) {
+            break;
+        }
+        auto viewport = createViewport(doc.get());
+        openMs.append(timer.nsecsElapsed() / 1e6);
+        rssLoaded.append(currentRssMb());
+
+        timer.start();
+        for (int k = 0; k < 5; ++k) {
+            const int pageIdx = (fx.spec.pages - 1) * k / 4;
+            viewport->scrollToPage(pageIdx);
+            pumpEvents();
+        }
+        jumpMs.append(timer.nsecsElapsed() / 1e6);
+        rssAfterJump.append(currentRssMb());
+
+        timer.start();
+        viewport.reset();
+        doc.reset();
+        pumpEvents();
+        closeMs.append(timer.nsecsElapsed() / 1e6);
+        const double rssEnd = currentRssMb();
+        rssAfterClose.append(rssEnd);
+        rssDelta.append(rssEnd - rssBefore);
+    }
+
+    const QJsonObject extra = fixtureExtra(fx);
+    rec.add(QStringLiteral("memory"), QStringLiteral("cycle.open"), fx.spec.name,
+            QStringLiteral("ms"), openMs, extra);
+    rec.add(QStringLiteral("memory"), QStringLiteral("jump.traverse"), fx.spec.name,
+            QStringLiteral("ms"), jumpMs, extra);
+    rec.add(QStringLiteral("memory"), QStringLiteral("cycle.close"), fx.spec.name,
+            QStringLiteral("ms"), closeMs, extra);
+    rec.add(QStringLiteral("memory"), QStringLiteral("rss.loaded"), fx.spec.name,
+            QStringLiteral("MB"), rssLoaded, extra);
+    rec.add(QStringLiteral("memory"), QStringLiteral("rss.afterJump"), fx.spec.name,
+            QStringLiteral("MB"), rssAfterJump, extra);
+    rec.add(QStringLiteral("memory"), QStringLiteral("rss.afterClose"), fx.spec.name,
+            QStringLiteral("MB"), rssAfterClose, extra);
+    rec.add(QStringLiteral("memory"), QStringLiteral("rss.delta"), fx.spec.name,
+            QStringLiteral("MB"), rssDelta, extra);
+
+    if (rssDelta.size() >= 3 && rssDelta.last() > 32.0) {
+        val.warn(QStringLiteral(
+            "memory: RSS grew %.1f MB over an open/close cycle on '%s'"),
+                 .arg(rssDelta.last()).arg(fx.spec.name));
+    }
+}
+
 void runCloseSuite(const Fixture& fx, Recorder& rec, Validation& val,
                    RunContext&)
 {
@@ -1431,23 +1563,23 @@ int run(int argc, char** argv)
     ctx.tempRoot = tempDir.path();
 
     QVector<ProfileSpec> catalog = profileCatalog();
+    QStringList knownProfiles;
+    for (const ProfileSpec& spec : catalog) {
+        knownProfiles.append(spec.name);
+    }
     QStringList wantedProfiles = options.profiles;
     if (wantedProfiles.isEmpty()) {
         for (const ProfileSpec& spec : catalog) {
-            wantedProfiles.append(spec.name);
+            if (!spec.largeScale) {
+                wantedProfiles.append(spec.name);
+            }
         }
     }
     for (const QString& name : wantedProfiles) {
-        bool found = false;
-        for (const ProfileSpec& spec : catalog) {
-            if (spec.name == name) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            fprintf(stderr, "benchmark: unknown profile '%s' (known: light, standard, heavy)\n",
-                    qUtf8Printable(name));
+        if (!knownProfiles.contains(name)) {
+            fprintf(stderr, "benchmark: unknown profile '%s' (known: %s)\n",
+                    qUtf8Printable(name),
+                    qUtf8Printable(knownProfiles.join(QLatin1String(", "))));
             return 2;
         }
     }
@@ -1455,7 +1587,8 @@ int run(int argc, char** argv)
     const QStringList knownSuites = {
         QStringLiteral("open"), QStringLiteral("scroll"), QStringLiteral("zoom"),
         QStringLiteral("write"), QStringLiteral("tools"), QStringLiteral("edit"),
-        QStringLiteral("save"), QStringLiteral("export"), QStringLiteral("close")
+        QStringLiteral("save"), QStringLiteral("export"), QStringLiteral("close"),
+        QStringLiteral("memory")
     };
     QStringList suites = options.suites;
     if (suites.isEmpty()) {
@@ -1539,6 +1672,9 @@ int run(int argc, char** argv)
         }
         if (suites.contains(QStringLiteral("close"))) {
             runCloseSuite(fx, recorder, validation, ctx);
+        }
+        if (suites.contains(QStringLiteral("memory"))) {
+            runMemorySuite(fx, recorder, validation, ctx);
         }
     }
 

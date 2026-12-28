@@ -8624,6 +8624,89 @@ public:
         return true;
     }
 
+    static bool testPartialEraserKeepsGpuSceneLayers() {
+        printf("  testPartialEraserKeepsGpuSceneLayers... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+
+        auto doc = Document::createNew("Partial eraser GPU patch");
+        Page* page = doc->page(0);
+        if (!page || !page->activeLayer()) return fail("document has no first page");
+
+        VectorStroke stroke;
+        stroke.color = Qt::black;
+        stroke.baseThickness = 8.0;
+        for (int i = 0; i <= 40; ++i) {
+            StrokePoint pt;
+            pt.pos = QPointF(60.0 + i * 16.0, 200.0);
+            pt.pressure = 1.0;
+            stroke.points.append(pt);
+        }
+        stroke.updateBoundingBox();
+        page->activeLayer()->addStroke(stroke);
+        doc->markPageDirty(0);
+
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        QApplication::processEvents();
+
+        const qreal dpr = viewport.gpuPixelRatio();
+        const QVector<GpuBackgroundLayer> tiles = viewport.buildGpuTileLayers(dpr);
+        if (tiles.isEmpty()) return fail("no GPU tiles built");
+        viewport.m_gpuFrameLayers = tiles;
+        viewport.m_gpuFrameLayersDpr = dpr;
+        viewport.m_gpuFrameLayersValid = true;
+        viewport.m_gpuSceneSignature = viewport.computeGpuSceneSignature(dpr);
+        viewport.m_gpuFrameLayersSignature = viewport.m_gpuSceneSignature;
+        viewport.m_gpuSceneSignatureValid = true;
+        viewport.m_gpuSceneDirty = false;
+        viewport.noteGpuSceneBuilt(dpr);
+
+        viewport.setCurrentTool(ToolType::Eraser);
+        viewport.setEraserMode(DocumentViewport::EraserMode::Partial);
+        viewport.setEraserSize(24.0);
+
+        const QPointF origin = viewport.pagePosition(0);
+        auto makeEvent = [&](PointerEvent::Type type, const QPointF& pageLocal) {
+            const QPointF vp = viewport.documentToViewport(origin + pageLocal);
+            PointerEvent pe;
+            pe.type = type;
+            pe.source = PointerEvent::Mouse;
+            pe.viewportPos = vp;
+            pe.button = Qt::LeftButton;
+            pe.buttons = (type == PointerEvent::Release) ? Qt::NoButton : Qt::LeftButton;
+            pe.pressure = 1.0;
+            pe.pageHit = viewport.viewportToPage(vp);
+            return pe;
+        };
+
+        viewport.handlePointerEvent(makeEvent(PointerEvent::Press, QPointF(140.0, 200.0)));
+        viewport.handlePointerEvent(makeEvent(PointerEvent::Move, QPointF(260.0, 200.0)));
+        viewport.handlePointerEvent(makeEvent(PointerEvent::Move, QPointF(380.0, 200.0)));
+        viewport.handlePointerEvent(makeEvent(PointerEvent::Release, QPointF(380.0, 200.0)));
+        QApplication::processEvents();
+
+        if (page->activeLayer()->strokes().isEmpty()
+            || page->activeLayer()->strokes().first().points.size() >= stroke.points.size()) {
+            return fail("partial eraser did not cut the stroke");
+        }
+        if (!viewport.gpuSceneLayersValidAfterTilePatches(dpr)) {
+            return fail("partial eraser sweep forced a full GPU scene rebuild");
+        }
+
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool testGpuTilePoolAndEdit() {
         printf("  testGpuTilePoolAndEdit... ");
 
@@ -10862,6 +10945,7 @@ public:
         runTest(testGpuTileContentCache, "testGpuTileContentCache");
         runTest(testGpuRenderingStatusText, "testGpuRenderingStatusText");
         runTest(testGpuTilePatchKeepsSceneLayers, "testGpuTilePatchKeepsSceneLayers");
+        runTest(testPartialEraserKeepsGpuSceneLayers, "testPartialEraserKeepsGpuSceneLayers");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");
         runTest(testGpuRuntimeGuard, "testGpuRuntimeGuard");
         runTest(testEraserHoverUsesSystemCursor, "testEraserHoverUsesSystemCursor");

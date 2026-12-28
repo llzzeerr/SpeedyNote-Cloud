@@ -23,6 +23,13 @@ on:
         options:
           - all
           - linux-only
+      scale:
+        description: 'Benchmark scale (large adds 500/1000/3000-page profiles on Linux)'
+        type: choice
+        default: standard
+        options:
+          - standard
+          - large
 
 permissions:
   contents: read
@@ -114,13 +121,37 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run large-document benchmark (CPU baseline)
+        if: github.event_name == 'workflow_dispatch' && inputs.scale == 'large'
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SPEEDYNOTE_GPU: '0'
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark=open,scroll,zoom,memory \
+            --benchmark-profiles=scale500,scale1000,scale3000 \
+            --benchmark-out benchmark-scale-cpu.json 2>&1 | tee bench-scale-cpu.log
+
+      - name: Run large-document benchmark (GPU path)
+        if: github.event_name == 'workflow_dispatch' && inputs.scale == 'large'
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark=open,scroll,zoom,memory \
+            --benchmark-profiles=scale500,scale1000,scale3000 \
+            --benchmark-out benchmark-scale-gpu.json 2>&1 | tee bench-scale-gpu.log
+
       - name: Report benchmark metadata
         if: always()
         shell: bash
         run: |
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, pathlib
-          for name in ("benchmark-cpu.json", "benchmark-gpu.json"):
+          for name in ("benchmark-cpu.json", "benchmark-gpu.json",
+                       "benchmark-scale-cpu.json", "benchmark-scale-gpu.json"):
               p = pathlib.Path(name)
               if not p.exists():
                   continue
@@ -143,6 +174,10 @@ jobs:
             benchmark-gpu.json
             bench-cpu.log
             bench-gpu.log
+            benchmark-scale-cpu.json
+            benchmark-scale-gpu.json
+            bench-scale-cpu.log
+            bench-scale-gpu.log
           if-no-files-found: warn
           retention-days: 30
 
