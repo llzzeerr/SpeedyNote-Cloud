@@ -113,10 +113,12 @@ struct PdfDiagTimer {
 // MuPDF work, workers only see Qt byte arrays.
 class BackgroundPageStreamCompressor {
 public:
-    BackgroundPageStreamCompressor(fz_context* ctx, pdf_document* doc)
+    BackgroundPageStreamCompressor(fz_context* ctx, pdf_document* doc, int totalPages)
         : m_ctx(ctx), m_doc(doc)
     {
         if (!m_ctx || !m_doc) return;
+        // Spawning worker threads costs more than it saves on tiny exports.
+        if (totalPages < 4) return;
         const int hw = qMax(1, int(std::thread::hardware_concurrency()));
         // Leave one core for the main thread that is building the next pages.
         const int wanted = qBound(1, hw - 1, 3);
@@ -1017,17 +1019,18 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
     
     // Deflate page content streams on background threads while pages are built;
     // pdf_save_document() would otherwise compress them serially at save time.
-    BackgroundPageStreamCompressor streamCompressor(m_ctx, m_outputDoc);
+    int total = static_cast<int>(pageIndices.size());
+    BackgroundPageStreamCompressor streamCompressor(m_ctx, m_outputDoc, total);
 
     // Process each page
     QElapsedTimer pagesTimer;
     if (g_pdfExportDiag.enabled) pagesTimer.start();
-    int total = static_cast<int>(pageIndices.size());
-    constexpr int kPageJsonPrewarmChunk = 6;
+    constexpr int kPageJsonPrewarmChunk = 3;
     for (int i = 0; i < total; ++i) {
         // Parse the JSON of upcoming not-yet-loaded pages in parallel so the
         // lazy page() call below does not pay for JSON parsing on this thread.
-        if (i % kPageJsonPrewarmChunk == 0) {
+        // Small exports skip it: thread setup outweighs parsing a few pages.
+        if (total >= 5 && i % kPageJsonPrewarmChunk == 0) {
             QVector<int> upcoming;
             const int end = qMin(total, i + kPageJsonPrewarmChunk * 2);
             upcoming.reserve(end - i);
