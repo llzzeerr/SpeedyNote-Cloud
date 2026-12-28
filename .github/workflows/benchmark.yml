@@ -375,6 +375,7 @@ jobs:
           & ccache --set-config=max_size='500M'
           & ccache --set-config=compression=true
           & ccache --set-config=compiler_check=content
+          & ccache --zero-stats
           & ccache --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

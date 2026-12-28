@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpeedyNote 性能变化表</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --surface: #ffffff; --surface-2: #f1f3f5;
+    --text: #16181c; --muted: #5c6370; --border: #e3e6eb; --accent: #1a73e8;
+    --shadow: 0 10px 30px rgba(15, 23, 42, .08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181d; --surface: #1e2127; --surface-2: #262a32;
+      --text: #e9edf2; --muted: #9aa3b2; --border: #2f343e; --accent: #5b9dff;
+      --shadow: 0 10px 30px rgba(0, 0, 0, .35);
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; padding: 32px 20px 48px; background: var(--bg);
+         color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+         "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 14px; line-height: 1.6; }
+  main { max-width: 1040px; margin: 0 auto; }
+  header { margin-bottom: 24px; }
+  h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: -.02em; }
+  .sub { color: var(--muted); margin: 0; }
+  .note { margin: 18px 0; padding: 12px 14px; border-left: 3px solid var(--accent);
+          background: var(--surface-2); border-radius: 8px; color: var(--muted); font-size: 13px; }
+  section { background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+            padding: 20px 22px; box-shadow: var(--shadow); margin-bottom: 18px; }
+  h2 { margin: 0 0 12px; font-size: 19px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  th { color: var(--muted); font-weight: 600; background: var(--surface-2); }
+  tr:last-child td { border-bottom: none; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .good { color: var(--accent); font-weight: 600; }
+  footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 24px; }
+  footer a { color: var(--accent); text-decoration: none; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>SpeedyNote 性能变化表</h1>
+    <p class="sub">按版本的编译速度、操作耗时、内存占用与同步耗时 · 全部取自 GitHub Actions 实测</p>
+  </header>
+  <div class="note">
+    测量环境：Linux ubuntu-24.04、4 核、Qt 6.4.2、offscreen、Release 构建；GPU 为默认开启图形合成，CPU 为 <code>SPEEDYNOTE_GPU=0</code>。
+    heavy 样本 = 20 页 / 4800 笔迹 / 100 文本框 / 8 图（4.76 MB）。整轮耗时受 runner 负载影响较大，请以单项耗时与缓存命中率对比。
+    完整说明见 <a href="https://github.com/llzzeerr/SpeedyNote-Cloud/blob/main/docs/PERFORMANCE.md">docs/PERFORMANCE.md</a>。
+  </div>
+
+  <section>
+    <h2>1. 编译速度与缓存命中</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>版本 / 提交</th><th>改动</th><th>Linux 单测</th><th>缓存命中</th><th>Linux 基准</th><th>Windows</th><th>macOS</th></tr></thead>
+      <tbody>
+        <tr><td><code>v1.6.3-v55</code> / a722387</td><td>改动前基线</td><td>—</td><td>—</td><td>126.7 s</td><td>229.9 s（143 文件）</td><td>179.4 s（144 文件）</td></tr>
+        <tr><td><code>efd49bc</code></td><td>6/6 前四项</td><td>59.0 s</td><td>96%</td><td>216.8 s（冷缓存）</td><td>229.9 s</td><td>104.9 s</td></tr>
+        <tr><td><code>2790237</code></td><td>大文件拆分</td><td>123.3 s</td><td>75%</td><td>61.4 s</td><td>196.4 s</td><td>183.2 s</td></tr>
+        <tr><td><code>963e931</code></td><td>裁掉 776 行多余引用</td><td>27.0 s</td><td>96%</td><td>13.7 s</td><td>258.0 s（抖动）</td><td>—</td></tr>
+        <tr><td><code>79617e2</code></td><td>拆分稳定</td><td class="good">12.6 s</td><td class="good">98%</td><td class="good">13.4 s</td><td>198.0 s</td><td>—</td></tr>
+        <tr><td><code>ce98d7d</code></td><td>橡皮擦修复 + 大基准</td><td>23.7 s</td><td>97%</td><td>19.2 s</td><td>—</td><td>—</td></tr>
+        <tr><td><code>6fa30af</code></td><td>三平台缓存接入</td><td>15.2 s</td><td>98%</td><td>48.8 s</td><td>首轮冷缓存 166 对象</td><td>首轮冷缓存 166 对象</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">Linux 构建步从 59.0 s 降至 12.6–15.2 s（约 4 倍），来自头文件依赖削减带来的缓存命中率回升。</p>
+  </section>
+
+  <section>
+    <h2>2. 运行速度（GPU 默认开启，heavy，ms，越小越好）</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>项目</th><th>基线 a722387</th><th>1500aca</th><th>28b27cc</th><th>011be57</th><th>efd49bc</th><th>79617e2</th><th>ce98d7d</th></tr></thead>
+      <tbody>
+        <tr><td>缩放一页 zoom/step</td><td>4.66</td><td>6.23</td><td>4.91</td><td>5.93</td><td>6.14</td><td>5.94</td><td>6.01</td></tr>
+        <tr><td>落笔全过程 pen.strokeTotal</td><td>3.74</td><td>4.51</td><td>2.93</td><td>4.00</td><td>4.18</td><td>3.85</td><td>4.01</td></tr>
+        <tr><td>落笔提交 pen.commit</td><td>1.72</td><td>1.22</td><td>1.11</td><td>1.03</td><td>1.14</td><td>1.29</td><td>1.05</td></tr>
+        <tr><td>橡皮擦大面积提交 eraser.sweepCommit</td><td>—</td><td>4.61</td><td>7.79</td><td>9.39</td><td>4.02</td><td>8.58</td><td class="good">4.01</td></tr>
+        <tr><td>平移一帧 pan.step</td><td>0.79</td><td>1.25</td><td>0.86</td><td>1.17</td><td>1.21</td><td>1.38</td><td>1.23</td></tr>
+        <tr><td>创建视口 viewport.create</td><td>3.78</td><td>4.12</td><td>3.69</td><td>3.80</td><td>1.84</td><td>1.43</td><td>1.86</td></tr>
+        <tr><td>首次绘制 attach.firstPaint</td><td>18.58</td><td>21.11</td><td>17.17</td><td>19.54</td><td>21.34</td><td>15.27</td><td>19.95</td></tr>
+        <tr><td>导出 PDF</td><td>122.82</td><td>163.96</td><td>129.63</td><td>156.66</td><td>165.93</td><td>149.30</td><td>157.10</td></tr>
+        <tr><td>打包笔记 SNBX</td><td>54.18</td><td>67.25</td><td>60.26</td><td>66.58</td><td>66.94</td><td>86.24</td><td>81.78</td></tr>
+        <tr><td>另存为 save/saveAs</td><td>26.16</td><td>24.54</td><td>28.08</td><td>24.69</td><td>11.88</td><td>11.87</td><td>13.47</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">橡皮擦大面积提交曾出现 GPU 比 CPU 慢 2.25 倍（8.58 vs 3.82 ms），<code>ce98d7d</code> 修正后降至 4.01 ms，与 CPU 4.05 ms 持平。</p>
+  </section>
+
+  <section>
+    <h2>3. GPU 与 CPU 对照（ce98d7d，heavy，ms）</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>项目</th><th>CPU</th><th>GPU</th><th>变化</th></tr></thead>
+      <tbody>
+        <tr><td>缩放一页 zoom/step</td><td>11.39</td><td>6.01</td><td class="good">快 47%</td></tr>
+        <tr><td>落笔全过程 pen.strokeTotal</td><td>24.68</td><td>4.01</td><td class="good">快 84%</td></tr>
+        <tr><td>落笔提交 pen.commit</td><td>3.99</td><td>1.05</td><td class="good">快 74%</td></tr>
+        <tr><td>橡皮擦大面积提交 eraser.sweepCommit</td><td>4.05</td><td>4.01</td><td>持平</td></tr>
+        <tr><td>平移一帧 pan.step</td><td>3.07</td><td>1.23</td><td class="good">快 60%</td></tr>
+        <tr><td>整页重画 repaint.full</td><td>3.77</td><td>0.26</td><td class="good">快 93%</td></tr>
+        <tr><td>导出 PDF（并行）</td><td>159.12</td><td>157.10</td><td>接近</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>4. 内存占用（峰值 RSS，MB）</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>版本</th><th>CPU 模式</th><th>GPU 模式</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td><code>v1.6.3-v55</code> / a722387</td><td>98.0</td><td>115.9</td><td>基线</td></tr>
+        <tr><td><code>efd49bc</code></td><td>102.1</td><td>110.1</td><td>导出临时流及时释放</td></tr>
+        <tr><td><code>79617e2</code></td><td>102.1</td><td>118.5</td><td>像素缓冲池 + 纹理副本</td></tr>
+        <tr><td><code>ce98d7d</code></td><td>109.4</td><td>109.4</td><td>大文档基准下接近</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>5. WebDAV 同步（20 本笔记 + 大 PDF）</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>阶段</th><th>上传耗时</th><th>请求数</th><th>下载耗时</th><th>请求数</th><th>无变化复查</th></tr></thead>
+      <tbody>
+        <tr><td>7115ef1（优化前）</td><td>1875 ms</td><td>189</td><td>1493 ms</td><td>186</td><td>299 ms</td></tr>
+        <tr><td>011be57（5/6 并发）</td><td>1021 ms</td><td>149</td><td>1058 ms</td><td>146</td><td>317 ms</td></tr>
+        <tr><td>79617e2</td><td>652 ms</td><td>149</td><td>800 ms</td><td>146</td><td>331 ms</td></tr>
+        <tr><td>6fa30af</td><td class="good">645 ms</td><td>149</td><td class="good">796 ms</td><td>146</td><td>327 ms</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">上传快约 66%、下载快约 47%，请求数减少约 21%。</p>
+  </section>
+
+  <section>
+    <h2>6. 大文档压力测试（GPU，ce98d7d 起按需触发）</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>规模</th><th>页 / 笔迹 / 文本框</th><th>包体积</th><th>打开</th><th>首次绘制</th><th>平移</th><th>跳页</th><th>缩放</th><th>加载后 RSS</th><th>关闭后 RSS</th><th>一轮泄漏</th></tr></thead>
+      <tbody>
+        <tr><td>scale500</td><td>500 / 12000 / 500</td><td>12.3 MB</td><td>0.77 ms</td><td>8.27 ms</td><td>0.75 ms</td><td>1.64 ms</td><td>3.11 ms</td><td>73.0 MB</td><td>58.4 MB</td><td>0.04 MB</td></tr>
+        <tr><td>scale1000</td><td>1000 / 16000 / 1000</td><td>16.8 MB</td><td>1.57 ms</td><td>10.45 ms</td><td>0.61 ms</td><td>1.08 ms</td><td>3.06 ms</td><td>73.2 MB</td><td>58.8 MB</td><td>0.01 MB</td></tr>
+        <tr><td>scale3000</td><td>3000 / 24000 / 3000</td><td>26.9 MB</td><td>4.46 ms</td><td>8.18 ms</td><td>0.60 ms</td><td>1.31 ms</td><td>2.41 ms</td><td>73.7 MB</td><td>59.0 MB</td><td class="good">−0.01 MB</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">反复「打开 → 翻页 → 关闭」3 轮后内存回到起始水平，未发现随页数增长的内存泄漏。</p>
+  </section>
+
+  <footer>
+    <a href="./index.html">← 返回下载页面</a> ·
+    <a href="https://github.com/llzzeerr/SpeedyNote-Cloud/actions">GitHub Actions 原始产物</a>
+  </footer>
+</main>
+</body>
+</html>
