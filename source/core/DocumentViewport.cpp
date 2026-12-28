@@ -3521,6 +3521,13 @@ DocumentViewport::GpuDiagStats DocumentViewport::gpuDiagStats() const
     stats.paintEvents = m_gpuDiagPaintEvents;
     stats.overlayPaints = m_gpuDiagOverlayPaints;
     stats.framesSwapped = m_gpuDiagFramesSwapped.load(std::memory_order_relaxed);
+    stats.tileBuilds = m_gpuTileBuilds;
+    stats.tileBuildCalls = m_gpuDiagTileBuildCalls;
+    stats.tileBuildNs = m_gpuDiagTileBuildNs;
+    stats.sceneBuildCalls = m_gpuDiagSceneBuildCalls;
+    stats.sceneBuildNs = m_gpuDiagSceneBuildNs;
+    stats.firstShowCount = m_gpuDiagFirstShowCount;
+    stats.firstShowNs = m_gpuDiagFirstShowNs;
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuItem) {
         stats.sceneSyncs = m_gpuItem->sceneSyncCount();
@@ -3939,6 +3946,15 @@ void DocumentViewport::renderGpuTileContentInto(QPainter& painter, Page* page,
 
 QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
 {
+    struct TileBuildTimer {
+        DocumentViewport* self;
+        QElapsedTimer timer;
+        explicit TileBuildTimer(DocumentViewport* s) : self(s) { timer.start(); }
+        ~TileBuildTimer() {
+            ++self->m_gpuDiagTileBuildCalls;
+            self->m_gpuDiagTileBuildNs += timer.nsecsElapsed();
+        }
+    } tileBuildTimer(this);
     QVector<GpuBackgroundLayer> layers;
     if (!m_document || m_document->isEdgeless() || m_document->pageCount() == 0
         || width() <= 0 || height() <= 0 || m_zoomLevel <= 0.0) {
@@ -4468,8 +4484,14 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     if (m_gpuCanvas && m_gpuOverlay) {
         const bool useGpu = gpuBaseInUse();
         if (m_gpuCanvas->isHidden() == useGpu) {
+            QElapsedTimer showTimer;
+            showTimer.start();
             m_gpuCanvas->setVisible(useGpu);
             m_gpuOverlay->setVisible(useGpu);
+            if (useGpu) {
+                ++m_gpuDiagFirstShowCount;
+                m_gpuDiagFirstShowNs += showTimer.nsecsElapsed();
+            }
         }
         if (useGpu) {
             ++m_gpuDiagPaintEvents;
@@ -4487,7 +4509,11 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 // the list for the scene-graph sync below. The signature also
                 // covers page revisions, so this is the only place tiles are
                 // rebuilt; overlay-only repaints never touch the scene graph.
+                QElapsedTimer sceneTimer;
+                sceneTimer.start();
                 m_gpuFrameLayers = buildGpuBackgroundLayers(dpr);
+                ++m_gpuDiagSceneBuildCalls;
+                m_gpuDiagSceneBuildNs += sceneTimer.nsecsElapsed();
                 m_gpuFrameLayersSignature = signature;
                 m_gpuFrameLayersDpr = dpr;
                 m_gpuFrameLayersValid = true;

@@ -168,14 +168,23 @@ void printGpuDiagDelta(const char* label, const char* profile,
                        const DocumentViewport::GpuDiagStats& after)
 {
     printf("[BENCH][gpu-diag] %s[%s] paintEvents=%llu overlayPaints=%llu "
-           "sceneSyncs=%llu sceneSyncMs=%.3f textureUploads=%llu framesSwapped=%llu\n",
+           "sceneSyncs=%llu sceneSyncMs=%.3f textureUploads=%llu framesSwapped=%llu "
+           "tileBuilds=%llu tileBuildCalls=%llu tileBuildMs=%.3f "
+           "sceneBuildCalls=%llu sceneBuildMs=%.3f firstShow=%llu firstShowMs=%.3f\n",
            label, profile,
            (unsigned long long)(after.paintEvents - before.paintEvents),
            (unsigned long long)(after.overlayPaints - before.overlayPaints),
            (unsigned long long)(after.sceneSyncs - before.sceneSyncs),
            double(after.sceneSyncNs - before.sceneSyncNs) / 1e6,
            (unsigned long long)(after.textureUploads - before.textureUploads),
-           (unsigned long long)(after.framesSwapped - before.framesSwapped));
+           (unsigned long long)(after.framesSwapped - before.framesSwapped),
+           (unsigned long long)(after.tileBuilds - before.tileBuilds),
+           (unsigned long long)(after.tileBuildCalls - before.tileBuildCalls),
+           double(after.tileBuildNs - before.tileBuildNs) / 1e6,
+           (unsigned long long)(after.sceneBuildCalls - before.sceneBuildCalls),
+           double(after.sceneBuildNs - before.sceneBuildNs) / 1e6,
+           (unsigned long long)(after.firstShowCount - before.firstShowCount),
+           double(after.firstShowNs - before.firstShowNs) / 1e6);
     fflush(stdout);
 }
 
@@ -708,6 +717,7 @@ void runOpenSuite(const Fixture& fx, Recorder& rec, Validation& val,
             QStringLiteral("ms"), QVector<double>{createMs});
     pumpEvents();  // deferred constructor prewarm
 
+    const DocumentViewport::GpuDiagStats diagAttach0 = gpuDiagOf(viewport.get());
     timer.start();
     viewport->setDocument(doc.get());
     viewport->setLayoutMode(LayoutMode::SingleColumn);
@@ -717,7 +727,10 @@ void runOpenSuite(const Fixture& fx, Recorder& rec, Validation& val,
     ctx.gpuActive = viewport->gpuCompositingActive();
     rec.add(QStringLiteral("open"), QStringLiteral("attach.firstPaint"), fx.spec.name,
             QStringLiteral("ms"), QVector<double>{attachMs});
+    printGpuDiagDelta("open.attach", qUtf8Printable(fx.spec.name),
+                      diagAttach0, gpuDiagOf(viewport.get()));
 
+    const DocumentViewport::GpuDiagStats diagRepaint0 = gpuDiagOf(viewport.get());
     QVector<double> repaintSamples;
     for (int r = 0; r < 3; ++r) {
         timer.start();
@@ -727,6 +740,8 @@ void runOpenSuite(const Fixture& fx, Recorder& rec, Validation& val,
     }
     rec.add(QStringLiteral("open"), QStringLiteral("repaint.full"), fx.spec.name,
             QStringLiteral("ms"), repaintSamples);
+    printGpuDiagDelta("open.repaint", qUtf8Printable(fx.spec.name),
+                      diagRepaint0, gpuDiagOf(viewport.get()));
 
     viewport.reset();
     pumpEvents();
@@ -759,9 +774,15 @@ void runScrollSuite(const Fixture& fx, Recorder& rec, Validation& val,
     };
 
     const int steps = fx.spec.name == QLatin1String("heavy") ? 16 : 20;
-    rec.add(QStringLiteral("scroll"), QStringLiteral("pan.step"), fx.spec.name,
-            QStringLiteral("ms"), panSamples(1.0, steps, 48.0),
-            QJsonObject{{QStringLiteral("zoom"), 1.0}});
+    {
+        const DocumentViewport::GpuDiagStats diagPan0 = gpuDiagOf(viewport.get());
+        QVector<double> pan12 = panSamples(1.0, steps, 48.0);
+        rec.add(QStringLiteral("scroll"), QStringLiteral("pan.step"), fx.spec.name,
+                QStringLiteral("ms"), pan12,
+                QJsonObject{{QStringLiteral("zoom"), 1.0}});
+        printGpuDiagDelta("scroll.pan1", qUtf8Printable(fx.spec.name),
+                          diagPan0, gpuDiagOf(viewport.get()));
+    }
     if (fx.spec.name != QLatin1String("light")) {
         rec.add(QStringLiteral("scroll"), QStringLiteral("pan.step"), fx.spec.name,
                 QStringLiteral("ms"), panSamples(2.0, steps, 24.0),
@@ -771,6 +792,7 @@ void runScrollSuite(const Fixture& fx, Recorder& rec, Validation& val,
     viewport->setZoomLevel(1.0);
     viewport->setPanOffset(QPointF(0.0, 0.0));
     pumpEvents();
+    const DocumentViewport::GpuDiagStats diagJump0 = gpuDiagOf(viewport.get());
     QVector<double> jumpSamples;
     const int targetPage = qMin(2, fx.spec.pages - 1);
     const QPointF targetOrigin = viewport->pagePosition(targetPage);
@@ -786,7 +808,10 @@ void runScrollSuite(const Fixture& fx, Recorder& rec, Validation& val,
     rec.add(QStringLiteral("scroll"), QStringLiteral("pageJump"), fx.spec.name,
             QStringLiteral("ms"), jumpSamples,
             QJsonObject{{QStringLiteral("target_page"), targetPage}});
+    printGpuDiagDelta("scroll.jump", qUtf8Printable(fx.spec.name),
+                      diagJump0, gpuDiagOf(viewport.get()));
 
+    const DocumentViewport::GpuDiagStats diagResize0 = gpuDiagOf(viewport.get());
     QVector<double> resizeSamples;
     const QVector<QSize> sizes = {
         QSize(1100, 760), QSize(kViewportW, kViewportH),
@@ -801,6 +826,8 @@ void runScrollSuite(const Fixture& fx, Recorder& rec, Validation& val,
     }
     rec.add(QStringLiteral("scroll"), QStringLiteral("resize"), fx.spec.name,
             QStringLiteral("ms"), resizeSamples);
+    printGpuDiagDelta("scroll.resize", qUtf8Printable(fx.spec.name),
+                      diagResize0, gpuDiagOf(viewport.get()));
 
     viewport.reset();
     pumpEvents();
@@ -817,6 +844,7 @@ void runZoomSuite(const Fixture& fx, Recorder& rec, Validation& val,
     auto viewport = createViewport(doc.get());
 
     const QVector<qreal> zooms = {1.1, 1.25, 1.5, 1.75, 2.0, 1.5, 1.25, 1.0, 0.85, 1.0};
+    const DocumentViewport::GpuDiagStats diagZoom0 = gpuDiagOf(viewport.get());
     QVector<double> samples;
     for (qreal z : zooms) {
         QElapsedTimer timer;
@@ -827,6 +855,8 @@ void runZoomSuite(const Fixture& fx, Recorder& rec, Validation& val,
     }
     rec.add(QStringLiteral("zoom"), QStringLiteral("step"), fx.spec.name,
             QStringLiteral("ms"), samples);
+    printGpuDiagDelta("zoom.step", qUtf8Printable(fx.spec.name),
+                      diagZoom0, gpuDiagOf(viewport.get()));
 
     viewport.reset();
     pumpEvents();

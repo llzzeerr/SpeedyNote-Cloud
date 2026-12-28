@@ -1247,6 +1247,13 @@ public:
         quint64 sceneSyncNs = 0;
         quint64 textureUploads = 0;
         quint64 framesSwapped = 0;
+        quint64 tileBuilds = 0;
+        quint64 tileBuildCalls = 0;
+        quint64 tileBuildNs = 0;
+        quint64 sceneBuildCalls = 0;
+        quint64 sceneBuildNs = 0;
+        quint64 firstShowCount = 0;
+        quint64 firstShowNs = 0;
     };
     GpuDiagStats gpuDiagStats() const;
     
@@ -5843,6 +5850,12 @@ private:
     quint64 m_gpuDiagPaintEvents = 0;
     quint64 m_gpuDiagOverlayPaints = 0;
     std::atomic<quint64> m_gpuDiagFramesSwapped{0};
+    quint64 m_gpuDiagTileBuildCalls = 0;
+    quint64 m_gpuDiagTileBuildNs = 0;
+    quint64 m_gpuDiagSceneBuildCalls = 0;
+    quint64 m_gpuDiagSceneBuildNs = 0;
+    quint64 m_gpuDiagFirstShowCount = 0;
+    quint64 m_gpuDiagFirstShowNs = 0;
 
     // ===== Rendering Helpers (Task 1.3.3) =====
     
