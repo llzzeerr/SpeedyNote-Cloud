@@ -17,6 +17,8 @@
 #include <QString>
 #include <QVector>
 
+#include <atomic>
+
 class DocumentViewport;
 class QSGNode;
 class QSGTexture;
@@ -30,6 +32,14 @@ public:
     ~GpuBackgroundItem() override;
 
     void setViewport(DocumentViewport* viewport);
+
+    // Benchmark diagnostics: how often the scene graph actually runs our
+    // paint-node update (i.e. how many frames Qt Quick decided to render) and
+    // how much time that costs. Atomics because sync may run on a render
+    // thread when the platform picks a threaded render loop.
+    quint64 sceneSyncCount() const { return m_sceneSyncCount.load(std::memory_order_relaxed); }
+    quint64 sceneSyncNs() const { return m_sceneSyncNs.load(std::memory_order_relaxed); }
+    quint64 textureUploadCount() const { return m_textureUploadCount.load(std::memory_order_relaxed); }
 
 protected:
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
@@ -63,4 +73,7 @@ private:
     QHash<QString, CachedTexture> m_textures;
     QVector<NodeSlot> m_slots;
     quint64 m_textureFrameSerial = 0;
+    std::atomic<quint64> m_sceneSyncCount{0};
+    std::atomic<quint64> m_sceneSyncNs{0};
+    std::atomic<quint64> m_textureUploadCount{0};
 };

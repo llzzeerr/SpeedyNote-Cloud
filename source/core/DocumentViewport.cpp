@@ -3489,6 +3489,9 @@ void DocumentViewport::initGpuBackgroundIfRequested()
                     ? QStringLiteral("scene graph error") : message);
             }, Qt::QueuedConnection);
         });
+        connect(qw, &QQuickWindow::frameSwapped, this, [this]() {
+            m_gpuDiagFramesSwapped.fetch_add(1, std::memory_order_relaxed);
+        }, Qt::DirectConnection);
         connect(qw, &QQuickWindow::sceneGraphInvalidated, this, [this]() {
             QMetaObject::invokeMethod(this, [this]() {
                 if (m_gpuShuttingDown || m_gpuFailed || !m_gpuCanvas
@@ -3512,6 +3515,22 @@ bool DocumentViewport::gpuBaseInUse() const
 {
     return m_gpuCanvas && m_gpuOverlay && !m_gpuFailed
         && (!m_document || !m_document->isEdgeless());
+}
+
+DocumentViewport::GpuDiagStats DocumentViewport::gpuDiagStats() const
+{
+    GpuDiagStats stats;
+    stats.paintEvents = m_gpuDiagPaintEvents;
+    stats.overlayPaints = m_gpuDiagOverlayPaints;
+    stats.framesSwapped = m_gpuDiagFramesSwapped.load(std::memory_order_relaxed);
+#ifdef SPEEDYNOTE_HAS_QUICK
+    if (m_gpuItem) {
+        stats.sceneSyncs = m_gpuItem->sceneSyncCount();
+        stats.sceneSyncNs = m_gpuItem->sceneSyncNs();
+        stats.textureUploads = m_gpuItem->textureUploadCount();
+    }
+#endif
+    return stats;
 }
 
 void DocumentViewport::syncGpuChildrenGeometry()
@@ -4321,6 +4340,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
             m_gpuOverlay->setVisible(useGpu);
         }
         if (useGpu) {
+            ++m_gpuDiagPaintEvents;
             syncGpuChildrenGeometry();
             const qreal dpr = gpuPixelRatio();
             const bool tilesActive = gpuTileContentUsable();
@@ -4368,6 +4388,7 @@ void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect
     if (!gpuBaseInUse()) {
         return;
     }
+    ++m_gpuDiagOverlayPaints;
     // paintScene() will skip static strokes/objects when the GPU tiles are
     // available; m_gpuContentRenderUsable is kept up to date by paintEvent()
     // so this pass never has to rebuild/re-walk the tile layer list.

@@ -38,6 +38,7 @@ enum class TouchGestureMode {
 #include "../gpu/GpuBackgroundScene.h"
 #include "../pdf/PdfSearchEngine.h"
 #include <functional>
+#include <atomic>
 #include <QImage>
 #include <QRegion>
 #include <QStack>
@@ -1234,6 +1235,20 @@ public:
      * Read-only diagnostic used by the benchmark harness.
      */
     bool gpuCompositingActive() const { return gpuBaseInUse(); }
+
+    /// GPU pipeline diagnostics sampled by benchmarks/tests: entry counts for
+    /// our own paint/overlay paths and for the Qt Quick scene-graph item, plus
+    /// the time spent inside the item's updatePaintNode(). `framesSwapped`
+    /// counts actual presented Qt Quick frames.
+    struct GpuDiagStats {
+        quint64 paintEvents = 0;
+        quint64 overlayPaints = 0;
+        quint64 sceneSyncs = 0;
+        quint64 sceneSyncNs = 0;
+        quint64 textureUploads = 0;
+        quint64 framesSwapped = 0;
+    };
+    GpuDiagStats gpuDiagStats() const;
     
     /**
      * @brief Get rolling paint statistics for one class of frames.
@@ -5826,6 +5841,9 @@ private:
     quint64 m_gpuSceneSignature = 0;
     bool m_gpuSceneSignatureValid = false;
     bool m_gpuSceneDirty = true;
+    quint64 m_gpuDiagPaintEvents = 0;
+    quint64 m_gpuDiagOverlayPaints = 0;
+    std::atomic<quint64> m_gpuDiagFramesSwapped{0};
 
     // ===== Rendering Helpers (Task 1.3.3) =====
     

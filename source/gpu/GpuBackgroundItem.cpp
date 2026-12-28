@@ -3,6 +3,7 @@
 #include "GpuBackgroundScene.h"
 #include "../core/DocumentViewport.h"
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QQuickWindow>
 #include <QSet>
@@ -116,6 +117,18 @@ void GpuBackgroundItem::releaseResources()
 
 QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
 {
+    struct SyncTimer {
+        QElapsedTimer timer;
+        std::atomic<quint64>* count;
+        std::atomic<quint64>* totalNs;
+        SyncTimer(std::atomic<quint64>* c, std::atomic<quint64>* n)
+            : count(c), totalNs(n) { timer.start(); }
+        ~SyncTimer() {
+            count->fetch_add(1, std::memory_order_relaxed);
+            totalNs->fetch_add(quint64(timer.nsecsElapsed()), std::memory_order_relaxed);
+        }
+    } syncTimer(&m_sceneSyncCount, &m_sceneSyncNs);
+
     if (!m_viewport || !window()) {
         if (oldNode) {
             delete oldNode;
@@ -201,6 +214,7 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                 if (!texture) {
                     continue;
                 }
+                m_textureUploadCount.fetch_add(1, std::memory_order_relaxed);
                 texture->setFiltering(QSGTexture::Linear);
                 CachedTexture entry;
                 entry.texture = texture;

@@ -158,6 +158,27 @@ void pumpEvents()
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+DocumentViewport::GpuDiagStats gpuDiagOf(const DocumentViewport* viewport)
+{
+    return viewport ? viewport->gpuDiagStats() : DocumentViewport::GpuDiagStats();
+}
+
+void printGpuDiagDelta(const char* label, const char* profile,
+                       const DocumentViewport::GpuDiagStats& before,
+                       const DocumentViewport::GpuDiagStats& after)
+{
+    printf("[BENCH][gpu-diag] %s[%s] paintEvents=%llu overlayPaints=%llu "
+           "sceneSyncs=%llu sceneSyncMs=%.3f textureUploads=%llu framesSwapped=%llu\n",
+           label, profile,
+           (unsigned long long)(after.paintEvents - before.paintEvents),
+           (unsigned long long)(after.overlayPaints - before.overlayPaints),
+           (unsigned long long)(after.sceneSyncs - before.sceneSyncs),
+           double(after.sceneSyncNs - before.sceneSyncNs) / 1e6,
+           (unsigned long long)(after.textureUploads - before.textureUploads),
+           (unsigned long long)(after.framesSwapped - before.framesSwapped));
+    fflush(stdout);
+}
+
 qint64 directoryBytes(const QString& path)
 {
     qint64 total = 0;
@@ -879,6 +900,7 @@ void runWriteSuite(const Fixture& fx, Recorder& rec, Validation& val,
     // Warm-up stroke (not measured: primes stroke/paint buffers).
     playStroke(makePenPath(120.0, 210.0, 340.0, 16), false, nullptr);
 
+    const DocumentViewport::GpuDiagStats diagPen0 = gpuDiagOf(viewport.get());
     const int beforePen = layer->strokeCount();
     const int penStrokes = fx.spec.name == QLatin1String("light") ? 3 : 4;
     const int penSamplesPerStroke = 40;
@@ -893,6 +915,7 @@ void runWriteSuite(const Fixture& fx, Recorder& rec, Validation& val,
         penCommits.append(commitMs);
         penTotals.append(totalMs);
     }
+    printGpuDiagDelta("write.pen", qUtf8Printable(fx.spec.name), diagPen0, gpuDiagOf(viewport.get()));
     val.check(layer->strokeCount() == beforePen + penStrokes,
               QStringLiteral("write: simulated pen strokes did not land on the page (%1 -> %2, expected +%3)")
                   .arg(beforePen).arg(layer->strokeCount()).arg(penStrokes));
@@ -910,6 +933,7 @@ void runWriteSuite(const Fixture& fx, Recorder& rec, Validation& val,
     viewport->setMarkerColor(QColor(255, 235, 59, 150));
     viewport->setMarkerThickness(18.0);
     pumpEvents();
+    const DocumentViewport::GpuDiagStats diagMarker0 = gpuDiagOf(viewport.get());
     const int beforeMarker = layer->strokeCount();
     QVector<double> markerSamples;
     const QVector<QPointF> markerPath = makePenPath(140.0, 600.0, 380.0, 32);
@@ -920,11 +944,13 @@ void runWriteSuite(const Fixture& fx, Recorder& rec, Validation& val,
             QStringLiteral("ms"), markerSamples);
     rec.add(QStringLiteral("write"), QStringLiteral("marker.commit"), fx.spec.name,
             QStringLiteral("ms"), QVector<double>{markerCommitMs});
+    printGpuDiagDelta("write.marker", qUtf8Printable(fx.spec.name), diagMarker0, gpuDiagOf(viewport.get()));
 
     // Eraser stroke across the first fixture stroke.
     viewport->setCurrentTool(ToolType::Eraser);
     viewport->setEraserSize(24.0);
     pumpEvents();
+    const DocumentViewport::GpuDiagStats diagEraser0 = gpuDiagOf(viewport.get());
     const quint64 digestBefore = layerDigest(layer);
     // Sweep across the middle of the page where every profile has strokes,
     // well away from any top/bottom overlay widgets.
@@ -946,6 +972,7 @@ void runWriteSuite(const Fixture& fx, Recorder& rec, Validation& val,
             QStringLiteral("ms"), eraserSamples);
     rec.add(QStringLiteral("write"), QStringLiteral("eraser.commit"), fx.spec.name,
             QStringLiteral("ms"), QVector<double>{eraserCommitMs});
+    printGpuDiagDelta("write.eraser", qUtf8Printable(fx.spec.name), diagEraser0, gpuDiagOf(viewport.get()));
 
     viewport.reset();
     pumpEvents();
@@ -966,6 +993,7 @@ void runToolsSuite(const Fixture& fx, Recorder& rec, Validation& val,
         ToolType::Highlighter, ToolType::Lasso, ToolType::ObjectSelect,
         ToolType::Pan, ToolType::Laser
     };
+    const DocumentViewport::GpuDiagStats diagSwitch0 = gpuDiagOf(viewport.get());
     QVector<double> switchSamples;
     for (int cycle = 0; cycle < 3; ++cycle) {
         for (ToolType tool : tools) {
@@ -978,7 +1006,9 @@ void runToolsSuite(const Fixture& fx, Recorder& rec, Validation& val,
     }
     rec.add(QStringLiteral("tools"), QStringLiteral("switch"), fx.spec.name,
             QStringLiteral("ms"), switchSamples);
+    printGpuDiagDelta("tools.switch", qUtf8Printable(fx.spec.name), diagSwitch0, gpuDiagOf(viewport.get()));
 
+    const DocumentViewport::GpuDiagStats diagStyle0 = gpuDiagOf(viewport.get());
     QVector<double> styleSamples;
     auto measure = [&](const std::function<void()>& fn) {
         QElapsedTimer timer;
@@ -996,6 +1026,7 @@ void runToolsSuite(const Fixture& fx, Recorder& rec, Validation& val,
     }
     rec.add(QStringLiteral("tools"), QStringLiteral("style"), fx.spec.name,
             QStringLiteral("ms"), styleSamples);
+    printGpuDiagDelta("tools.style", qUtf8Printable(fx.spec.name), diagStyle0, gpuDiagOf(viewport.get()));
 
     viewport.reset();
     pumpEvents();
