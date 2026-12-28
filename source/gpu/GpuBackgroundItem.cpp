@@ -268,11 +268,15 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                 textureNode->setOwnsTexture(false);
                 textureNode->setTexture(texture);
                 textureNode->setRect(layer.rect);
+                if (!layer.sourceRect.isEmpty()) {
+                    textureNode->setSourceRect(layer.sourceRect);
+                }
                 slot.node = textureNode;
             }
             slot.kind = layer.kind;
             slot.textureKey = layer.textureKey;
             slot.rect = layer.rect;
+            slot.sourceRect = layer.sourceRect;
             slot.color = layer.color;
             slot.drawVerticalLines = layer.drawVerticalLines;
             slot.lineSpacing = layer.lineSpacing;
@@ -340,6 +344,10 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                 if (slot.rect != layer.rect) {
                     textureNode->setRect(layer.rect);
                     slot.rect = layer.rect;
+                }
+                if (slot.sourceRect != layer.sourceRect) {
+                    textureNode->setSourceRect(layer.sourceRect);
+                    slot.sourceRect = layer.sourceRect;
                 }
                 break;
             }

@@ -101,6 +101,9 @@ public:
      */
     void setSelectModeChecked(bool checked);
 
+    /// Sync the PDF blank-band toggle with the viewport state (no signal).
+    void setPdfGapEditChecked(bool checked);
+
 signals:
     /**
      * @brief Emitted when Page Up button is clicked.
@@ -142,6 +145,12 @@ signals:
      * @brief Emitted when the PDF canvas margin button is clicked.
      */
     void addPdfMarginsClicked();
+
+    /**
+     * @brief Emitted when the PDF blank-band editing toggle changes.
+     * @param enabled True when band editing mode is active.
+     */
+    void pdfGapsEditToggled(bool enabled);
     
     /**
      * @brief Emitted when Delete is first clicked (delete requested).
@@ -214,6 +223,7 @@ private:
     ActionBarButton* m_insertPageButton = nullptr;
     ActionBarButton* m_addPdfPagesButton = nullptr;
     ActionBarButton* m_pdfMarginsButton = nullptr;
+    ActionBarButton* m_pdfGapsButton = nullptr;
     UndoDeleteButton* m_deleteButton = nullptr;
     
     // State

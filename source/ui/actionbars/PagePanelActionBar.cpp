@@ -86,6 +86,20 @@ void PagePanelActionBar::setupUI()
     m_pdfMarginsButton->setIconName("borders");
     m_pdfMarginsButton->setToolTip(tr("Set the blank writing margins around this PDF page"));
     addButton(m_pdfMarginsButton);
+
+    // PDF blank bands: click on a PDF page to insert a white gap, drag a band
+    // to change its height, right-click to remove it (Shift-click applies to
+    // all PDF pages with the same layout).
+    m_pdfGapsButton = new ActionBarButton(this);
+    m_pdfGapsButton->setIconName("addtab");
+    m_pdfGapsButton->setCheckable(true);
+    m_pdfGapsButton->setToolTip(tr(
+        "Insert blank bands in PDF pages:\n"
+        "Click a PDF page to insert a white gap\n"
+        "Drag a band to change its height\n"
+        "Right-click a band to remove it\n"
+        "Shift-click to insert on all same-size PDF pages"));
+    addButton(m_pdfGapsButton);
     
     // Delete Page button (with undo support)
     m_deleteButton = new UndoDeleteButton(this);
@@ -140,6 +154,10 @@ void PagePanelActionBar::setupConnections()
 
     connect(m_pdfMarginsButton, &ActionBarButton::clicked,
             this, &PagePanelActionBar::addPdfMarginsClicked);
+
+    connect(m_pdfGapsButton, &ActionBarButton::clicked, this, [this]() {
+        emit pdfGapsEditToggled(m_pdfGapsButton->isChecked());
+    });
     
     // Delete button signals (3-way: request, confirm, undo)
     // Use direct signal-to-signal connections to avoid trivial wrapper slots
@@ -251,6 +269,9 @@ void PagePanelActionBar::setDarkMode(bool darkMode)
     if (m_pdfMarginsButton) {
         m_pdfMarginsButton->setDarkMode(darkMode);
     }
+    if (m_pdfGapsButton) {
+        m_pdfGapsButton->setDarkMode(darkMode);
+    }
     if (m_deleteButton) {
         m_deleteButton->setDarkMode(darkMode);
     }
@@ -268,6 +289,16 @@ void PagePanelActionBar::setSelectModeChecked(bool checked)
     if (m_selectButton) {
         m_selectButton->setChecked(checked);
     }
+}
+
+void PagePanelActionBar::setPdfGapEditChecked(bool checked)
+{
+    if (!m_pdfGapsButton || m_pdfGapsButton->isChecked() == checked) {
+        return;
+    }
+    const bool blocked = m_pdfGapsButton->blockSignals(true);
+    m_pdfGapsButton->setChecked(checked);
+    m_pdfGapsButton->blockSignals(blocked);
 }
 
 void PagePanelActionBar::resetDeleteButton()

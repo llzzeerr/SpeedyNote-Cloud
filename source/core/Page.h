@@ -87,6 +87,38 @@ public:
      */
     QMarginsF pdfMargins;               ///< left/top/right/bottom blank margin around PDF
 
+    /**
+     * @brief A blank horizontal band inserted inside a PDF page.
+     *
+     * `y` is measured in logical page pixels from the top of the PDF content
+     * (not the page top: the PDF starts at pdfMargins.top() and is paged
+     * around inserted bands). `height` is the band height in logical pixels.
+     * The page `size.height()` includes every band plus the margins, so the
+     * PDF content itself keeps its natural height (`pdfBaseRect().height()`).
+     * The list is kept sorted by `y` and is serialized only when non-empty so
+     * legacy notebooks stay byte-identical.
+     */
+    struct PdfGap {
+        qreal y = 0.0;
+        qreal height = 0.0;
+    };
+    QVector<PdfGap> pdfGaps;
+
+    /**
+     * @brief One vertical slice of the PDF background and where it is drawn.
+     *
+     * `pdfRect` is in PDF-content coordinates (origin at the top-left of the
+     * unpaged PDF, logical pixels): x in [0, pdfBaseRect().width()], y in
+     * [0, pdfBaseRect().height()]. `pageRect` is the destination in page
+     * coordinates (margins and inserted bands applied). With no gaps there is
+     * exactly one segment, identical to the legacy placement. Used by every
+     * renderer (CPU page paint, GPU texture layers, thumbnails, export).
+     */
+    struct PdfSegment {
+        QRectF pdfRect;
+        QRectF pageRect;
+    };
+
     QPixmap customBackground;           ///< Custom background image if BackgroundType::Custom
     QColor backgroundColor = Qt::white; ///< Background color (used by all types)
     QColor gridColor = QColor(200, 200, 200); ///< Grid/line color
@@ -533,6 +565,50 @@ public:
         return pdfMargins.left() > 0.0 || pdfMargins.top() > 0.0
             || pdfMargins.right() > 0.0 || pdfMargins.bottom() > 0.0;
     }
+
+    // ===== PDF blank bands (inserted white horizontal gaps inside a PDF page) =====
+
+    /// True when any blank band is inserted into this PDF page.
+    bool hasPdfGaps() const { return !pdfGaps.isEmpty(); }
+
+    /// Sum of every inserted band height, in logical pixels.
+    qreal pdfGapTotalHeight() const
+    {
+        qreal total = 0.0;
+        for (const PdfGap& gap : pdfGaps) {
+            if (gap.height > 0.0) total += gap.height;
+        }
+        return total;
+    }
+
+    /**
+     * @brief Rectangle occupied by the PDF content itself, ignoring inserted
+     *        bands but keeping the canvas margins: x/y start at the PDF origin
+     *        (pdfMargins.topLeft()) and the height excludes every band.
+     */
+    QRectF pdfBaseRect() const
+    {
+        const QRectF content = pdfContentRect();
+        return QRectF(content.left(), content.top(),
+                      qMax<qreal>(1.0, content.width()),
+                      qMax<qreal>(1.0, content.height() - pdfGapTotalHeight()));
+    }
+
+    /// The PDF background split into vertical segments around the blank bands.
+    QVector<PdfSegment> pdfSegments() const;
+
+    /**
+     * @brief Map a PDF-relative y (logical px from the top of the PDF) to a
+     *        page-local y. Content at or below a band is pushed down by the
+     *        band heights above it. No gaps: simply pdfMargins.top() + pdfY.
+     */
+    qreal pdfYToPageY(qreal pdfY) const;
+
+    /**
+     * @brief Inverse of pdfYToPageY(): page-local y to PDF-relative y.
+     *        Points inside a blank band map to the band's seam y.
+     */
+    qreal pageYToPdfY(qreal pageY) const;
 
     // ===== Utility =====
     

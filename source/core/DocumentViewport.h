@@ -105,7 +105,10 @@ struct UndoAction {
         PageInsert,             ///< One or more whole pages inserted (import); undo removes them
 
         // ===== Page canvas margin change =====
-        PageMarginsChange       ///< PDF canvas margins expanded; undo restores the before snapshot
+        PageMarginsChange,      ///< PDF canvas margins expanded; undo restores the before snapshot
+
+        // ===== PDF blank-band changes =====
+        PageGapsChange          ///< PDF blank bands inserted/resized/removed (one or many pages)
     };
 
     /**
@@ -126,6 +129,7 @@ struct UndoAction {
         case PageDelete:
         case PageInsert:
         case PageMarginsChange:
+        case PageGapsChange:
             return true;
         default:
             return false;
@@ -143,6 +147,17 @@ struct UndoAction {
         QJsonObject after;
     };
     PageMarginsSnapshot pageMarginsChange;
+
+    /**
+     * @brief Before/after snapshots for an undoable PDF blank-band change.
+     * A multi-page insert records one entry per affected page so the whole
+     * batch undoes/redoes in a single step.
+     */
+    struct PageGapsSnapshot {
+        QVector<PageMarginsSnapshot> pages;
+        int focusPageIndex = -1;
+    };
+    PageGapsSnapshot pageGapsChange;
 
     Type type = AddStroke;
     int layerIndex = 0;
@@ -1047,6 +1062,42 @@ public:
 
     /// Current PDF margins of a page (all-zero if none / non-PDF).
     QMarginsF pdfCanvasMargins(int pageIndex) const;
+
+    // ===== PDF blank bands (inserted white gaps inside a PDF page) =====
+
+    /// Current blank bands of a page (empty if none / non-PDF).
+    QVector<Page::PdfGap> pdfGaps(int pageIndex) const;
+
+    /**
+     * @brief Insert a blank horizontal band inside a PDF page at PDF-relative
+     *        y (logical px from the top of the PDF content).
+     *
+     * The PDF background below the seam, plus every stroke point and object
+     * below it, moves down by @p height; the page grows by @p height so the
+     * PDF content keeps its natural size. One undo entry (PageGapsChange).
+     * @return True if the band was inserted.
+     */
+    bool insertPdfGap(int pageIndex, qreal pdfY, qreal height);
+
+    /**
+     * @brief Insert the same blank band on several pages as ONE undo entry
+     *        (multi-page batch, same position). Only PDF pages with the same
+     *        PDF base size as the first page are affected; y is clamped per page.
+     * @return True if at least one page was changed.
+     */
+    bool insertPdfGapOnPages(const QList<int>& pageIndexes, qreal pdfY, qreal height);
+
+    /// Change the height of an existing band (delta = new - old; content below
+    /// the band moves with its bottom edge, page grows/shrinks by delta).
+    bool setPdfGapHeight(int pageIndex, int gapIndex, qreal height);
+
+    /// Remove a band: content below moves up, the page shrinks back.
+    bool removePdfGap(int pageIndex, int gapIndex);
+
+    /// Interactive band editing mode (click to insert, drag to resize,
+    /// right-click to delete; Shift-click inserts on all same-size PDF pages).
+    void setPdfGapEditMode(bool enabled);
+    bool pdfGapEditMode() const { return m_pdfGapEditMode; }
 
     /**
      * @brief Import (deep-copy) pages from another document as one undoable action (Plan B).
@@ -3567,6 +3618,15 @@ private:
     // ===== Middle Mouse Pan (independent of tool system) =====
     bool m_isMiddleMousePanning = false;
     QPointF m_middleMouseLastPos;
+
+    // PDF blank-band editing mode (overlay interaction)
+    bool m_pdfGapEditMode = false;
+    int m_pdfGapDragPage = -1;
+    int m_pdfGapDragIndex = -1;
+    qreal m_pdfGapDragStartHeight = 0.0;
+    qreal m_pdfGapDragStartY = 0.0;
+    qreal m_pdfGapDragCurrentHeight = 0.0;
+    QJsonObject m_pdfGapDragBeforeJson;
     
     // ===== Touch Gesture Handler =====
     // Touch gesture logic is encapsulated in TouchGestureHandler (see TouchGestureHandler.h)
@@ -5703,6 +5763,17 @@ private:
      * @param painter The QPainter to render to (viewport coordinates).
      */
     void drawEraserCursor(QPainter& painter);
+
+    /// Overlay for PDF blank-band edit mode: tinted bands + drag handles.
+    void drawPdfGapEditOverlay(QPainter& painter);
+    /// Raw (undo-free) height change used while dragging a band; returns the
+    /// page snapshot before the change through `beforeOut` on the first call.
+    bool applyPdfGapHeightRaw(int pageIndex, int gapIndex, qreal newHeight);
+    /// Hit-test the gap under a page-local point; returns index or -1.
+    int pdfGapAtPagePoint(int pageIndex, const QPointF& pagePoint) const;
+    /// Push the before/after snapshots collected for a batch of pages.
+    void pushPdfGapsUndoFromSnapshots(const QVector<QPair<int, QJsonObject>>& befores,
+                                     int focusPageIndex);
     
     /**
      * @brief Fill the background in the bands around an already-covered rect.

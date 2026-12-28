@@ -60,6 +60,7 @@ private:
         QSGNode* node = nullptr;
         QString textureKey;
         QRectF rect;
+        QRectF sourceRect;
         QColor color;
         bool drawVerticalLines = false;
         qreal lineSpacing = 0.0;
