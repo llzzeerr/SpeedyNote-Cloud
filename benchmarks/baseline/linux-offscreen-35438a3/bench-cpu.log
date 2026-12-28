@@ -1,0 +1,137 @@
+[BENCH] building fixture 'light'...
+saveUnsavedImages: wrote missing asset "42bf4d35e4cab196df29a85984fa334c255282e28b0c87f64fb71d6d3a91a4b2.png" for object "e759dcb2-a713-4f04-bdb0-1959d7a54b84"
+[BENCH] fixture 'light': 3 pages, 60 strokes, 3 textboxes, 1 images, 65087 bytes
+[BENCH] building fixture 'standard'...
+saveUnsavedImages: wrote missing asset "42bf4d35e4cab196df29a85984fa334c255282e28b0c87f64fb71d6d3a91a4b2.png" for object "0c84dfd6-27f4-49c8-a32d-1be39f7e516f"
+saveUnsavedImages: wrote missing asset "2b6c782be86e518b1b759ac2321cec346dae3cb8da3009aa0e0db96d9dfae10b.png" for object "2e6cbd6d-235c-4602-9c26-c7dacf9dec61"
+saveUnsavedImages: wrote missing asset "719ea51a9a050c0f3ab71704427e596ea21a5788092fbe6462372cd6d9155732.png" for object "beaf0061-7bfc-4512-aa86-4a7a86e04040"
+saveUnsavedImages: wrote missing asset "01bfc1dd96dadceaa14f52d6ff585ece73a822fc1eeeced8f2dbba984d1f637a.png" for object "69ad89d8-4b5d-4896-a5e5-2003f442e140"
+[BENCH] fixture 'standard': 12 pages, 1200 strokes, 36 textboxes, 4 images, 1207053 bytes
+[BENCH] building fixture 'heavy'...
+saveUnsavedImages: wrote missing asset "cad406cf0122a54af233e7e07570bb79f5115e4092be54779b37eed812a1fad2.png" for object "3bbe3e4e-8fda-448b-90de-813dbaeafa51"
+saveUnsavedImages: wrote missing asset "f44eff3b5132ae59fbf4b4d4000e26eadf591346e7d4671e3365ec1cfd7ca969.png" for object "3fcbec56-aefd-4f93-aa0d-9db9e33f554d"
+saveUnsavedImages: wrote missing asset "42bf4d35e4cab196df29a85984fa334c255282e28b0c87f64fb71d6d3a91a4b2.png" for object "01e8a002-5765-4bd2-8e4f-4adef8f56913"
+saveUnsavedImages: wrote missing asset "7aa31e7ca835a6dd102cc94c907a7ad36a5fa6ec92fcfa38d67a22780e5e71d6.png" for object "c4ba5fbb-2665-4572-974a-5645aef4bfa2"
+saveUnsavedImages: wrote missing asset "01bfc1dd96dadceaa14f52d6ff585ece73a822fc1eeeced8f2dbba984d1f637a.png" for object "758ec518-9fa8-494d-abf3-8fa70b5a1617"
+saveUnsavedImages: wrote missing asset "2b6c782be86e518b1b759ac2321cec346dae3cb8da3009aa0e0db96d9dfae10b.png" for object "8e58caa6-e141-4401-8376-74664bbdb1c8"
+saveUnsavedImages: wrote missing asset "719ea51a9a050c0f3ab71704427e596ea21a5788092fbe6462372cd6d9155732.png" for object "6a610a66-82c0-48bb-bd50-5d8cfa3ce91d"
+saveUnsavedImages: wrote missing asset "c0d471dca1593db9c36a88d4d5fd12993549ff41c41168bdca78947dc0a8aca7.png" for object "d84a6f58-9966-44b5-9818-569df51acbaf"
+[BENCH] fixture 'heavy': 20 pages, 4800 strokes, 100 textboxes, 8 images, 4760583 bytes
+[BENCH] open/load.bundle[light] n=5 mean=0.048ms p50=0.029ms p95=0.102ms max=0.118ms extra={"bundle_bytes":65087,"images":1,"pages":3,"strokes":60,"textboxes":3}
+[BENCH] open/viewport.create[light] n=1 mean=1.852ms p50=1.852ms p95=1.852ms max=1.852ms
+[BENCH] open/attach.firstPaint[light] n=1 mean=9.320ms p50=9.320ms p95=9.320ms max=9.320ms
+[BENCH][gpu-diag] open.attach[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] open/repaint.full[light] n=3 mean=1.620ms p50=1.555ms p95=1.744ms max=1.765ms
+[BENCH][gpu-diag] open.repaint[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/pan.step[light] n=20 mean=0.777ms p50=0.754ms p95=1.091ms max=1.845ms extra={"zoom":1}
+[BENCH][gpu-diag] scroll.pan1[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/pageJump[light] n=3 mean=1.816ms p50=1.355ms p95=2.636ms max=2.778ms extra={"target_page":2}
+[BENCH][gpu-diag] scroll.jump[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/resize[light] n=4 mean=0.905ms p50=0.581ms p95=1.728ms max=1.927ms
+[BENCH][gpu-diag] scroll.resize[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] zoom/step[light] n=10 mean=3.872ms p50=3.336ms p95=8.088ms max=8.745ms
+[BENCH][gpu-diag] zoom.step[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH][gpu-diag] write.pen[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] write/pen.sample[light] n=120 mean=0.124ms p50=0.119ms p95=0.149ms max=0.284ms extra={"samples_per_stroke":40,"strokes":3}
+[BENCH] write/pen.commit[light] n=3 mean=1.861ms p50=1.878ms p95=1.892ms max=1.893ms
+[BENCH] write/pen.strokeTotal[light] n=3 mean=6.830ms p50=6.843ms p95=6.854ms max=6.855ms
+[BENCH] write/marker.sample[light] n=32 mean=0.006ms p50=0.002ms p95=0.011ms max=0.108ms
+[BENCH] write/marker.commit[light] n=1 mean=2.246ms p50=2.246ms p95=2.246ms max=2.246ms
+[BENCH][gpu-diag] write.marker[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] write/eraser.sample[light] n=24 mean=0.107ms p50=0.098ms p95=0.137ms max=0.196ms
+[BENCH] write/eraser.commit[light] n=1 mean=1.673ms p50=1.673ms p95=1.673ms max=1.673ms
+[BENCH][gpu-diag] write.eraser[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] tools/switch[light] n=24 mean=1.560ms p50=1.602ms p95=1.736ms max=1.940ms
+[BENCH][gpu-diag] tools.switch[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] tools/style[light] n=15 mean=0.002ms p50=0.002ms p95=0.003ms max=0.003ms
+[BENCH][gpu-diag] tools.style[light] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] edit/undo[light] n=5 mean=1.714ms p50=1.719ms p95=1.758ms max=1.766ms
+[BENCH] edit/redo[light] n=5 mean=1.704ms p50=1.694ms p95=1.729ms max=1.731ms
+[BENCH] save/page[light] n=3 mean=2.466ms p50=2.310ms p95=2.755ms max=2.805ms
+[BENCH] save/saveAs[light] n=2 mean=5.374ms p50=5.374ms p95=6.962ms max=7.138ms extra={"bytes":65087}
+[BENCH] save/overwrite[light] n=3 mean=1.770ms p50=1.727ms p95=1.847ms max=1.860ms
+[BENCH] export/pdf.direct[light] n=1 mean=28.898ms p50=28.898ms p95=28.898ms max=28.898ms extra={"bytes":76402,"pages":3}
+[BENCH] export/pdf.batch[light] n=1 mean=13.492ms p50=13.492ms p95=13.492ms max=13.492ms extra={"bytes":76402,"pages":3}
+[BENCH] export/snbx[light] n=1 mean=5.230ms p50=5.230ms p95=5.230ms max=5.230ms extra={"bytes":22775}
+[BENCH] close/viewport[light] n=2 mean=0.117ms p50=0.117ms p95=0.132ms max=0.134ms
+[BENCH] close/document[light] n=2 mean=1.142ms p50=1.142ms p95=1.173ms max=1.177ms
+[BENCH] open/load.bundle[standard] n=3 mean=0.089ms p50=0.079ms p95=0.138ms max=0.144ms extra={"bundle_bytes":1207053,"images":4,"pages":12,"strokes":1200,"textboxes":36}
+[BENCH] open/viewport.create[standard] n=1 mean=1.833ms p50=1.833ms p95=1.833ms max=1.833ms
+[BENCH] open/attach.firstPaint[standard] n=1 mean=13.576ms p50=13.576ms p95=13.576ms max=13.576ms
+[BENCH][gpu-diag] open.attach[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] open/repaint.full[standard] n=3 mean=2.600ms p50=2.512ms p95=2.809ms max=2.842ms
+[BENCH][gpu-diag] open.repaint[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/pan.step[standard] n=20 mean=1.521ms p50=1.321ms p95=1.990ms max=4.905ms extra={"zoom":1}
+[BENCH][gpu-diag] scroll.pan1[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/pan.step[standard] n=20 mean=1.217ms p50=1.118ms p95=1.713ms max=1.840ms extra={"zoom":2}
+[BENCH] scroll/pageJump[standard] n=3 mean=3.330ms p50=2.023ms p95=5.572ms max=5.966ms extra={"target_page":2}
+[BENCH][gpu-diag] scroll.jump[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/resize[standard] n=4 mean=1.183ms p50=1.160ms p95=1.264ms max=1.281ms
+[BENCH][gpu-diag] scroll.resize[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] zoom/step[standard] n=10 mean=5.488ms p50=5.363ms p95=8.536ms max=8.702ms
+[BENCH][gpu-diag] zoom.step[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH][gpu-diag] write.pen[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] write/pen.sample[standard] n=160 mean=0.260ms p50=0.252ms p95=0.313ms max=0.421ms extra={"samples_per_stroke":40,"strokes":4}
+[BENCH] write/pen.commit[standard] n=4 mean=2.848ms p50=2.843ms p95=2.916ms max=2.927ms
+[BENCH] write/pen.strokeTotal[standard] n=4 mean=13.231ms p50=13.184ms p95=13.400ms max=13.436ms
+[BENCH] write/marker.sample[standard] n=32 mean=0.007ms p50=0.002ms p95=0.004ms max=0.137ms
+[BENCH] write/marker.commit[standard] n=1 mean=3.149ms p50=3.149ms p95=3.149ms max=3.149ms
+[BENCH][gpu-diag] write.marker[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] write/eraser.sample[standard] n=24 mean=0.280ms p50=0.243ms p95=0.478ms max=0.668ms
+[BENCH] write/eraser.commit[standard] n=1 mean=2.618ms p50=2.618ms p95=2.618ms max=2.618ms
+[BENCH][gpu-diag] write.eraser[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] tools/switch[standard] n=24 mean=2.464ms p50=2.549ms p95=2.653ms max=2.705ms
+[BENCH][gpu-diag] tools.switch[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] tools/style[standard] n=15 mean=0.002ms p50=0.002ms p95=0.002ms max=0.002ms
+[BENCH][gpu-diag] tools.style[standard] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] edit/undo[standard] n=5 mean=2.938ms p50=2.954ms p95=3.018ms max=3.028ms
+[BENCH] edit/redo[standard] n=5 mean=2.715ms p50=2.703ms p95=2.764ms max=2.771ms
+[BENCH] save/page[standard] n=3 mean=4.322ms p50=4.153ms p95=4.624ms max=4.676ms
+[BENCH] save/saveAs[standard] n=2 mean=13.090ms p50=13.090ms p95=13.468ms max=13.510ms extra={"bytes":1207053}
+[BENCH] save/overwrite[standard] n=3 mean=1.954ms p50=1.926ms p95=2.062ms max=2.077ms
+[BENCH] export/pdf.direct[standard] n=1 mean=256.127ms p50=256.127ms p95=256.127ms max=256.127ms extra={"bytes":1130032,"pages":12}
+[BENCH] export/pdf.batch[standard] n=1 mean=250.687ms p50=250.687ms p95=250.687ms max=250.687ms extra={"bytes":1130032,"pages":12}
+[BENCH] export/snbx[standard] n=1 mean=98.408ms p50=98.408ms p95=98.408ms max=98.408ms extra={"bytes":367281}
+[BENCH] close/viewport[standard] n=2 mean=0.087ms p50=0.087ms p95=0.090ms max=0.091ms
+[BENCH] close/document[standard] n=2 mean=1.345ms p50=1.345ms p95=1.406ms max=1.413ms
+[BENCH] open/load.bundle[heavy] n=2 mean=0.121ms p50=0.121ms p95=0.151ms max=0.154ms extra={"bundle_bytes":4760583,"images":8,"pages":20,"strokes":4800,"textboxes":100}
+[BENCH] open/viewport.create[heavy] n=1 mean=1.860ms p50=1.860ms p95=1.860ms max=1.860ms
+[BENCH] open/attach.firstPaint[heavy] n=1 mean=18.966ms p50=18.966ms p95=18.966ms max=18.966ms
+[BENCH][gpu-diag] open.attach[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] open/repaint.full[heavy] n=3 mean=3.128ms p50=3.091ms p95=3.228ms max=3.244ms
+[BENCH][gpu-diag] open.repaint[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/pan.step[heavy] n=16 mean=2.393ms p50=1.851ms p95=4.300ms max=10.690ms extra={"zoom":1}
+[BENCH][gpu-diag] scroll.pan1[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/pan.step[heavy] n=16 mean=1.717ms p50=1.753ms p95=1.988ms max=2.066ms extra={"zoom":2}
+[BENCH] scroll/pageJump[heavy] n=3 mean=6.167ms p50=2.625ms p95=12.283ms max=13.356ms extra={"target_page":2}
+[BENCH][gpu-diag] scroll.jump[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] scroll/resize[heavy] n=4 mean=1.775ms p50=1.772ms p95=1.911ms max=1.933ms
+[BENCH][gpu-diag] scroll.resize[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] zoom/step[heavy] n=10 mean=8.607ms p50=8.369ms p95=12.065ms max=12.260ms
+[BENCH][gpu-diag] zoom.step[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH][gpu-diag] write.pen[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] write/pen.sample[heavy] n=160 mean=0.385ms p50=0.380ms p95=0.412ms max=0.585ms extra={"samples_per_stroke":40,"strokes":4}
+[BENCH] write/pen.commit[heavy] n=4 mean=3.336ms p50=3.330ms p95=3.362ms max=3.368ms
+[BENCH] write/pen.strokeTotal[heavy] n=4 mean=18.749ms p50=18.733ms p95=18.910ms max=18.941ms
+[BENCH] write/marker.sample[heavy] n=32 mean=0.008ms p50=0.002ms p95=0.012ms max=0.157ms
+[BENCH] write/marker.commit[heavy] n=1 mean=3.693ms p50=3.693ms p95=3.693ms max=3.693ms
+[BENCH][gpu-diag] write.marker[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] write/eraser.sample[heavy] n=24 mean=0.607ms p50=0.375ms p95=0.939ms max=4.619ms
+[BENCH] write/eraser.commit[heavy] n=1 mean=3.141ms p50=3.141ms p95=3.141ms max=3.141ms
+[BENCH][gpu-diag] write.eraser[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] tools/switch[heavy] n=24 mean=2.951ms p50=3.066ms p95=3.163ms max=3.312ms
+[BENCH][gpu-diag] tools.switch[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] tools/style[heavy] n=15 mean=0.002ms p50=0.002ms p95=0.002ms max=0.002ms
+[BENCH][gpu-diag] tools.style[heavy] paintEvents=0 overlayPaints=0 sceneSyncs=0 sceneSyncMs=0.000 textureUploads=0 framesSwapped=0 tileBuilds=0 tileBuildCalls=0 tileBuildMs=0.000 sceneBuildCalls=0 sceneBuildMs=0.000 firstShow=0 firstShowMs=0.000 tileStrokeMs=0.000 tileObjectMs=0.000 tileSetupMs=0.000 tileEditCalls=0 tileEditMs=0.000
+[BENCH] edit/undo[heavy] n=5 mean=4.080ms p50=4.092ms p95=4.215ms max=4.233ms
+[BENCH] edit/redo[heavy] n=5 mean=3.305ms p50=3.316ms p95=3.384ms max=3.391ms
+[BENCH] save/page[heavy] n=3 mean=7.923ms p50=7.985ms p95=8.108ms max=8.121ms
+[BENCH] save/saveAs[heavy] n=1 mean=29.575ms p50=29.575ms p95=29.575ms max=29.575ms extra={"bytes":4760583}
+[BENCH] save/overwrite[heavy] n=3 mean=1.827ms p50=1.790ms p95=1.929ms max=1.945ms
+[BENCH] export/pdf.direct[heavy] n=1 mean=1011.479ms p50=1011.479ms p95=1011.479ms max=1011.479ms extra={"bytes":4166353,"pages":20}
+[BENCH] export/pdf.batch[heavy] n=1 mean=1008.670ms p50=1008.670ms p95=1008.670ms max=1008.670ms extra={"bytes":4166353,"pages":20}
+[BENCH] export/snbx[heavy] n=1 mean=408.769ms p50=408.769ms p95=408.769ms max=408.769ms extra={"bytes":1397524}
+[BENCH] close/viewport[heavy] n=2 mean=0.095ms p50=0.095ms p95=0.097ms max=0.097ms
+[BENCH] close/document[heavy] n=2 mean=1.855ms p50=1.855ms p95=2.073ms max=2.097ms
+[BENCH] wrote benchmark-cpu.json
+[BENCH] done: 83 rows, wall=5015.3ms, gpuActive=false, peakRss=89.9MB, failures=0, warnings=0

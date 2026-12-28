@@ -199,8 +199,12 @@ for key in sorted(set(b) & set(h), key=lambda t: tuple(str(x) for x in t)):
 - `linux-offscreen-7088926/`：opt1–opt6 优化后的基线（CPU/GPU JSON、日志、`SUMMARY.md`，
   总体 GPU wall 7.58s→3.74s、CPU 5.40s→4.06s，RSS 122.1→119.7 / 96.2→90.2 MB）。
 - `linux-offscreen-783d37d/`：opt1–opt9 优化后的基线（CPU/GPU JSON、日志、`SUMMARY.md`，
-  总体 GPU wall 7.58s→3.60s、CPU 5.40s→3.99s，RSS 122.1→119.1 / 96.2→90.1 MB），
-  后续对比以该目录为 base。
+  总体 GPU wall 7.58s→3.60s、CPU 5.40s→3.99s，RSS 122.1→119.1 / 96.2→90.1 MB）。
+- `linux-offscreen-35438a3/`：opt10–opt13 优化后的基线（CPU/GPU JSON、日志、`SUMMARY.md`；
+  修复共享瓦片引用计数、瓦片组光栅缓冲有界池 `GpuRasterPool`、可写瓦片直接写入池缓冲
+  `makeGpuTileWritable`、分带并行阈值 48→24 与诊断 `tileSetupMs`/`tileEditMs`；
+  同功能快跑 GPU wall 3.31s、CPU 3.79s、RSS 119.1→104.1 MB，归档跑在慢机上以
+  GPU/CPU 比值与诊断为准），后续对比以该目录为 base。
 
 ## 在 CI 中运行
 

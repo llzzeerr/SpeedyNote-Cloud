@@ -2585,3 +2585,37 @@ X. GPU/CPU 并行光栅化与 resize 优化 opt7–opt9（2026-12-28，commit 68
    - 仍待处理：open/viewport.create 的 QQuickWidget 构造固定成本（GPU 2.8–4.0 vs CPU
      1.3–2.0 ms）、open/attach.firstPaint light（1.46×）、close/viewport（~0.15 vs ~0.06 ms）；
      绝对耗时上 zoom heavy 与重页瓦片中的文本框对象光栅化、以及瓦片图像分配/切片开销。
+
+XI. GPU 瓦片零拷贝与池化 opt10–opt13（2026-12-28，commit 40c8588 → 35438a3）
+   - opt10（56e3adc → 40c8588）：
+     * 纹理上传仅在非 RGBA8888_Premultiplied/ARGB32_Premultiplied 时转换格式。
+     * 恢复零拷贝瓦片视图（SharedTileRaster + QImage(groupBits + offY*bpl + offX*4, ...)），
+       修复 0ce86ae 的启动崩溃：releaseSharedTileRaster 中 QAtomicInt::deref() 语义用反，
+       改为 if (!backing->refCount.deref())；移除临时崩溃回溯诊断。
+   - 诊断（ef4bd23）：GpuDiagStats 增加 tileSetupNs（组光栅缓冲分配+fill）、
+     tileEditNs/tileEditCalls（appendStrokeIntoGpuTiles / patchGpuTilesWithPageContent 的
+     QPainter 绘制）；VectorLayer::renderDirectIntoImage 分带并行阈值 48→24 条可见笔画，
+     且只为 clip 内可见笔画刷新多边形缓存。
+   - opt11（aff598e）：GpuRasterPool —— 瓦片组光栅像素缓冲有界复用池（12 MB 上限，按最小
+     可容纳槽复用，std::mutex 保护；瓦片视图最后一个引用释放时归还槽）。zoom/step tileSetupMs
+     ~13.4 → ~10.9 ms；open/attach light tileSetupMs 2.07 → 0.11 ms。
+   - opt12（36c701c）：DocumentViewport::makeGpuTileWritable —— 编辑共享瓦片前将像素拷入池中
+     紧致私有缓冲（bytesPerLine == width*4），避免 QPainter 触发 QImage COW detach 并让
+     QSGPlainTexture 免行拷贝；write/pen light tileEditMs 3.94 → 0.34 ms（每瓦片 ~0.45 → ~0.04 ms），
+     marker light 0.93 → 0.46 ms。
+   - 单测（58fe4f7，修复 35438a3）：新增 testGpuTilePoolAndEdit，覆盖池槽复用像素正确性、
+     makeGpuTileWritable 紧致 pitch/像素/格式不变、绘制不 detach 与幂等。
+   - CI（run 52228863508 Benchmarks / 52228863499 Unit Tests success）：归档跑在慢机
+     （CPU wall 5.02 s vs 基线 3.99 s），以同次 GPU/CPU 比值评估：
+     * open/attach.firstPaint 1.46/1.06/1.09× → 0.79/0.93/0.92×（三种 profile 均低于 CPU）；
+       zoom/step 0.88/0.87/0.71× → 0.64/0.66/0.55×；scroll/pan.step 0.36–0.65×；
+       write/pen.commit 0.84/0.39/0.35×；write/marker.commit 1.07/0.46/0.39×；
+       edit/undo 比值与基线持平（0.48/0.57/0.78×）。
+     * 同功能快跑（36c701c，run 52227382929）：GPU wall 3.31 s / CPU 3.79 s / GPU RSS 104.1 MB
+       （基线 3.60 s / 3.99 s / 119.1 MB）；open/attach light 11.70 → 5.74 ms、heavy 17.08 →
+       13.94 ms；zoom/step light 3.59 → 2.09、standard 3.99 → 3.00、heavy 4.92 → 3.72 ms；
+       pen.commit standard 1.34 → 0.72、heavy 1.34 → 0.61 ms；scroll/pan heavy 0.92 → 0.58 ms。
+   - 数据归档：benchmarks/baseline/linux-offscreen-35438a3/（CPU/GPU JSON、日志、SUMMARY.md）。
+   - 仍待处理：open/viewport.create GPU ~2.0–2.1× CPU（~3–4 ms，QQuickWidget 固定构造成本）；
+     zoom/step heavy 剩余 tileStrokeMs 14.9–19.1 ms、tileObjectMs 7.7–12.2 ms（文本框/图片
+     对象每瓦片重放）；close/document GPU 略高于 CPU；marker.commit light 单样本噪声。
