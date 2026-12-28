@@ -72,7 +72,12 @@ struct PdfExportDiag {
     bool enabled = false;
     quint64 initNs = 0;
     quint64 buildPagesNs = 0;
+    quint64 pageLoadNs = 0;
+    quint64 modCheckNs = 0;
     quint64 precompressNs = 0;
+    qint64 precompressRawBytes = 0;
+    qint64 precompressCompBytes = 0;
+    int precompressStreams = 0;
     quint64 metaNs = 0;
     quint64 saveNs = 0;
     quint64 backgroundNs = 0;
@@ -166,6 +171,9 @@ static void precompressOutputPageStreams(fz_context* ctx, pdf_document* doc)
             }
             if (task.obj) pdf_drop_obj(ctx, task.obj);
             task.obj = nullptr;
+            g_pdfExportDiag.precompressRawBytes += task.raw.size();
+            g_pdfExportDiag.precompressCompBytes += task.compressed.size() - 4;
+            g_pdfExportDiag.precompressStreams += 1;
             task.raw.clear();
             task.compressed.clear();
         }
@@ -956,7 +964,11 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         bool pageSuccess = false;
         
         // Determine how to handle this page
-        Page* currentPage = m_document->page(pageIndex);
+        Page* currentPage = nullptr;
+        {
+            PdfDiagTimer loadTimer(&g_pdfExportDiag.pageLoadNs);
+            currentPage = m_document->page(pageIndex);
+        }
         if (!currentPage) {
             qWarning() << "[MuPdfExporter] Failed to get page" << pageIndex;
             pageSuccess = false;
@@ -969,7 +981,12 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
                 activateSource(srcId);
             }
 
-            if (isPageModified(pageIndex)) {
+            bool pageModified = false;
+            {
+                PdfDiagTimer modTimer(&g_pdfExportDiag.modCheckNs);
+                pageModified = isPageModified(pageIndex);
+            }
+            if (pageModified) {
                 // Page has annotations - need to render
                 if (currentPage->pdfPageNumber >= 0 && m_sourcePdf) {
                     // Modified page with PDF background
@@ -1067,17 +1084,20 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         auto ms = [](quint64 ns) { return double(ns) / 1e6; };
         fprintf(stderr,
                 "[BENCH][pdf-diag] pages=%d total=%.1f init=%.1f buildPages=%.1f "
-                "strokes=%.1f bg=%.1f images=%.1f pageAdd=%.1f precompress=%.1f "
-                "meta=%.1f save=%.1f\n",
+                "load=%.1f mod=%.1f strokes=%.1f bg=%.1f images=%.1f pageAdd=%.1f "
+                "precompress=%.1f streams=%d streamKb=%lld->%lld meta=%.1f save=%.1f\n",
                 result.pagesExported,
                 ms(g_pdfExportDiag.initNs + g_pdfExportDiag.buildPagesNs
                    + g_pdfExportDiag.precompressNs + g_pdfExportDiag.metaNs
                    + g_pdfExportDiag.saveNs),
                 ms(g_pdfExportDiag.initNs), ms(g_pdfExportDiag.buildPagesNs),
+                ms(g_pdfExportDiag.pageLoadNs), ms(g_pdfExportDiag.modCheckNs),
                 ms(g_pdfExportDiag.strokesNs), ms(g_pdfExportDiag.backgroundNs),
                 ms(g_pdfExportDiag.imagesNs), ms(g_pdfExportDiag.pageAddNs),
-                ms(g_pdfExportDiag.precompressNs), ms(g_pdfExportDiag.metaNs),
-                ms(g_pdfExportDiag.saveNs));
+                ms(g_pdfExportDiag.precompressNs), g_pdfExportDiag.precompressStreams,
+                (long long)(g_pdfExportDiag.precompressRawBytes / 1024),
+                (long long)(g_pdfExportDiag.precompressCompBytes / 1024),
+                ms(g_pdfExportDiag.metaNs), ms(g_pdfExportDiag.saveNs));
     }
     
     // Cleanup and signal success
