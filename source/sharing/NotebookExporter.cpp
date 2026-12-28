@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
@@ -10,8 +11,36 @@
 #include <QJsonObject>
 #include <QDebug>
 
+#include <cstdio>
+
 // miniz - cross-platform ZIP library (MIT license)
 #include "miniz.h"
+
+namespace {
+// Files that are already compressed gain nothing from deflate; storing them
+// verbatim avoids a full recompression pass on every export.
+bool isAlreadyCompressed(const QString& suffixLower)
+{
+    return suffixLower == QLatin1String("png")
+        || suffixLower == QLatin1String("jpg")
+        || suffixLower == QLatin1String("jpeg")
+        || suffixLower == QLatin1String("webp")
+        || suffixLower == QLatin1String("gif")
+        || suffixLower == QLatin1String("pdf")
+        || suffixLower == QLatin1String("zip")
+        || suffixLower == QLatin1String("gz")
+        || suffixLower == QLatin1String("snbx");
+}
+
+struct SnbxExportDiag {
+    bool enabled = false;
+    quint64 readNs = 0;
+    quint64 addNs = 0;
+    qint64 inputBytes = 0;
+    int storedFiles = 0;
+    int deflatedFiles = 0;
+};
+} // namespace
 
 // ============================================================================
 // NotebookExporter Implementation
@@ -90,6 +119,11 @@ NotebookExporter::ExportResult NotebookExporter::exportPackage(
         mz_zip_writer_end(&zipArchive);
         QFile::remove(options.destPath);
     };
+
+    SnbxExportDiag diag;
+    diag.enabled = qEnvironmentVariableIsSet("SPEEDYNOTE_BENCH_DIAG");
+    QElapsedTimer exportTimer;
+    if (diag.enabled) exportTimer.start();
     
     // ===== Step 1: Add all files from the .snb bundle =====
     
@@ -142,7 +176,7 @@ NotebookExporter::ExportResult NotebookExporter::exportPackage(
             
             if (!mz_zip_writer_add_mem(&zipArchive, zipEntryPathUtf8.constData(),
                                         modifiedJson.constData(), modifiedJson.size(),
-                                        MZ_BEST_COMPRESSION)) {
+                                        MZ_DEFAULT_COMPRESSION)) {
                 result.errorMessage = QObject::tr("Failed to add document.json to archive");
                 cleanupOnError();
                 return result;
@@ -160,12 +194,31 @@ NotebookExporter::ExportResult NotebookExporter::exportPackage(
                 continue; // Skip this file but continue
             }
             
+            QElapsedTimer stepTimer;
+            if (diag.enabled) stepTimer.start();
             QByteArray fileContent = file.readAll();
             file.close();
-            
-            if (!mz_zip_writer_add_mem(&zipArchive, zipEntryPathUtf8.constData(),
+            if (diag.enabled) {
+                diag.readNs += stepTimer.nsecsElapsed();
+                diag.inputBytes += fileContent.size();
+            }
+
+            // JSON pages compress well; images/PDFs are already deflated, so
+            // storing them verbatim saves a full recompression pass. Level 6
+            // (default) is ~2-3x faster than level 9 for nearly the same size.
+            const bool storeRaw = isAlreadyCompressed(
+                QFileInfo(filePath).suffix().toLower());
+            const int level = storeRaw ? MZ_NO_COMPRESSION : MZ_DEFAULT_COMPRESSION;
+            if (diag.enabled) {
+                stepTimer.start();
+                if (storeRaw) ++diag.storedFiles; else ++diag.deflatedFiles;
+            }
+            const bool added = mz_zip_writer_add_mem(&zipArchive,
+                                        zipEntryPathUtf8.constData(),
                                         fileContent.constData(), fileContent.size(),
-                                        MZ_BEST_COMPRESSION)) {
+                                        level);
+            if (diag.enabled) diag.addNs += stepTimer.nsecsElapsed();
+            if (!added) {
                 qWarning() << "NotebookExporter: Failed to add file to archive:" << filePath;
                 // Continue - not fatal for non-essential files
             }
@@ -228,6 +281,15 @@ NotebookExporter::ExportResult NotebookExporter::exportPackage(
     result.success = true;
     result.exportedPath = options.destPath;
     result.fileSize = exportedFile.size();
+    if (diag.enabled) {
+        fprintf(stderr,
+                "[BENCH][snbx-diag] input=%.1fKB output=%.1fKB stored=%d deflated=%d "
+                "read=%.1f add=%.1f total=%.1f\n",
+                double(diag.inputBytes) / 1024.0, double(result.fileSize) / 1024.0,
+                diag.storedFiles, diag.deflatedFiles,
+                double(diag.readNs) / 1e6, double(diag.addNs) / 1e6,
+                double(exportTimer.nsecsElapsed()) / 1e6);
+    }
     
     #ifdef SPEEDYNOTE_DEBUG
     qDebug() << "NotebookExporter: Export successful!" 

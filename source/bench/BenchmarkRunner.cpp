@@ -1317,6 +1317,10 @@ int run(int argc, char** argv)
 {
     const Options options = parseOptions(argc, argv);
 
+    // Enable optional phase diagnostics (PDF/SNBX export breakdowns) for
+    // benchmark runs only; normal app runs keep them off.
+    qputenv("SPEEDYNOTE_BENCH_DIAG", "1");
+
     // Keep benchmark runs deterministic and isolated from the user's real
     // settings (matches what the unit tests do).
     QStandardPaths::setTestModeEnabled(true);

@@ -20,6 +20,7 @@
 
 #include <QBuffer>
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QPainter>
@@ -28,6 +29,8 @@
 
 #include <algorithm> // for std::sort
 #include <cmath>     // for cosf, sinf, M_PI
+#include <cstdio>    // for fprintf in benchmark-only export diagnostics
+#include <cstring>   // for memcpy/strlen in the fast PDF content writer
 #include <functional> // OUT2: std::function for the outline export-index resolver
 #include <map>       // for ExtGState alpha cache
 #include <unordered_map> // OUT2: notebook-page -> export-index lookup
@@ -60,6 +63,34 @@ static bool addImageToPage(fz_context* ctx, pdf_document* outputDoc,
  * Scale = 72/96 = 0.75
  */
 static constexpr float SN_TO_PDF_SCALE = 72.0f / 96.0f;
+
+// Optional benchmark-only phase timings (enabled when the benchmark runner
+// sets SPEEDYNOTE_BENCH_DIAG) so export costs can be attributed per phase.
+struct PdfExportDiag {
+    bool enabled = false;
+    quint64 initNs = 0;
+    quint64 buildPagesNs = 0;
+    quint64 metaNs = 0;
+    quint64 saveNs = 0;
+    quint64 backgroundNs = 0;
+    quint64 strokesNs = 0;
+    quint64 imagesNs = 0;
+    quint64 pageAddNs = 0;
+};
+static PdfExportDiag g_pdfExportDiag;
+
+struct PdfDiagTimer {
+    bool active;
+    QElapsedTimer timer;
+    quint64* slot;
+    explicit PdfDiagTimer(quint64* s)
+        : active(g_pdfExportDiag.enabled), slot(s) {
+        if (active) timer.start();
+    }
+    ~PdfDiagTimer() {
+        if (active && slot) *slot += timer.nsecsElapsed();
+    }
+};
 
 // ============================================================================
 // Content Stream Color Rewriting (for vector-preserving dark mode export)
@@ -731,6 +762,8 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
     m_isExporting = true;
     m_cancelled.store(false);
     m_lastError.clear();
+    g_pdfExportDiag = PdfExportDiag();
+    g_pdfExportDiag.enabled = qEnvironmentVariableIsSet("SPEEDYNOTE_BENCH_DIAG");
     
     #ifdef SPEEDYNOTE_DEBUG
     qDebug() << "[MuPdfExporter] Starting export:"
@@ -739,6 +772,8 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
     #endif
     
     // Initialize MuPDF
+    QElapsedTimer initTimer;
+    if (g_pdfExportDiag.enabled) initTimer.start();
     if (!initContext()) {
         result.errorMessage = tr("Failed to initialize PDF engine");
         cleanup();
@@ -759,7 +794,13 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         return result;
     }
     
+    if (g_pdfExportDiag.enabled) {
+        g_pdfExportDiag.initNs += initTimer.nsecsElapsed();
+    }
+    
     // Process each page
+    QElapsedTimer pagesTimer;
+    if (g_pdfExportDiag.enabled) pagesTimer.start();
     int total = static_cast<int>(pageIndices.size());
     for (int i = 0; i < total; ++i) {
         if (m_cancelled.load()) {
@@ -823,10 +864,16 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         result.pagesExported++;
     }
     
+    if (g_pdfExportDiag.enabled) {
+        g_pdfExportDiag.buildPagesNs += pagesTimer.nsecsElapsed();
+    }
+    
     // Metadata and outline are taken from the PRIMARY source; re-activate it since
     // the page loop may have left another source active.
     activateSource(QString());
-
+    
+    QElapsedTimer metaTimer;
+    if (g_pdfExportDiag.enabled) metaTimer.start();
     // Write metadata
     if (options.preserveMetadata && !writeMetadata()) {
         qWarning() << "[MuPdfExporter] Failed to write metadata (non-fatal)";
@@ -836,8 +883,13 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
     if (options.preserveOutline && !writeOutline(pageIndices)) {
         qWarning() << "[MuPdfExporter] Failed to write outline (non-fatal)";
     }
+    if (g_pdfExportDiag.enabled) {
+        g_pdfExportDiag.metaNs += metaTimer.nsecsElapsed();
+    }
     
     // Save to disk
+    QElapsedTimer saveTimer;
+    if (g_pdfExportDiag.enabled) saveTimer.start();
     if (!saveDocument(options.outputPath)) {
         result.errorMessage = tr("Failed to save PDF file");
         cleanup();
@@ -854,10 +906,26 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
         m_isExporting = false;
         return result;
     }
+    if (g_pdfExportDiag.enabled) {
+        g_pdfExportDiag.saveNs += saveTimer.nsecsElapsed();
+    }
     
     // Get file size
     QFileInfo fileInfo(options.outputPath);
     result.fileSizeBytes = fileInfo.size();
+    if (g_pdfExportDiag.enabled) {
+        auto ms = [](quint64 ns) { return double(ns) / 1e6; };
+        fprintf(stderr,
+                "[BENCH][pdf-diag] pages=%d total=%.1f init=%.1f buildPages=%.1f "
+                "strokes=%.1f bg=%.1f images=%.1f pageAdd=%.1f meta=%.1f save=%.1f\n",
+                result.pagesExported,
+                ms(g_pdfExportDiag.initNs + g_pdfExportDiag.buildPagesNs
+                   + g_pdfExportDiag.metaNs + g_pdfExportDiag.saveNs),
+                ms(g_pdfExportDiag.initNs), ms(g_pdfExportDiag.buildPagesNs),
+                ms(g_pdfExportDiag.strokesNs), ms(g_pdfExportDiag.backgroundNs),
+                ms(g_pdfExportDiag.imagesNs), ms(g_pdfExportDiag.pageAddNs),
+                ms(g_pdfExportDiag.metaNs), ms(g_pdfExportDiag.saveNs));
+    }
     
     // Cleanup and signal success
     cleanup();
@@ -1527,16 +1595,19 @@ bool MuPdfExporter::renderModifiedPage(int pageIndex)
         
         // Create the page with our resources and content
         fz_rect mediabox = fz_make_rect(0, 0, widthPt, heightPt);
-        pdf_obj* pageObj = pdf_add_page(m_ctx, m_outputDoc, mediabox, 0, 
-                                         resources, combinedContent);
-        
-        // Highlights are annotations rather than content, so they attach to the
-        // page dictionary instead of the stream built above.
-        if (pdf_obj* annots = buildHighlightAnnots(page, pageHeightSn)) {
-            pdf_dict_put(m_ctx, pageObj, PDF_NAME(Annots), annots);
+        {
+            PdfDiagTimer pageAddTimer(&g_pdfExportDiag.pageAddNs);
+            pdf_obj* pageObj = pdf_add_page(m_ctx, m_outputDoc, mediabox, 0, 
+                                             resources, combinedContent);
+            
+            // Highlights are annotations rather than content, so they attach to the
+            // page dictionary instead of the stream built above.
+            if (pdf_obj* annots = buildHighlightAnnots(page, pageHeightSn)) {
+                pdf_dict_put(m_ctx, pageObj, PDF_NAME(Annots), annots);
+            }
+            
+            pdf_insert_page(m_ctx, m_outputDoc, -1, pageObj);
         }
-        
-        pdf_insert_page(m_ctx, m_outputDoc, -1, pageObj);
     }
     fz_always(m_ctx) {
         if (combinedContent) {
@@ -1696,6 +1767,7 @@ bool MuPdfExporter::renderBlankPage(int pageIndex)
     //   darkenStrokes → DO invert (user wants light export with darkened strokes)
     fz_buffer* backgroundContent = nullptr;
     if (!m_options.annotationsOnly) {
+        PdfDiagTimer backgroundTimer(&g_pdfExportDiag.backgroundNs);
         backgroundContent = buildBackgroundContentStream(m_ctx, page, widthPt, heightPt, m_options.darkenStrokes);
     }
     
@@ -1885,17 +1957,20 @@ bool MuPdfExporter::renderBlankPage(int pageIndex)
             fz_append_string(m_ctx, finalContent, "Q\n");
             
             // Create page with resources and combined content
-            pdf_obj* pageObj = pdf_add_page(m_ctx, m_outputDoc, mediabox, 0, resources, finalContent);
-            
-            // Highlights are annotations rather than content, so they attach to
-            // the page dictionary instead of the stream built above. The empty
-            // branch below needs no equivalent: hasImages is really
-            // !page->objects.empty(), so any highlight lands here.
-            if (pdf_obj* annots = buildHighlightAnnots(page, pageHeightSn)) {
-                pdf_dict_put(m_ctx, pageObj, PDF_NAME(Annots), annots);
+            {
+                PdfDiagTimer pageAddTimer(&g_pdfExportDiag.pageAddNs);
+                pdf_obj* pageObj = pdf_add_page(m_ctx, m_outputDoc, mediabox, 0, resources, finalContent);
+                
+                // Highlights are annotations rather than content, so they attach to
+                // the page dictionary instead of the stream built above. The empty
+                // branch below needs no equivalent: hasImages is really
+                // !page->objects.empty(), so any highlight lands here.
+                if (pdf_obj* annots = buildHighlightAnnots(page, pageHeightSn)) {
+                    pdf_dict_put(m_ctx, pageObj, PDF_NAME(Annots), annots);
+                }
+                
+                pdf_insert_page(m_ctx, m_outputDoc, -1, pageObj);
             }
-            
-            pdf_insert_page(m_ctx, m_outputDoc, -1, pageObj);
         } else {
             // Simple path - completely empty page (no strokes, no objects, no background)
             pdf_obj* pageObj = pdf_add_page(m_ctx, m_outputDoc, mediabox, 0, nullptr, nullptr);
@@ -1934,13 +2009,76 @@ bool MuPdfExporter::renderBlankPage(int pageIndex)
 static constexpr float CIRCLE_KAPPA = 0.5522847498f;
 
 /**
- * @brief Transform a point from SpeedyNote coords to PDF coords.
+ * @brief Buffered writer for PDF content-stream operators.
+ *
+ * Exporting thousands of strokes used to call snprintf("%.4f") plus
+ * fz_append_string() once per polygon vertex (a scan sheet emits hundreds of
+ * thousands of those). This writer formats fixed-4 doubles with plain integer
+ * math and batches output into an 8 KiB chunk before handing it to MuPDF,
+ * which removes the printf/locale overhead from the export hot path. The
+ * numbers are identical in precision to "%.4f" and use '.' regardless of the
+ * process locale.
  */
-static inline void transformPoint(float& x, float& y, qreal pageHeightSn)
-{
-    x = x * SN_TO_PDF_SCALE;
-    y = static_cast<float>(pageHeightSn - y) * SN_TO_PDF_SCALE;
-}
+struct PdfContentWriter {
+    fz_context* ctx;
+    fz_buffer* out;
+    char chunk[8192];
+    int len = 0;
+
+    PdfContentWriter(fz_context* c, fz_buffer* b) : ctx(c), out(b) {}
+    ~PdfContentWriter() { flush(); }
+
+    void flush() {
+        if (len > 0) {
+            fz_append_data(ctx, out, chunk, size_t(len));
+            len = 0;
+        }
+    }
+    inline void ensure(int need) {
+        if (len + need > int(sizeof(chunk))) flush();
+    }
+    inline void ch(char c) {
+        ensure(1);
+        chunk[len++] = c;
+    }
+    inline void text(const char* s) {
+        const int n = int(std::strlen(s));
+        if (n > int(sizeof(chunk))) {
+            flush();
+            fz_append_data(ctx, out, s, size_t(n));
+            return;
+        }
+        ensure(n);
+        std::memcpy(chunk + len, s, size_t(n));
+        len += n;
+    }
+    inline void space() { ch(' '); }
+    inline void fixed4(double v) {
+        ensure(32);
+        if (v < 0.0) {
+            chunk[len++] = '-';
+            v = -v;
+        }
+        const quint64 scaled = quint64(v * 10000.0 + 0.5);
+        const quint64 ip = scaled / 10000;
+        const unsigned fp = unsigned(scaled % 10000);
+        char digits[20];
+        int n = 0;
+        quint64 t = ip;
+        do {
+            digits[n++] = char('0' + int(t % 10));
+            t /= 10;
+        } while (t);
+        while (n > 0) {
+            chunk[len++] = digits[--n];
+        }
+        chunk[len++] = '.';
+        chunk[len++] = char('0' + (fp / 1000) % 10);
+        chunk[len++] = char('0' + (fp / 100) % 10);
+        chunk[len++] = char('0' + (fp / 10) % 10);
+        chunk[len++] = char('0' + fp % 10);
+    }
+};
 
 /**
  * @brief Append a polygon subpath to the content stream buffer.
@@ -1951,31 +2089,25 @@ static inline void transformPoint(float& x, float& y, qreal pageHeightSn)
  * body + round cap circles) are filled as one composite area without
  * double-compositing semi-transparent alpha.
  */
-static void appendPolygonToBuffer(fz_context* ctx, fz_buffer* buf, 
+static void appendPolygonToBuffer(PdfContentWriter& w,
                                    const QPolygonF& polygon, qreal pageHeightSn)
 {
     if (polygon.isEmpty()) return;
-    
-    char cmd[64];
-    
-    // Move to first point
-    float x = static_cast<float>(polygon[0].x());
-    float y = static_cast<float>(polygon[0].y());
-    transformPoint(x, y, pageHeightSn);
-    snprintf(cmd, sizeof(cmd), "%.4f %.4f m\n", x, y);
-    fz_append_string(ctx, buf, cmd);
-    
+
+    // Move to first point (same scale and Y-flip as transformPoint()).
+    double x = double(polygon[0].x()) * double(SN_TO_PDF_SCALE);
+    double y = (double(pageHeightSn) - double(polygon[0].y())) * double(SN_TO_PDF_SCALE);
+    w.fixed4(x); w.space(); w.fixed4(y); w.text(" m\n");
+
     // Line to remaining points
     for (int i = 1; i < polygon.size(); ++i) {
-        x = static_cast<float>(polygon[i].x());
-        y = static_cast<float>(polygon[i].y());
-        transformPoint(x, y, pageHeightSn);
-        snprintf(cmd, sizeof(cmd), "%.4f %.4f l\n", x, y);
-        fz_append_string(ctx, buf, cmd);
+        x = double(polygon[i].x()) * double(SN_TO_PDF_SCALE);
+        y = (double(pageHeightSn) - double(polygon[i].y())) * double(SN_TO_PDF_SCALE);
+        w.fixed4(x); w.space(); w.fixed4(y); w.text(" l\n");
     }
-    
+
     // Close subpath (caller emits a single 'f' after all subpaths are written)
-    fz_append_string(ctx, buf, "h\n");
+    w.text("h\n");
 }
 
 /**
@@ -1985,56 +2117,39 @@ static void appendPolygonToBuffer(fz_context* ctx, fz_buffer* buf,
  * Uses operators: m (moveto), c (curveto), h (closepath).
  * Does NOT emit f (fill) -- see appendPolygonToBuffer for rationale.
  */
-static void appendCircleToBuffer(fz_context* ctx, fz_buffer* buf,
+static void appendCircleToBuffer(PdfContentWriter& w,
                                   const QPointF& center, qreal radius, qreal pageHeightSn)
 {
     if (radius <= 0) return;
-    
+    if (w.len + 320 > int(sizeof(w.chunk))) w.flush();
+
     // Transform center to PDF coords
-    float cx = static_cast<float>(center.x());
-    float cy = static_cast<float>(center.y());
-    transformPoint(cx, cy, pageHeightSn);
-    float r = static_cast<float>(radius) * SN_TO_PDF_SCALE;
-    
+    const double cx = double(center.x()) * double(SN_TO_PDF_SCALE);
+    const double cy = (double(pageHeightSn) - double(center.y())) * double(SN_TO_PDF_SCALE);
+    const double r = double(radius) * double(SN_TO_PDF_SCALE);
     // Control point offset for Bezier approximation
-    float k = r * CIRCLE_KAPPA;
-    
-    char cmd[128];
-    
+    const double k = r * double(CIRCLE_KAPPA);
+
     // Start at right point of circle (3 o'clock)
-    snprintf(cmd, sizeof(cmd), "%.4f %.4f m\n", cx + r, cy);
-    fz_append_string(ctx, buf, cmd);
-    
+    w.fixed4(cx + r); w.space(); w.fixed4(cy); w.text(" m\n");
+
+    auto curve = [&](double x1, double y1, double x2, double y2,
+                     double x3, double y3) {
+        w.fixed4(x1); w.space(); w.fixed4(y1); w.space();
+        w.fixed4(x2); w.space(); w.fixed4(y2); w.space();
+        w.fixed4(x3); w.space(); w.fixed4(y3); w.text(" c\n");
+    };
     // Top-right quadrant (to 12 o'clock)
-    snprintf(cmd, sizeof(cmd), "%.4f %.4f %.4f %.4f %.4f %.4f c\n",
-             cx + r, cy + k,      // control point 1
-             cx + k, cy + r,      // control point 2
-             cx, cy + r);         // end point
-    fz_append_string(ctx, buf, cmd);
-    
+    curve(cx + r, cy + k, cx + k, cy + r, cx, cy + r);
     // Top-left quadrant (to 9 o'clock)
-    snprintf(cmd, sizeof(cmd), "%.4f %.4f %.4f %.4f %.4f %.4f c\n",
-             cx - k, cy + r,
-             cx - r, cy + k,
-             cx - r, cy);
-    fz_append_string(ctx, buf, cmd);
-    
+    curve(cx - k, cy + r, cx - r, cy + k, cx - r, cy);
     // Bottom-left quadrant (to 6 o'clock)
-    snprintf(cmd, sizeof(cmd), "%.4f %.4f %.4f %.4f %.4f %.4f c\n",
-             cx - r, cy - k,
-             cx - k, cy - r,
-             cx, cy - r);
-    fz_append_string(ctx, buf, cmd);
-    
+    curve(cx - r, cy - k, cx - k, cy - r, cx, cy - r);
     // Bottom-right quadrant (back to 3 o'clock)
-    snprintf(cmd, sizeof(cmd), "%.4f %.4f %.4f %.4f %.4f %.4f c\n",
-             cx + k, cy - r,
-             cx + r, cy - k,
-             cx + r, cy);
-    fz_append_string(ctx, buf, cmd);
-    
+    curve(cx + k, cy - r, cx + r, cy - k, cx + r, cy);
+
     // Close subpath (caller emits a single 'f' after all subpaths are written)
-    fz_append_string(ctx, buf, "h\n");
+    w.text("h\n");
 }
 
 // NOTE: This function is currently unused. The implementation uses content stream operators
@@ -2176,6 +2291,9 @@ static void appendLayerStrokesToBuffer(fz_context* ctx, pdf_document* outputDoc,
         return;
     }
     
+    PdfDiagTimer diagTimer(&g_pdfExportDiag.strokesNs);
+    PdfContentWriter writer(ctx, buf);
+    
     // Get layer opacity
     float layerOpacity = static_cast<float>(layer->opacity);
     
@@ -2190,14 +2308,15 @@ static void appendLayerStrokesToBuffer(fz_context* ctx, pdf_document* outputDoc,
         
         // Save graphics state if using transparency (so we can restore after)
         if (needsTransparency) {
-            fz_append_string(ctx, buf, "q\n");
+            writer.text("q\n");
             
             // Apply transparency via ExtGState (reuses existing entry if same alpha)
             QString gsName = getOrCreateExtGState(ctx, outputDoc, resources, effectiveAlpha, gsIndex, alphaToGsName);
             if (!gsName.isEmpty()) {
-                char gsCmd[32];
-                snprintf(gsCmd, sizeof(gsCmd), "/%s gs\n", gsName.toUtf8().constData());
-                fz_append_string(ctx, buf, gsCmd);
+                const QByteArray gsUtf8 = gsName.toUtf8();
+                writer.ch('/');
+                writer.text(gsUtf8.constData());
+                writer.text(" gs\n");
             }
         }
         
@@ -2206,35 +2325,34 @@ static void appendLayerStrokesToBuffer(fz_context* ctx, pdf_document* outputDoc,
         if (darkenStrokes) {
             strokeColor = DarkModeUtils::darkenColorForExport(strokeColor);
         }
-        float r = strokeColor.redF();
-        float g = strokeColor.greenF();
-        float b = strokeColor.blueF();
-        
-        char colorCmd[64];
-        snprintf(colorCmd, sizeof(colorCmd), "%.4f %.4f %.4f rg\n", r, g, b);
-        fz_append_string(ctx, buf, colorCmd);
+        writer.fixed4(double(strokeColor.redF()));
+        writer.space();
+        writer.fixed4(double(strokeColor.greenF()));
+        writer.space();
+        writer.fixed4(double(strokeColor.blueF()));
+        writer.text(" rg\n");
         
         if (polyResult.isSinglePoint) {
-            appendCircleToBuffer(ctx, buf, polyResult.startCapCenter, 
+            appendCircleToBuffer(writer, polyResult.startCapCenter,
                                 polyResult.startCapRadius, pageHeightSn);
-            fz_append_string(ctx, buf, "f\n");
+            writer.text("f\n");
         } else if (!polyResult.polygon.isEmpty()) {
-            appendPolygonToBuffer(ctx, buf, polyResult.polygon, pageHeightSn);
+            appendPolygonToBuffer(writer, polyResult.polygon, pageHeightSn);
             
             if (polyResult.hasRoundCaps) {
-                appendCircleToBuffer(ctx, buf, polyResult.startCapCenter,
+                appendCircleToBuffer(writer, polyResult.startCapCenter,
                                     polyResult.startCapRadius, pageHeightSn);
-                appendCircleToBuffer(ctx, buf, polyResult.endCapCenter,
+                appendCircleToBuffer(writer, polyResult.endCapCenter,
                                     polyResult.endCapRadius, pageHeightSn);
             }
             // Single fill for all subpaths (polygon + caps) to prevent
             // double-opacity at cap/body overlap for semi-transparent strokes
-            fz_append_string(ctx, buf, "f\n");
+            writer.text("f\n");
         }
         
         // Restore graphics state if we saved it for transparency
         if (needsTransparency) {
-            fz_append_string(ctx, buf, "Q\n");
+            writer.text("Q\n");
         }
     }
 }
@@ -2438,6 +2556,7 @@ static bool addImageToPage(fz_context* ctx, pdf_document* outputDoc,
     if (!img || !contentBuf || !resources || !ctx || !outputDoc) {
         return false;
     }
+    PdfDiagTimer imageTimer(&g_pdfExportDiag.imagesNs);
     
     // Check if image is loaded
     if (!img->isLoaded() || img->pixmap().isNull()) {
@@ -2669,11 +2788,14 @@ static pdf_obj* buildHighlightAppearance(fz_context* ctx, pdf_document* outputDo
     
     fz_try(ctx) {
         content = fz_new_buffer(ctx, 256);
-        
-        char cmd[128];
-        snprintf(cmd, sizeof(cmd), "%.4f %.4f %.4f rg\n",
-                 color.redF(), color.greenF(), color.blueF());
-        fz_append_string(ctx, content, cmd);
+        {
+        PdfContentWriter writer(ctx, content);
+        writer.fixed4(double(color.redF()));
+        writer.space();
+        writer.fixed4(double(color.greenF()));
+        writer.space();
+        writer.fixed4(double(color.blueF()));
+        writer.text(" rg\n");
         
         for (int i = 0; i < pdfRects.size(); ++i) {
             const QRectF& pr = pdfRects[i];
@@ -2686,17 +2808,19 @@ static pdf_obj* buildHighlightAppearance(fz_context* ctx, pdf_document* outputDo
             
             switch (style) {
                 case HighlightRegion::Style::Cover:
-                    snprintf(cmd, sizeof(cmd), "%.4f %.4f %.4f %.4f re\n",
-                             pr.x(), pr.y(), pr.width(), pr.height());
-                    fz_append_string(ctx, content, cmd);
+                    writer.fixed4(pr.x()); writer.space();
+                    writer.fixed4(pr.y()); writer.space();
+                    writer.fixed4(pr.width()); writer.space();
+                    writer.fixed4(pr.height()); writer.text(" re\n");
                     break;
                 
                 case HighlightRegion::Style::Underline:
                     // pr.y() is the lower edge in PDF space, so the bar sits
                     // on the baseline without any further flipping.
-                    snprintf(cmd, sizeof(cmd), "%.4f %.4f %.4f %.4f re\n",
-                             pr.x(), pr.y(), pr.width(), tPt);
-                    fz_append_string(ctx, content, cmd);
+                    writer.fixed4(pr.x()); writer.space();
+                    writer.fixed4(pr.y()); writer.space();
+                    writer.fixed4(pr.width()); writer.space();
+                    writer.fixed4(tPt); writer.text(" re\n");
                     break;
                 
                 case HighlightRegion::Style::DottedUnderline: {
@@ -2712,7 +2836,7 @@ static pdf_obj* buildHighlightAppearance(fz_context* ctx, pdf_document* outputDo
                     if (lastX < firstX) break;
                     
                     for (qreal x = firstX; x <= lastX; x += step) {
-                        appendCircleToBuffer(ctx, content, QPointF(x, y),
+                        appendCircleToBuffer(writer, QPointF(x, y),
                                              tSn * 0.5, pageHeightSn);
                     }
                     break;
@@ -2724,7 +2848,9 @@ static pdf_obj* buildHighlightAppearance(fz_context* ctx, pdf_document* outputDo
         }
         
         // One fill for every subpath, matching appendPolygonToBuffer's rule.
-        fz_append_string(ctx, content, "f\n");
+        writer.text("f\n");
+        writer.flush();
+        }
         
         form = pdf_new_dict(ctx, outputDoc, 4);
         pdf_dict_put(ctx, form, PDF_NAME(Type), PDF_NAME(XObject));
