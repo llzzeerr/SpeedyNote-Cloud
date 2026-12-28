@@ -22960,7 +22960,7 @@ void shiftPdfPageContentBelow(Page* page, qreal boundaryPageY, qreal delta)
             bool strokeChanged = false;
             for (StrokePoint& pt : stroke.points) {
                 if (pt.pos.y() >= boundaryPageY) {
-                    pt.pos.y() += delta;
+                    pt.pos.setY(pt.pos.y() + delta);
                     strokeChanged = true;
                 }
             }
@@ -22977,7 +22977,7 @@ void shiftPdfPageContentBelow(Page* page, qreal boundaryPageY, qreal delta)
         if (!obj) continue;
         const qreal centerY = obj->position.y() + obj->size.height() * 0.5;
         if (centerY >= boundaryPageY) {
-            obj->position.y() += delta;
+            obj->position.setY(obj->position.y() + delta);
         }
     }
 }
