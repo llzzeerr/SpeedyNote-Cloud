@@ -8237,6 +8237,159 @@ public:
         return true;
     }
 
+    static bool testGpuTilePoolAndEdit() {
+        printf("  testGpuTilePoolAndEdit... ");
+
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        auto strokeAt = [](const QPointF& center, const QColor& color) {
+            VectorStroke stroke;
+            stroke.color = color;
+            stroke.baseThickness = 8.0;
+            for (int i = 0; i <= 10; ++i) {
+                StrokePoint pt;
+                pt.pos = QPointF(center.x() - 60.0 + i * 12.0, center.y());
+                pt.pressure = 1.0;
+                stroke.points.append(pt);
+            }
+            stroke.updateBoundingBox();
+            return stroke;
+        };
+
+        DocumentViewport viewport;
+        viewport.resize(800, 600);
+        auto doc = Document::createNew("GPU tile pool");
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setDarkMode(false);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        Page* page = doc->page(0);
+        if (!page) return fail("document has no first page");
+        VectorLayer* layer = page->activeLayer();
+        if (!layer) return fail("page has no active layer");
+
+        // Two strokes in different 512-pixel tiles, both inside the viewport.
+        const QPointF inkA(120.0, 160.0);
+        const QPointF inkB(640.0, 160.0);
+        layer->addStroke(strokeAt(inkA, QColor(220, 30, 30)));
+        layer->addStroke(strokeAt(inkB, QColor(30, 60, 220)));
+        doc->markPageDirty(0);
+
+        auto mapPageToViewport = [&](const QPointF& pagePt) {
+            const QPointF pos = viewport.pagePosition(0);
+            const QPointF pan = viewport.panOffset();
+            const qreal zoom = viewport.zoomLevel();
+            return QPointF((pos.x() + pagePt.x() - pan.x()) * zoom,
+                           (pos.y() + pagePt.y() - pan.y()) * zoom);
+        };
+        auto sampleTiles = [&](const QVector<GpuBackgroundLayer>& tiles,
+                               const QPointF& pagePt) -> QColor {
+            const QPointF vp = mapPageToViewport(pagePt);
+            for (const GpuBackgroundLayer& layer : tiles) {
+                if (layer.kind != GpuBackgroundLayer::Kind::Texture
+                    || layer.image.isNull() || !layer.rect.contains(vp)) {
+                    continue;
+                }
+                const qreal u = (vp.x() - layer.rect.x()) / layer.rect.width();
+                const qreal v = (vp.y() - layer.rect.y()) / layer.rect.height();
+                const int x = qBound(0, int(u * layer.image.width()),
+                                     layer.image.width() - 1);
+                const int y = qBound(0, int(v * layer.image.height()),
+                                     layer.image.height() - 1);
+                return layer.image.pixelColor(x, y);
+            }
+            return QColor();
+        };
+        auto sameColor = [](const QColor& a, const QColor& b) {
+            return qAbs(a.red() - b.red()) <= 6
+                && qAbs(a.green() - b.green()) <= 6
+                && qAbs(a.blue() - b.blue()) <= 6
+                && qAbs(a.alpha() - b.alpha()) <= 6;
+        };
+
+        QVector<GpuBackgroundLayer> tiles = viewport.buildGpuTileLayers(1.0);
+        if (tiles.isEmpty()) return fail("no tiles built");
+        const QColor a0 = sampleTiles(tiles, inkA);
+        const QColor b0 = sampleTiles(tiles, inkB);
+        if (a0.alpha() == 0 || a0.red() < 100)
+            return fail("first tile build is missing stroke A ink");
+        if (b0.alpha() == 0 || b0.blue() < 100)
+            return fail("first tile build is missing stroke B ink");
+
+        // Drive the group rasters through the recycle pool: build at a larger
+        // scale (allocates a bigger slot), drop every tile view, then rebuild
+        // at 1.0 so the new group is served from a recycled slot whose pitch
+        // may be wider than the new group width.
+        tiles.clear();
+        viewport.setZoomLevel(2.0);
+        QVector<GpuBackgroundLayer> bigTiles = viewport.buildGpuTileLayers(1.0);
+        if (bigTiles.isEmpty()) return fail("no tiles built at scale 2.0");
+        bigTiles.clear();
+        viewport.clearGpuTiles();
+        viewport.setZoomLevel(1.0);
+        tiles = viewport.buildGpuTileLayers(1.0);
+        if (tiles.isEmpty()) return fail("no tiles after pool cycle");
+        if (!sameColor(sampleTiles(tiles, inkA), a0))
+            return fail("pooled raster changed ink A pixels");
+        if (!sameColor(sampleTiles(tiles, inkB), b0))
+            return fail("pooled raster changed ink B pixels");
+
+        // Incremental edit path: makeGpuTileWritable() must swap the shared
+        // view for a tight, pooled, privately owned buffer that QPainter can
+        // paint in place without QImage's copy-on-write detach.
+        DocumentViewport::GpuTileEntry* target = nullptr;
+        for (auto it = viewport.m_gpuTiles.begin();
+             it != viewport.m_gpuTiles.end(); ++it) {
+            if (it.value().pageIndex == 0
+                && it.value().pageLocalRect.contains(inkA)) {
+                target = &it.value();
+                break;
+            }
+        }
+        if (!target) return fail("no cached tile covers stroke A");
+        if (!target->sharedRasterKey)
+            return fail("tile is not a shared group view");
+        const QImage::Format fmtBefore = target->image.format();
+        const int wBefore = target->image.width();
+        const int hBefore = target->image.height();
+        if (wBefore < 16 || hBefore < 16)
+            return fail("tile unexpectedly small");
+        const int px = wBefore / 2;
+        const int py = hBefore / 2;
+        const QRgb beforeEdit = target->image.pixel(px, py);
+        viewport.makeGpuTileWritable(*target);
+        if (target->image.bytesPerLine() != wBefore * 4)
+            return fail("writable tile is not tight");
+        if (target->image.width() != wBefore
+            || target->image.height() != hBefore
+            || target->image.format() != fmtBefore)
+            return fail("writable tile changed geometry/format");
+        if (target->image.pixel(px, py) != beforeEdit)
+            return fail("writable tile copy changed pixels");
+        const uchar* bitsBefore = target->image.constBits();
+        {
+            QPainter painter(&target->image);
+            if (!painter.isActive())
+                return fail("could not paint writable tile");
+            painter.fillRect(QRectF(4.0, 4.0, 8.0, 8.0), QColor(20, 140, 40));
+        }
+        if (target->image.constBits() != bitsBefore)
+            return fail("painting the writable tile triggered a detach");
+        if (target->image.pixel(6, 6) != qRgb(20, 140, 40))
+            return fail("painted pixel did not land in the writable tile");
+        // Already private: a second call must not copy again.
+        const uchar* bitsAfter = target->image.constBits();
+        viewport.makeGpuTileWritable(*target);
+        if (target->image.constBits() != bitsAfter)
+            return fail("makeGpuTileWritable re-copied a private tile");
+
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool testGpuRuntimeGuard() {
         printf("  testGpuRuntimeGuard... ");
         auto fail = [](const char* message) {
@@ -10320,6 +10473,7 @@ public:
         runTest(testPdfWarningState, "testPdfWarningState");
         runTest(testGpuBackgroundLayers, "testGpuBackgroundLayers");
         runTest(testGpuTileContentCache, "testGpuTileContentCache");
+        runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");
         runTest(testGpuRuntimeGuard, "testGpuRuntimeGuard");
         runTest(testEraserReachMatchesCursor, "testEraserReachMatchesCursor");
         runTest(testEraserSweepClosesSamplingGap, "testEraserSweepClosesSamplingGap");
