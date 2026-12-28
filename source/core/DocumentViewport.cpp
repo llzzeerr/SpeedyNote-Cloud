@@ -4262,9 +4262,8 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                 renderGpuTileContentInto(painter, page, pageIdx, groupRect);
                 m_gpuTileTargetImage = prevTarget;
             }
-            SharedTileRaster* sharedRaster = nullptr;
             const int groupBpl = groupImage.bytesPerLine();
-            uchar* const groupBits = groupImage.bits();
+            Q_UNUSED(groupBpl);
             for (int pi : group) {
                 TilePlan& plan = plans[pi];
                 QImage tileImage;
@@ -4282,24 +4281,7 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                         || slice.right() >= gx || slice.bottom() >= gy) {
                         continue;
                     }
-                    // Zero-copy view: the tile's pixels are the group raster's
-                    // scanlines at the slice offset. Painting on the view later
-                    // (incremental commit/patch) triggers Qt's copy-on-write
-                    // detach, so the shared raster stays untouched for any
-                    // sibling tile or in-flight texture upload.
-                    if (!sharedRaster) {
-                        sharedRaster = new SharedTileRaster;
-                        sharedRaster->image = groupImage;
-                        sharedRaster->bytes = groupImage.sizeInBytes();
-                    }
-                    sharedRaster->refCount.ref();
-                    tileImage = QImage(groupBits + qsizetype(offY) * groupBpl
-                                           + qsizetype(offX) * 4,
-                                       plan.pxW, plan.pxH, groupBpl,
-                                       QImage::Format_RGBA8888_Premultiplied,
-                                       &releaseSharedTileRaster, sharedRaster);
-                    rasterKey = sharedRaster;
-                    rasterBytes = sharedRaster->bytes;
+                    tileImage = groupImage.copy(slice);
                 }
                 if (tileImage.isNull()) {
                     continue;
