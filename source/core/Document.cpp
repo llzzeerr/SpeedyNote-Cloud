@@ -11,6 +11,8 @@
 #include "../pdf/PdfMaterializer.h"
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QElapsedTimer>
+#include <cstdio>
 #include <QImageReader>
 #include <QRegularExpression>
 #include "../platform/BundleFile.h"
@@ -1697,17 +1699,31 @@ bool Document::loadPageFromDisk(int index) const
         return false;
     }
     
+    const bool benchDiag = qEnvironmentVariableIsSet("SPEEDYNOTE_BENCH_DIAG");
+    QElapsedTimer benchTimer;
+    if (benchDiag) benchTimer.start();
+    auto benchMark = [&]() -> double {
+        if (!benchDiag) return 0.0;
+        const double ms = double(benchTimer.nsecsElapsed()) / 1e6;
+        benchTimer.restart();
+        return ms;
+    };
+
     QByteArray data = file.readAll();
     file.close();
+    const double readMs = benchMark();
+    const int rawBytes = data.size();
     
     QJsonParseError parseError;
     QJsonDocument jsonDoc = QJsonDocument::fromJson(data, &parseError);
+    const double parseMs = benchMark();
     if (parseError.error != QJsonParseError::NoError) {
         qWarning() << "Cannot load page: JSON parse error" << parseError.errorString();
         return false;
     }
     
     auto page = Page::fromJson(jsonDoc.object());
+    const double buildMs = benchMark();
     if (!page) {
         qWarning() << "Cannot load page: Page::fromJson failed";
         return false;
@@ -1730,6 +1746,7 @@ bool Document::loadPageFromDisk(int index) const
             m_maxObjectExtent = extent;
         }
     }
+    const double imagesMs = benchMark();
     
     Page* rawPagePtr = page.get();
     m_loadedPages[uuid] = std::move(page);
@@ -1737,6 +1754,7 @@ bool Document::loadPageFromDisk(int index) const
     // Load OCR sidecar data and materialize text objects
     loadPageOcr(rawPagePtr, uuid);
     materializeOcrTextObjects(rawPagePtr);
+    const double ocrMs = benchMark();
     
 #ifdef SPEEDYNOTE_DEBUG
     qDebug() << "Loaded page" << index << "(" << uuid.left(8) << ") from disk";
@@ -1744,6 +1762,14 @@ bool Document::loadPageFromDisk(int index) const
 
     // Outline cache: in-memory page is now authoritative.
     refreshLinkOutlineFor(index);
+    const double outlineMs = benchMark();
+
+    if (benchDiag) {
+        fprintf(stderr,
+                "[BENCH][page-load] idx=%d bytes=%d read=%.2f parse=%.2f build=%.2f "
+                "images=%.2f ocr=%.2f outline=%.2f\n",
+                index, rawBytes, readMs, parseMs, buildMs, imagesMs, ocrMs, outlineMs);
+    }
 
     return true;
 }
