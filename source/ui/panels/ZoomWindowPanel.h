@@ -8,10 +8,11 @@
 #include <QRectF>
 #include <QString>
 #include <QWidget>
-#include "../../core/DocumentViewport.h"
+#include "../../core/ViewportTypes.h"  // PointerEvent
 #include "../../core/TouchZoneTracker.h"
 #include "../../core/ZoomWindowLogic.h"
 
+class DocumentViewport;
 class QMouseEvent;
 class QPaintEvent;
 class QTabletEvent;

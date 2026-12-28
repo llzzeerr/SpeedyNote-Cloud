@@ -2,10 +2,11 @@
 #define ERASERSUBTOOLBAR_H
 
 #include "SubToolbar.h"
-#include "../../core/DocumentViewport.h"
+#include "../../core/ViewportTypes.h"  // ViewportLimits eraser size bounds
 #include <QColor>
 #include <QHash>
 
+class DocumentViewport;
 class QFrame;
 class ThicknessPresetButton;
 class IconPresetButton;
@@ -113,8 +114,8 @@ private:
     };
     /// Bounds come from DocumentViewport so the picker cannot offer a size the
     /// viewport would clamp (and therefore draw at a different radius).
-    static constexpr qreal MIN_SIZE = DocumentViewport::ERASER_MIN_SIZE_DOC_UNITS;
-    static constexpr qreal MAX_SIZE = DocumentViewport::ERASER_MAX_SIZE_DOC_UNITS;
+    static constexpr qreal MIN_SIZE = ViewportLimits::kEraserMinSizeDocUnits;
+    static constexpr qreal MAX_SIZE = ViewportLimits::kEraserMaxSizeDocUnits;
 
     /// One mode's three presets and which of them is active.
     struct SizeSet {

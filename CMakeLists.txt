@@ -916,6 +916,7 @@ set(CORE_SOURCES
     source/core/Page.cpp
     source/core/Document.cpp
     source/core/DocumentViewport.cpp
+    source/core/ViewportToolEnums.h  # Q_NAMESPACE + Q_ENUM_NS for AUTOMOC
     source/core/DocumentViewportPaint.cpp
     source/core/DocumentViewportEvents.cpp
     source/core/DocumentViewportObjects.cpp

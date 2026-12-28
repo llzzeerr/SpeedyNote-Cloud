@@ -8,7 +8,7 @@
 #include <QVector>
 #include "ToolbarButtons.h"
 #include "../core/ToolType.h"
-#include "../core/DocumentViewport.h"
+#include "../core/ViewportToolEnums.h"
 
 class QPaintEvent;
 class ExpandableToolButton;
@@ -39,7 +39,7 @@ public:
     explicit Toolbar(QWidget *parent = nullptr);
 
     void setCurrentTool(ToolType tool);
-    void setObjectInsertMode(DocumentViewport::ObjectInsertMode mode);
+    void setObjectInsertMode(ViewportTool::ObjectInsertMode mode);
     void setTouchGestureMode(int mode);
     void setZoomWindowChecked(bool checked);
     void updateTheme(bool darkMode);
@@ -74,7 +74,7 @@ public:
 
 signals:
     void toolSelected(ToolType tool);
-    void objectInsertModeSelected(DocumentViewport::ObjectInsertMode mode);
+    void objectInsertModeSelected(ViewportTool::ObjectInsertMode mode);
     void straightLineToggled(bool enabled);
     void undoClicked();
     void redoClicked();
@@ -188,8 +188,8 @@ private:
     bool m_swipeConsumed = false;
     QColor m_borderColor;
     ToolType m_currentTool = ToolType::Pen;
-    DocumentViewport::ObjectInsertMode m_objectInsertMode =
-        DocumentViewport::ObjectInsertMode::Image;
+    ViewportTool::ObjectInsertMode m_objectInsertMode =
+        ViewportTool::ObjectInsertMode::Image;
 
     static constexpr int TOOLBAR_HEIGHT = 44;
     static constexpr int PAGING_HYSTERESIS = 12;

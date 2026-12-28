@@ -1,4 +1,5 @@
 #include "EraserSubToolbar.h"
+#include "../../core/DocumentViewport.h"
 #include "../widgets/ThicknessPresetButton.h"
 #include "../widgets/IconPresetButton.h"
 
