@@ -65,8 +65,7 @@ bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include <QDateTime>  // For timestamp
 #include <QUuid>      // For stroke IDs
 #include <QAtomicInt>
-#include <QSet>
-#include <cstdio>       // For efficient ID lookup in eraseAt
+#include <QSet>       // For efficient ID lookup in eraseAt
 #include <QClipboard>     // For clipboard access (O2.4)
 #include <QGuiApplication> // For clipboard access (O2.4)
 #include <QScreen>         // For refresh rate in the perf HUD context
@@ -3909,12 +3908,10 @@ struct SharedTileRaster {
 void releaseSharedTileRaster(void* info)
 {
     auto* backing = static_cast<SharedTileRaster*>(info);
-    fprintf(stderr, "[TILEVIEW] release backing=%p ref_before=%d\n",
-            info, backing->refCount.loadRelaxed());
-    if (backing->refCount.deref()) {
+    // QAtomicInt::deref() returns true while references remain; only the
+    // last view to go away (false) owns the deletion.
+    if (!backing->refCount.deref()) {
         delete backing;
-    } else {
-        fprintf(stderr, "[TILEVIEW] delete backing=%p\n", info);
     }
 }
 
@@ -3942,8 +3939,6 @@ QRectF gpuStrokeInkBounds(const VectorStroke& stroke, qreal zoom, qreal dpr)
 
 void DocumentViewport::clearGpuTiles()
 {
-    fprintf(stderr, "[TILEVIEW] clearGpuTiles tiles=%d layers=%d\n",
-            int(m_gpuTiles.size()), int(m_gpuFrameLayers.size()));
     m_gpuTiles.clear();
     m_gpuContentPendingRegion = QRegion();
     m_gpuTileContentActive = false;
@@ -4269,7 +4264,6 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
             SharedTileRaster* sharedRaster = nullptr;
             const int groupBpl = groupImage.bytesPerLine();
             uchar* const groupBits = groupImage.bits();
-            int viewIdx = 0;
             for (int pi : group) {
                 TilePlan& plan = plans[pi];
                 QImage tileImage;
@@ -4287,23 +4281,22 @@ QVector<GpuBackgroundLayer> DocumentViewport::buildGpuTileLayers(qreal dpr)
                         || slice.right() >= gx || slice.bottom() >= gy) {
                         continue;
                     }
+                    // Zero-copy view: the tile's pixels are rows of the group
+                    // raster at the slice offset. Painting on the view later
+                    // (incremental commit/patch) triggers Qt's copy-on-write
+                    // detach, so sibling tiles and in-flight texture uploads
+                    // keep seeing the untouched group raster.
                     if (!sharedRaster) {
                         sharedRaster = new SharedTileRaster;
                         sharedRaster->image = groupImage;
                         sharedRaster->bytes = groupImage.sizeInBytes();
-                        fprintf(stderr, "[TILEVIEW] new backing=%p %dx%d bpl=%d\n",
-                                (void*)sharedRaster, gx, gy, groupBpl);
                     }
                     sharedRaster->refCount.ref();
-                    int rc = sharedRaster->refCount.loadRelaxed();
                     tileImage = QImage(groupBits + qsizetype(offY) * groupBpl
                                            + qsizetype(offX) * 4,
                                        plan.pxW, plan.pxH, groupBpl,
                                        QImage::Format_ARGB32_Premultiplied,
                                        &releaseSharedTileRaster, sharedRaster);
-                    fprintf(stderr, "[TILEVIEW] view %d backing=%p ref=%d %dx%d @%d,%d null=%d\n",
-                            viewIdx++, (void*)sharedRaster, rc, plan.pxW, plan.pxH,
-                            offX, offY, int(tileImage.isNull()));
                     rasterKey = sharedRaster;
                     rasterBytes = sharedRaster->bytes;
                 }

@@ -1722,10 +1722,6 @@ elseif(UNIX)
     target_link_libraries(speedynote ${PLATFORM_LIBS})
 endif()
 
-if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT OHOS)
-    target_link_options(speedynote PRIVATE "-rdynamic")
-endif()
-
 # ============================================================================
 # Install Targets
 # ============================================================================
