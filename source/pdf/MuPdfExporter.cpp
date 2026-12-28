@@ -30,10 +30,13 @@
 
 #include <algorithm> // for std::sort
 #include <cmath>     // for cosf, sinf, M_PI
+#include <condition_variable> // background page-stream compression queue
 #include <cstdio>    // for fprintf in benchmark-only export diagnostics
 #include <cstring>   // for memcpy/strlen in the fast PDF content writer
+#include <deque>     // background task queue (stable element references)
 #include <functional> // OUT2: std::function for the outline export-index resolver
 #include <map>       // for ExtGState alpha cache
+#include <mutex>     // background page-stream compression queue
 #include <thread>    // parallel page-stream pre-compression
 #include <unordered_map> // OUT2: notebook-page -> export-index lookup
 #include <vector>    // for content stream tokenizer
@@ -1020,7 +1023,19 @@ PdfExportResult MuPdfExporter::exportPdf(const PdfExportOptions& options)
     QElapsedTimer pagesTimer;
     if (g_pdfExportDiag.enabled) pagesTimer.start();
     int total = static_cast<int>(pageIndices.size());
+    constexpr int kPageJsonPrewarmChunk = 6;
     for (int i = 0; i < total; ++i) {
+        // Parse the JSON of upcoming not-yet-loaded pages in parallel so the
+        // lazy page() call below does not pay for JSON parsing on this thread.
+        if (i % kPageJsonPrewarmChunk == 0) {
+            QVector<int> upcoming;
+            const int end = qMin(total, i + kPageJsonPrewarmChunk * 2);
+            upcoming.reserve(end - i);
+            for (int k = i; k < end; ++k) {
+                upcoming.append(pageIndices[k]);
+            }
+            m_document->prewarmPageJson(upcoming);
+        }
         if (m_cancelled.load()) {
             result.errorMessage = tr("Export cancelled");
             streamCompressor.finish();

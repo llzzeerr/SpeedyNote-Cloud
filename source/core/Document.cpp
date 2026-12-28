@@ -13,6 +13,8 @@
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <cstdio>
+#include <thread>
+#include <vector>
 #include <QImageReader>
 #include <QRegularExpression>
 #include "../platform/BundleFile.h"
@@ -1635,6 +1637,69 @@ void Document::setPageSize(int index, const QSizeF& size)
     markModified();
 }
 
+void Document::prewarmPageJson(const QVector<int>& indices)
+{
+    if (m_bundlePath.isEmpty() || indices.isEmpty()) {
+        return;
+    }
+    struct Job {
+        QString uuid;
+        QString path;
+    };
+    QVector<Job> jobs;
+    jobs.reserve(indices.size());
+    for (int index : indices) {
+        if (index < 0 || index >= m_pageOrder.size()) continue;
+        const QString uuid = m_pageOrder[index];
+        if (m_loadedPages.find(uuid) != m_loadedPages.end()) continue;
+        if (m_preparsedPageJson.contains(uuid)) continue;
+        const QString path = m_bundlePath + "/pages/" + uuid + ".json";
+        if (!QFileInfo::exists(path)) continue;  // pristine PDF page / missing
+        jobs.append(Job{uuid, path});
+    }
+    if (jobs.isEmpty()) {
+        return;
+    }
+
+    QVector<QJsonObject> parsed(jobs.size());
+    QVector<bool> ok(jobs.size(), false);
+    const int hw = qMax(1, int(std::thread::hardware_concurrency()));
+    const int threads = qMin(qBound(1, hw, 4), int(jobs.size()));
+    auto runSlice = [&jobs, &parsed, &ok, threads](int tid) {
+        for (int k = tid; k < jobs.size(); k += threads) {
+            QFile file(jobs[k].path);
+            if (!file.open(QIODevice::ReadOnly)) continue;
+            QJsonParseError parseError;
+            const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+            if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
+                parsed[k] = doc.object();
+                ok[k] = true;
+            }
+        }
+    };
+    if (threads <= 1) {
+        runSlice(0);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(size_t(threads - 1));
+        int started = 1;
+        try {
+            for (; started < threads; ++started) {
+                workers.emplace_back(runSlice, started);
+            }
+        } catch (...) {
+            // Thread creation failed: finish remaining slices inline.
+        }
+        runSlice(0);
+        for (std::thread& worker : workers) worker.join();
+    }
+    for (int k = 0; k < jobs.size(); ++k) {
+        if (ok[k]) {
+            m_preparsedPageJson.insert(jobs[k].uuid, parsed[k]);
+        }
+    }
+}
+
 bool Document::loadPageFromDisk(int index) const
 {
     if (m_bundlePath.isEmpty()) {
@@ -1648,57 +1713,6 @@ bool Document::loadPageFromDisk(int index) const
     QString uuid = m_pageOrder[index];
     QString pagePath = m_bundlePath + "/pages/" + uuid + ".json";
     
-    QFile file(pagePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        // File doesn't exist - check if we can synthesize a pristine PDF page
-        auto pdfIt = m_pagePdfIndex.find(uuid);
-        if (pdfIt != m_pagePdfIndex.end()) {
-            // Synthesize pristine PDF page from manifest metadata
-            auto page = std::make_unique<Page>();
-            page->uuid = uuid;
-            page->pageIndex = index;
-            page->backgroundType = Page::BackgroundType::PDF;
-            page->pdfPageNumber = pdfIt->second;
-            // Resolve the page's PDF source (empty = primary).
-            auto srcIt = m_pagePdfSource.find(uuid);
-            const QString pageSourceId = (srcIt != m_pagePdfSource.end()) ? srcIt->second : QString();
-            page->pdfSourceId = pageSourceId;
-            
-            // Get size from metadata
-            auto sizeIt = m_pageMetadata.find(uuid);
-            if (sizeIt != m_pageMetadata.end()) {
-                page->size = sizeIt->second;
-            } else {
-                // Fallback to PDF page size if available (from the page's own source).
-                // Bounds-check against the provider using the resolved (mini-PDF) index,
-                // since bundled sources remap the original page number.
-                const int providerPage = resolveSourcePageIndex(pageSourceId, pdfIt->second);
-                if (providerPage >= 0 && providerPage < pdfPageCount(pageSourceId)) {
-                    QSizeF pdfSize = pdfPageSize(pageSourceId, pdfIt->second);
-                    qreal scale = 96.0 / 72.0;  // PDF points to 96 dpi
-                    page->size = QSizeF(pdfSize.width() * scale, pdfSize.height() * scale);
-                }
-            }
-            
-            // Apply document defaults for colors/spacing
-            page->backgroundColor = defaultBackgroundColor;
-            page->gridColor = defaultGridColor;
-            page->gridSpacing = defaultGridSpacing;
-            page->lineSpacing = defaultLineSpacing;
-            
-            m_loadedPages[uuid] = std::move(page);
-            
-#ifdef SPEEDYNOTE_DEBUG
-            qDebug() << "Synthesized pristine PDF page" << index << "(" << uuid.left(8) << ")";
-#endif
-            return true;
-        }
-        
-        // Not a PDF page and file doesn't exist - actual error
-        qWarning() << "Cannot load page: file not found" << pagePath;
-        return false;
-    }
-    
     const bool benchDiag = qEnvironmentVariableIsSet("SPEEDYNOTE_BENCH_DIAG");
     QElapsedTimer benchTimer;
     if (benchDiag) benchTimer.start();
@@ -1709,20 +1723,84 @@ bool Document::loadPageFromDisk(int index) const
         return ms;
     };
 
-    QByteArray data = file.readAll();
-    file.close();
-    const double readMs = benchMark();
-    const int rawBytes = data.size();
-    
-    QJsonParseError parseError;
-    QJsonDocument jsonDoc = QJsonDocument::fromJson(data, &parseError);
-    const double parseMs = benchMark();
-    if (parseError.error != QJsonParseError::NoError) {
-        qWarning() << "Cannot load page: JSON parse error" << parseError.errorString();
-        return false;
+    // JSON parsed ahead of time by prewarmPageJson() skips file read + parse.
+    QJsonObject pageJsonObject;
+    double readMs = 0.0;
+    double parseMs = 0.0;
+    int rawBytes = 0;
+    auto cachedJson = m_preparsedPageJson.find(uuid);
+    if (cachedJson != m_preparsedPageJson.end()) {
+        pageJsonObject = cachedJson.value();
+        m_preparsedPageJson.erase(cachedJson);
+        benchMark();
+    } else {
+        QFile file(pagePath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            // File doesn't exist - check if we can synthesize a pristine PDF page
+            auto pdfIt = m_pagePdfIndex.find(uuid);
+            if (pdfIt != m_pagePdfIndex.end()) {
+                // Synthesize pristine PDF page from manifest metadata
+                auto page = std::make_unique<Page>();
+                page->uuid = uuid;
+                page->pageIndex = index;
+                page->backgroundType = Page::BackgroundType::PDF;
+                page->pdfPageNumber = pdfIt->second;
+                // Resolve the page's PDF source (empty = primary).
+                auto srcIt = m_pagePdfSource.find(uuid);
+                const QString pageSourceId = (srcIt != m_pagePdfSource.end()) ? srcIt->second : QString();
+                page->pdfSourceId = pageSourceId;
+                
+                // Get size from metadata
+                auto sizeIt = m_pageMetadata.find(uuid);
+                if (sizeIt != m_pageMetadata.end()) {
+                    page->size = sizeIt->second;
+                } else {
+                    // Fallback to PDF page size if available (from the page's own source).
+                    // Bounds-check against the provider using the resolved (mini-PDF) index,
+                    // since bundled sources remap the original page number.
+                    const int providerPage = resolveSourcePageIndex(pageSourceId, pdfIt->second);
+                    if (providerPage >= 0 && providerPage < pdfPageCount(pageSourceId)) {
+                        QSizeF pdfSize = pdfPageSize(pageSourceId, pdfIt->second);
+                        qreal scale = 96.0 / 72.0;  // PDF points to 96 dpi
+                        page->size = QSizeF(pdfSize.width() * scale, pdfSize.height() * scale);
+                    }
+                }
+                
+                // Apply document defaults for colors/spacing
+                page->backgroundColor = defaultBackgroundColor;
+                page->gridColor = defaultGridColor;
+                page->gridSpacing = defaultGridSpacing;
+                page->lineSpacing = defaultLineSpacing;
+                
+                m_loadedPages[uuid] = std::move(page);
+                
+#ifdef SPEEDYNOTE_DEBUG
+                qDebug() << "Synthesized pristine PDF page" << index << "(" << uuid.left(8) << ")";
+#endif
+                return true;
+            }
+            
+            // Not a PDF page and file doesn't exist - actual error
+            qWarning() << "Cannot load page: file not found" << pagePath;
+            return false;
+        }
+        
+        QByteArray data = file.readAll();
+        file.close();
+        readMs = benchMark();
+        rawBytes = data.size();
+        
+        QJsonParseError parseError;
+        QJsonDocument jsonDoc = QJsonDocument::fromJson(data, &parseError);
+        parseMs = benchMark();
+        if (parseError.error != QJsonParseError::NoError) {
+            qWarning() << "Cannot load page: JSON parse error" << parseError.errorString();
+            return false;
+        }
+        pageJsonObject = jsonDoc.object();
     }
     
-    auto page = Page::fromJson(jsonDoc.object());
+    auto page = Page::fromJson(pageJsonObject);
     const double buildMs = benchMark();
     if (!page) {
         qWarning() << "Cannot load page: Page::fromJson failed";
