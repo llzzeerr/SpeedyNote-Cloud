@@ -5790,6 +5790,14 @@ private:
     QVector<QString> appendStrokeIntoGpuTiles(Page* page, int pageIndex,
                                               const VectorStroke& stroke,
                                               quint64 expectedRevision);
+    /// Re-render a page-local region into the cached tiles that cover it.
+    /// Used after a deletion/modification when the tile pixels inside the
+    /// region can be regenerated from the current page content; returns the
+    /// hash keys of patched entries so the caller can stamp their revision.
+    QVector<QString> patchGpuTilesWithPageContent(Page* page, int pageIndex,
+                                                  const QRectF& pageLocalRegion,
+                                                  quint64 expectedRevision);
+    void markGpuAwareSegDirty(const UndoAction::StrokeSegment& seg);
 
     QQuickWidget* m_gpuCanvas = nullptr;
     GpuBackgroundItem* m_gpuItem = nullptr;

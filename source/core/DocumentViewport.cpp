@@ -3838,6 +3838,27 @@ constexpr int kGpuTileScaleQuantization = 1000;
 constexpr int kMaxGpuTileCacheEntries = 96;
 constexpr qreal kGpuTileMinScale = 0.05;
 constexpr qreal kGpuTileMaxScale = 64.0;
+
+// Tight page-local bounds of a stroke's rendered ink. The stored boundingBox
+// pads the centre line by baseThickness*2 for culling, which is far wider than
+// the actual ribbon; dirtying the real ink (plus an antialias margin) keeps a
+// commit, erase or undo from touching neighbouring tiles.
+QRectF gpuStrokeInkBounds(const VectorStroke& stroke, qreal zoom, qreal dpr)
+{
+    if (stroke.points.isEmpty()) {
+        return QRectF();
+    }
+    QRectF bounds = stroke.boundingBox;
+    const qreal overPad = stroke.baseThickness * 2.0;
+    bounds.adjust(overPad, overPad, -overPad, -overPad);
+    // Antialiasing (and Catmull-Rom overshoot) spills by a couple of device
+    // pixels, which is a zoom-dependent distance in page units. Keep a floor
+    // so the rect never collapses at high zoom.
+    const qreal scale = qMax(qreal(0.05), zoom * (dpr > 0.0 ? dpr : 1.0));
+    const qreal edgePad = qMax(qreal(2.0), qreal(2.5) / scale);
+    const qreal inkPad = stroke.maxHalfWidth() + edgePad;
+    return bounds.adjusted(-inkPad, -inkPad, inkPad, inkPad);
+}
 }
 
 void DocumentViewport::clearGpuTiles()
@@ -4176,6 +4197,113 @@ QVector<QString> DocumentViewport::appendStrokeIntoGpuTiles(Page* page, int page
 
         // New key so the Qt Quick item uploads the updated pixels; the old
         // texture for this tile group is dropped by GpuBackgroundItem.
+        entry.textureKey = QStringLiteral("tile:%1:%2")
+            .arg(entry.structuralKey).arg(++m_gpuTileVersionSerial);
+        patched.append(it.key());
+    }
+    return patched;
+}
+
+QVector<QString> DocumentViewport::patchGpuTilesWithPageContent(
+    Page* page, int pageIndex, const QRectF& pageLocalRegion,
+    quint64 expectedRevision)
+{
+    QVector<QString> patched;
+    if (!page || !m_document || m_document->isEdgeless()
+        || pageLocalRegion.isEmpty()) {
+        return patched;
+    }
+    if (!gpuTileContentUsable() || page->gpuDirtyAll) {
+        return patched;
+    }
+    const qreal baseDpr = gpuPixelRatio();
+    const qreal effectiveScale = qBound(kGpuTileMinScale,
+                                        (baseDpr > 0.0 ? baseDpr : devicePixelRatioF())
+                                            * m_zoomLevel,
+                                        kGpuTileMaxScale);
+    const int currentScaleKey = qMax(1, qRound(effectiveScale
+                                               * qreal(kGpuTileScaleQuantization)));
+    const QRectF pageLocal(0.0, 0.0, page->size.width(), page->size.height());
+
+    for (auto it = m_gpuTiles.begin(); it != m_gpuTiles.end(); ++it) {
+        GpuTileEntry& entry = it.value();
+        if (entry.pageIndex != pageIndex || entry.scaleKey != currentScaleKey
+            || entry.documentGeneration != m_documentGeneration
+            || entry.darkMode != m_isDarkMode
+            || entry.pageRevision != expectedRevision
+            || entry.image.isNull() || entry.structuralKey.isEmpty()
+            || entry.pageLocalRect.isEmpty()
+            || !entry.pageLocalRect.intersects(pageLocalRegion)) {
+            continue;
+        }
+        const qreal tileScale = qreal(entry.scaleKey)
+            / qreal(kGpuTileScaleQuantization);
+        if (tileScale <= 0.0) {
+            continue;
+        }
+        const qreal tileLogical = qMin(qreal(256.0),
+                                       qreal(kGpuTilePixels) / tileScale);
+        const int col = qRound(entry.pageLocalRect.x() / tileLogical);
+        const int row = qRound(entry.pageLocalRect.y() / tileLogical);
+        const QRectF gridRect(col * tileLogical, row * tileLogical,
+                              tileLogical, tileLogical);
+        if (entry.pageLocalRect != gridRect.intersected(pageLocal)
+            || entry.structuralKey
+                != gpuTileStructuralKey(page, pageIndex, col, row,
+                                        entry.scaleKey)) {
+            continue;
+        }
+
+        const QRectF tileRect = entry.pageLocalRect;
+        const int imgW = entry.image.width();
+        const int imgH = entry.image.height();
+        if (imgW <= 0 || imgH <= 0) {
+            continue;
+        }
+        const QRectF sub = pageLocalRegion.intersected(tileRect);
+        if (sub.isEmpty()) {
+            continue;
+        }
+        // Snap to whole tile pixels with a small safety margin. Clearing and
+        // redrawing a pixel-aligned sub-rect produces the same pixels a full
+        // tile raster would, so untouched border pixels stay seamless.
+        int x0 = qFloor((sub.left() - tileRect.left()) * tileScale) - 2;
+        int y0 = qFloor((sub.top() - tileRect.top()) * tileScale) - 2;
+        int x1 = qCeil((sub.right() - tileRect.left()) * tileScale) + 2;
+        int y1 = qCeil((sub.bottom() - tileRect.top()) * tileScale) + 2;
+        x0 = qBound(0, x0, imgW);
+        y0 = qBound(0, y0, imgH);
+        x1 = qBound(x0, x1, imgW);
+        y1 = qBound(y0, y1, imgH);
+        if (x1 <= x0 || y1 <= y0) {
+            continue;
+        }
+        const QRectF snapped(tileRect.left() + qreal(x0) / tileScale,
+                             tileRect.top() + qreal(y0) / tileScale,
+                             qreal(x1 - x0) / tileScale,
+                             qreal(y1 - y0) / tileScale);
+
+        QPainter painter(&entry.image);
+        if (!painter.isActive()) {
+            continue;
+        }
+        // Clear the exact device-pixel rect first (aliased clear avoids
+        // bleeding into neighbouring rows/columns), then replay all page
+        // content clipped to the same device rect from bottom to top. Setting
+        // the clip before the scale transform keeps its edges exactly on the
+        // cleared pixels so nothing outside is composited twice.
+        const QRect patchPx(x0, y0, x1 - x0, y1 - y0);
+        painter.setCompositionMode(QPainter::CompositionMode_Clear);
+        painter.fillRect(patchPx, Qt::transparent);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        painter.setClipRect(patchPx);
+        painter.scale(tileScale, tileScale);
+        painter.translate(-tileRect.x(), -tileRect.y());
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        renderGpuTileContentInto(painter, page, pageIndex, snapped);
+        painter.end();
+
         entry.textureKey = QStringLiteral("tile:%1:%2")
             .arg(entry.structuralKey).arg(++m_gpuTileVersionSerial);
         patched.append(it.key());
@@ -8677,10 +8805,9 @@ void DocumentViewport::finishStroke()
             layer->addStroke(m_currentStroke);
             
             // Mark page dirty for lazy save (BUG FIX: was missing, causing strokes to not save).
-            // Report the stroke bounds so GPU tiles rebuild only the tiles it touches.
-            QRectF strokeDirty = m_currentStroke.boundingBox;
-            const qreal strokePad = m_currentStroke.baseThickness * 2.0 + 8.0;
-            strokeDirty.adjust(-strokePad, -strokePad, strokePad, strokePad);
+            // Report the actual ink bounds so GPU tiles only rebuild tiles the
+            // stroke touches.
+            const QRectF strokeDirty = gpuStrokeInkBounds(m_currentStroke, m_zoomLevel, devicePixelRatioF());
 
             // Paint the new stroke straight into cached GPU tiles when it is
             // the topmost element on the page; the tile builder then reuses
@@ -9050,9 +9177,7 @@ void DocumentViewport::createStraightLineStroke(const QPointF& start, const QPoi
         layer->addStroke(stroke);
         
         // Mark page dirty for lazy save (BUG FIX: was missing)
-        QRectF strokeDirty = stroke.boundingBox;
-        const qreal strokePad = stroke.baseThickness * 2.0 + 8.0;
-        strokeDirty.adjust(-strokePad, -strokePad, strokePad, strokePad);
+        const QRectF strokeDirty = gpuStrokeInkBounds(stroke, m_zoomLevel, devicePixelRatioF());
         const QVector<QString> patchedTiles = appendStrokeIntoGpuTiles(
             page, m_straightLinePageIndex, stroke, previousRevision);
         m_document->markPageDirtyRect(m_straightLinePageIndex, strokeDirty);
@@ -20650,8 +20775,11 @@ QRectF DocumentViewport::docRectToViewportRect(const QRectF& docRect, qreal padP
 
 QRectF DocumentViewport::removedStrokeViewportRect(const VectorStroke& stroke, int pageIndex) const
 {
-    // Strokes are stored page-local; shift to document space first.
-    return docRectToViewportRect(stroke.boundingBox.translated(pagePosition(pageIndex)));
+    // Strokes are stored page-local; shift to document space first. Use the
+    // tight ink bounds instead of the loose culling box so the repaint region
+    // only covers pixels the stroke could actually have touched.
+    return docRectToViewportRect(gpuStrokeInkBounds(stroke, m_zoomLevel, devicePixelRatioF())
+                                     .translated(pagePosition(pageIndex)));
 }
 
 void DocumentViewport::eraseAt(const PointerEvent& pe)
@@ -20720,27 +20848,38 @@ void DocumentViewport::eraseAt(const PointerEvent& pe)
     }
     
     // Remove strokes
+    const quint64 previousRevision = page->contentRevision;
     for (const QString& id : hitIds) {
         layer->removeStroke(id);
     }
     
     // Stroke cache is incrementally patched by removeStroke()
     
-    // Mark page dirty for lazy save (BUG FIX: was missing). Include the erased
-    // strokes' own bounds (not just the cursor disc) so GPU tiles rebuild
-    // exactly the regions whose ink disappeared.
+    // Mark page dirty for lazy save (BUG FIX: was missing). Report the erased
+    // strokes' actual ink bounds so GPU tiles re-render only the regions whose
+    // ink disappeared; cached tiles covering the ink are patched in place.
     if (!removedStrokes.isEmpty()) {
-        QRectF eraseDirty;
+        QRectF eraseInk;
         for (const VectorStroke& removed : removedStrokes) {
-            eraseDirty = eraseDirty.isNull()
-                ? removed.boundingBox : eraseDirty.united(removed.boundingBox);
+            const QRectF ink = gpuStrokeInkBounds(removed, m_zoomLevel, devicePixelRatioF());
+            if (ink.isEmpty()) {
+                continue;
+            }
+            eraseInk = eraseInk.isNull() ? ink : eraseInk.united(ink);
         }
-        const QPointF hitPt = pe.pageHit.pagePoint;
-        eraseDirty = eraseDirty.united(
-            QRectF(hitPt.x() - radius, hitPt.y() - radius,
-                   radius * 2.0, radius * 2.0));
-        eraseDirty.adjust(-4.0, -4.0, 4.0, 4.0);
-        m_document->markPageDirtyRect(pe.pageHit.pageIndex, eraseDirty);
+        if (eraseInk.isEmpty()) {
+            m_document->markPageDirty(pe.pageHit.pageIndex);
+        } else {
+            const QVector<QString> patchedTiles = patchGpuTilesWithPageContent(
+                page, pe.pageHit.pageIndex, eraseInk, previousRevision);
+            m_document->markPageDirtyRect(pe.pageHit.pageIndex, eraseInk);
+            for (const QString& tileKey : patchedTiles) {
+                auto tileIt = m_gpuTiles.find(tileKey);
+                if (tileIt != m_gpuTiles.end()) {
+                    tileIt->pageRevision = page->contentRevision;
+                }
+            }
+        }
     }
     
     // Push undo action
@@ -20826,6 +20965,15 @@ void DocumentViewport::erasePartialAt(const PointerEvent& pe)
     QVector<QRectF> dirtyDocRects;      ///< Per-stroke changed regions, document coords
     QVector<EraserTarget> cutTargets;
 
+    Page* pagedPatchPage = nullptr;
+    quint64 previousRevision = 0;
+    if (!edgeless && pageIndex >= 0) {
+        pagedPatchPage = m_document->page(pageIndex);
+        if (pagedPatchPage) {
+            previousRevision = pagedPatchPage->contentRevision;
+        }
+    }
+
     for (const EraserTarget& target : targets) {
         VectorLayer* layer = target.container->layer(target.layerIndex);
         if (!layer || layer->locked || layer->isEmpty()) continue;
@@ -20870,12 +21018,26 @@ void DocumentViewport::erasePartialAt(const PointerEvent& pe)
     if (!m_document->isEdgeless() && pageIndex >= 0) {
         const QPointF origin = pagePosition(pageIndex);
         for (const QRectF& docRect : dirtyDocRects) {
-            const QRectF local = docRect.translated(-origin).adjusted(-4.0, -4.0, 4.0, 4.0);
+            const QRectF local = docRect.translated(-origin).adjusted(-2.0, -2.0, 2.0, 2.0);
             pagedDirtyLocal = pagedDirtyLocal.isNull()
                 ? local : pagedDirtyLocal.united(local);
         }
     }
+    QVector<QString> patchedTiles;
+    if (pagedPatchPage && !pagedDirtyLocal.isEmpty()) {
+        patchedTiles = patchGpuTilesWithPageContent(pagedPatchPage, pageIndex,
+                                                    pagedDirtyLocal,
+                                                    previousRevision);
+    }
     finishEraserCuts(cutTargets, pagedDirtyLocal.isNull() ? nullptr : &pagedDirtyLocal);
+    if (pagedPatchPage && !patchedTiles.isEmpty()) {
+        for (const QString& tileKey : patchedTiles) {
+            auto tileIt = m_gpuTiles.find(tileKey);
+            if (tileIt != m_gpuTiles.end()) {
+                tileIt->pageRevision = pagedPatchPage->contentRevision;
+            }
+        }
+    }
     // One undo entry per pass comes from the snapshot diff in
     // commitEraserGesture(); recording each move here would bury the history
     // (and, because the cuts chain, restore a half-cut state).
@@ -22083,15 +22245,37 @@ static void restoreStroke(VectorLayer* layer, const UndoAction::StrokeSegment& s
     }
 }
 
-static void markSegDirty(Document* doc, const UndoAction::StrokeSegment& seg)
+void DocumentViewport::markGpuAwareSegDirty(const UndoAction::StrokeSegment& seg)
 {
-    if (doc->isEdgeless()) {
-        doc->markTileDirty(seg.tileCoord);
-    } else {
-        QRectF dirty = seg.stroke.boundingBox;
-        const qreal pad = seg.stroke.baseThickness * 2.0 + 8.0;
-        dirty.adjust(-pad, -pad, pad, pad);
-        doc->markPageDirtyRect(seg.pageIndex, dirty);
+    if (!m_document) {
+        return;
+    }
+    if (m_document->isEdgeless()) {
+        m_document->markTileDirty(seg.tileCoord);
+        return;
+    }
+    const QRectF dirty = gpuStrokeInkBounds(seg.stroke, m_zoomLevel, devicePixelRatioF());
+    if (dirty.isEmpty()) {
+        m_document->markPageDirty(seg.pageIndex);
+        return;
+    }
+    QVector<QString> patched;
+    Page* page = nullptr;
+    if (gpuTileContentUsable() && visiblePages().contains(seg.pageIndex)) {
+        page = m_document->page(seg.pageIndex);
+        if (page && !page->gpuDirtyAll) {
+            patched = patchGpuTilesWithPageContent(page, seg.pageIndex, dirty,
+                                                   page->contentRevision);
+        }
+    }
+    m_document->markPageDirtyRect(seg.pageIndex, dirty);
+    if (page && !patched.isEmpty()) {
+        for (const QString& tileKey : patched) {
+            auto tileIt = m_gpuTiles.find(tileKey);
+            if (tileIt != m_gpuTiles.end()) {
+                tileIt->pageRevision = page->contentRevision;
+            }
+        }
     }
 }
 
@@ -22551,7 +22735,7 @@ void DocumentViewport::undo()
             if (!c) continue;
             VectorLayer* layer = c->layer(segmentLayerIndex(action, seg));
             if (layer) layer->removeStroke(seg.stroke.id);
-            markSegDirty(m_document, seg);
+            markGpuAwareSegDirty(seg);
             tryRemoveEmptyTile(m_document, seg);
         }
         // Restore removed strokes (at their old draw-order slot when recorded)
@@ -22563,7 +22747,7 @@ void DocumentViewport::undo()
                 c->addLayer(QString("Layer %1").arg(c->layerCount() + 1));
             VectorLayer* layer = c->layer(layerIndex);
             if (layer) restoreStroke(layer, seg);
-            markSegDirty(m_document, seg);
+            markGpuAwareSegDirty(seg);
         }
     } else if (action.type == UndoAction::RecolorStrokes) {
         // In-place restore of each stroke's OLD color (the snapshot in
@@ -22581,7 +22765,7 @@ void DocumentViewport::undo()
                 }
             }
             layer->invalidateStrokeCache();
-            markSegDirty(m_document, seg);
+            markGpuAwareSegDirty(seg);
         }
         // Keep the lasso selection overlay in sync with the layer. The
         // recolor flow intentionally leaves the selection alive (so the user
@@ -22620,13 +22804,13 @@ void DocumentViewport::undo()
             switch (action.type) {
                 case UndoAction::AddStroke:
                     layer->removeStroke(seg.stroke.id);
-                    markSegDirty(m_document, seg);
+                    markGpuAwareSegDirty(seg);
                     tryRemoveEmptyTile(m_document, seg);
                     break;
                 case UndoAction::RemoveStroke:
                 case UndoAction::RemoveMultiple:
                     layer->addStroke(seg.stroke);
-                    markSegDirty(m_document, seg);
+                    markGpuAwareSegDirty(seg);
                     break;
                 default: break;
             }
@@ -23026,7 +23210,7 @@ void DocumentViewport::redo()
             if (!c) continue;
             VectorLayer* layer = c->layer(segmentLayerIndex(action, seg));
             if (layer) layer->removeStroke(seg.stroke.id);
-            markSegDirty(m_document, seg);
+            markGpuAwareSegDirty(seg);
             tryRemoveEmptyTile(m_document, seg);
         }
         // Add transformed strokes (redo the add), at their recorded slot if any
@@ -23038,7 +23222,7 @@ void DocumentViewport::redo()
                 c->addLayer(QString("Layer %1").arg(c->layerCount() + 1));
             VectorLayer* layer = c->layer(layerIndex);
             if (layer) restoreStroke(layer, seg);
-            markSegDirty(m_document, seg);
+            markGpuAwareSegDirty(seg);
         }
     } else if (action.type == UndoAction::RecolorStrokes) {
         // In-place re-apply of the stored target color, preserving each
@@ -23061,7 +23245,7 @@ void DocumentViewport::redo()
                 }
             }
             layer->invalidateStrokeCache();
-            markSegDirty(m_document, seg);
+            markGpuAwareSegDirty(seg);
         }
         // Mirror the layer patch into the lasso selection overlay (see undo()
         // for the full rationale). Single colour source here, alpha kept per-
@@ -23095,12 +23279,12 @@ void DocumentViewport::redo()
             switch (action.type) {
                 case UndoAction::AddStroke:
                     layer->addStroke(seg.stroke);
-                    markSegDirty(m_document, seg);
+                    markGpuAwareSegDirty(seg);
                     break;
                 case UndoAction::RemoveStroke:
                 case UndoAction::RemoveMultiple:
                     layer->removeStroke(seg.stroke.id);
-                    markSegDirty(m_document, seg);
+                    markGpuAwareSegDirty(seg);
                     tryRemoveEmptyTile(m_document, seg);
                     break;
                 default: break;
