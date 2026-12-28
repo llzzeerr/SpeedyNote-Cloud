@@ -94,6 +94,19 @@ QString unquoteEtag(QString etag)
     return etag;
 }
 
+qint64 parseHttpDateMs(const QString& modified)
+{
+    if (modified.isEmpty()) {
+        return 0;
+    }
+    QDateTime dt = QDateTime::fromString(modified, Qt::RFC2822Date);
+    if (!dt.isValid()) {
+        dt = QLocale::c().toDateTime(modified,
+                                     QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"));
+    }
+    return dt.isValid() ? dt.toUTC().toMSecsSinceEpoch() : 0;
+}
+
 }  // namespace
 
 WebDavClient::WebDavClient(QObject* parent)
@@ -662,6 +675,33 @@ void WebDavClient::uploadFile(const QString& relPath, const QString& localPath,
     send(Method::Put, urlFor(relPath, false), QByteArray(), localPath, progress, nullptr,
          [done](QNetworkReply*, bool ok, const QString& error, int status) {
              done(ok, error, status);
+         });
+}
+
+void WebDavClient::uploadFile(const QString& relPath, const QString& localPath,
+                              ProgressFn progress,
+                              std::function<void(const UploadResult&)> done)
+{
+    QFileInfo info(localPath);
+    if (!info.exists() || !info.isFile()) {
+        UploadResult result;
+        result.error = tr("Local file is missing: %1").arg(localPath);
+        done(result);
+        return;
+    }
+
+    send(Method::Put, urlFor(relPath, false), QByteArray(), localPath, progress, nullptr,
+         [done](QNetworkReply* reply, bool ok, const QString& error, int status) {
+             UploadResult result;
+             result.ok = ok;
+             result.error = error;
+             result.status = status;
+             if (reply) {
+                 result.etag = unquoteEtag(QString::fromLatin1(reply->rawHeader("ETag")));
+                 result.mtimeMs = parseHttpDateMs(
+                     QString::fromLatin1(reply->rawHeader("Last-Modified")));
+             }
+             done(result);
          });
 }
 

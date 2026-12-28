@@ -140,6 +140,12 @@ public:
     // === Fault injection ===
 
     void failNextPut(const QString& relPath) { m_failPut.insert(normalize(relPath)); }
+    /// Answer the next PUT for @p relPath with a specific HTTP status (e.g.
+    /// 429 or 503), so throttling behaviour can be tested.
+    void failNextPutWithStatus(const QString& relPath, int status)
+    {
+        m_failPutStatus.insert(normalize(relPath), status);
+    }
     void failNextDelete(const QString& relPath) { m_failDelete.insert(normalize(relPath)); }
 
     /// Answer the next request with 302 to @p url.
@@ -156,8 +162,16 @@ public:
     void setResponseDelayMs(int delayMs) { m_delayMs = delayMs; }
     /// MKCOL requests that actually tried to create a collection.
     int mkcolCount() const { return m_mkcolCount; }
+    /// PROPFIND requests served.
+    int propfindCount() const { return m_propfindCount; }
     /// Zero the counters so a benchmark can measure one phase at a time.
-    void resetCounters() { m_requestCount = 0; m_mkcolCount = 0; m_peakConcurrent = 0; }
+    void resetCounters()
+    {
+        m_requestCount = 0;
+        m_mkcolCount = 0;
+        m_propfindCount = 0;
+        m_peakConcurrent = 0;
+    }
 
 private:
     struct Node {
@@ -284,7 +298,9 @@ private:
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 409: return "Conflict";
+        case 429: return "Too Many Requests";
         case 500: return "Internal Server Error";
+        case 503: return "Service Unavailable";
         default: return "Status";
         }
     }
@@ -473,6 +489,7 @@ private:
         }
 
         if (method == QLatin1String("PROPFIND")) {
+            ++m_propfindCount;
             const int depth = headers.value("depth", "1").toInt();
             auto it = m_nodes.constFind(relPath);
             if (it == m_nodes.constEnd()) {
@@ -513,13 +530,24 @@ private:
                 respond(socket, 500);
                 return;
             }
+            if (m_failPutStatus.contains(relPath)) {
+                respond(socket, m_failPutStatus.take(relPath));
+                return;
+            }
             const bool existed = m_nodes.contains(relPath) && !m_nodes.value(relPath).isDir;
             Node node;
             node.data = body;
             node.mtimeMs = QDateTime::currentMSecsSinceEpoch();
             node.etag = ++m_etagCounter;
             m_nodes.insert(relPath, node);
-            respond(socket, existed ? 204 : 201);
+            const QString stamp = QDateTime::fromMSecsSinceEpoch(node.mtimeMs)
+                                      .toUTC()
+                                      .toString(QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"));
+            // Real WebDAV servers return the new identity on PUT so clients do
+            // not need a follow-up PROPFIND.
+            respond(socket, existed ? 204 : 201, QByteArray(), QByteArray(),
+                    {{"ETag", QByteArray("\"") + QByteArray::number(node.etag) + QByteArray("\"")},
+                     {"Last-Modified", stamp.toUtf8()}});
             return;
         }
 
@@ -612,6 +640,7 @@ private:
     QHash<QTcpSocket*, Connection> m_connections;
     QStringList m_hostileHrefs;
     QSet<QString> m_failPut;
+    QHash<QString, int> m_failPutStatus;
     QSet<QString> m_failDelete;
     QUrl m_redirect;
     QString m_user;
@@ -620,6 +649,7 @@ private:
     int m_etagCounter = 0;
     int m_requestCount = 0;
     int m_mkcolCount = 0;
+    int m_propfindCount = 0;
     int m_delayMs = 0;
     int m_inFlight = 0;
     int m_peakConcurrent = 0;

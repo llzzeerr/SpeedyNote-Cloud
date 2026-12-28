@@ -1913,6 +1913,128 @@ inline bool testAutoSyncAfterSave()
     return ok;
 }
 
+inline bool testConcurrentNotebookPlans()
+{
+    qDebug() << "=== Integration: notebook plans run through one concurrent pool ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+    server.setResponseDelayMs(25);
+
+    const int count = 6;
+    for (int i = 0; i < count; ++i) {
+        const QString id = QStringLiteral("c%1-0000-0000-0000-%2")
+                               .arg(i, 7, 10, QLatin1Char('0'))
+                               .arg(i, 12, 10, QLatin1Char('0'));
+        const QString bundle = makeBundle(QStringLiteral("Parallel %1").arg(i), id);
+        if (!check(!bundle.isEmpty(), QStringLiteral("parallel bundle created"))) {
+            return false;
+        }
+    }
+
+    const RunResult first = runSync(configFor(server), Resolver(), 30000);
+    bool ok = check(first.summary.success,
+                    QStringLiteral("parallel upload succeeded: ") + first.summary.error);
+    ok &= check(first.summary.uploaded == count * 3,
+                QStringLiteral("all files uploaded: %1").arg(first.summary.uploaded));
+    // Several notebooks and their folders now share the pool, so more than one
+    // request per notebook batch is in flight at the same time.
+    ok &= check(server.peakConcurrentRequests() >= 5,
+                QStringLiteral("pool kept many requests in flight (peak %1)")
+                    .arg(server.peakConcurrentRequests()));
+
+    const RunResult second = runSync(configFor(server), Resolver(), 30000);
+    ok &= check(second.summary.success && second.summary.uploaded == 0
+                    && second.summary.downloaded == 0,
+                QStringLiteral("parallel rerun is a no-op"));
+    return ok;
+}
+
+inline bool testBaselineSkipsPropfind()
+{
+    qDebug() << "=== Integration: baseline refresh does not PROPFIND after upload ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("d0000000-0000-0000-0000-000000000001");
+    const QString bundlePath = makeBundle(QStringLiteral("Baseline"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("bundle created"));
+
+    const RunResult first = runSync(configFor(server));
+    ok &= check(first.summary.success,
+                QStringLiteral("upload succeeded: ") + first.summary.error);
+    // stat + notes listing (404) + pdfs listing (404); the old engine added a
+    // recursive PROPFIND for the notebook folder after the upload.
+    ok &= check(server.propfindCount() == 3,
+                QStringLiteral("upload listing only issued %1 PROPFINDs")
+                    .arg(server.propfindCount()));
+
+    // Touch one page and sync again: an Update plan should rely on the PUT
+    // response identity and the startup listing instead of re-listing the
+    // notebook folder after uploading.
+    writeFile(bundlePath + QStringLiteral("/pages/page-1.json"),
+              QByteArray("{\"page\":1,\"strokes\":[{\"changed\":true}]}"));
+    server.resetCounters();
+    const RunResult second = runSync(configFor(server));
+    ok &= check(second.summary.success && second.summary.uploaded == 1,
+                QStringLiteral("single-file update uploaded: %1")
+                    .arg(second.summary.uploaded));
+    // stat + recursive notes tree (notes, notebook folder, pages) + pdfs 404.
+    ok &= check(server.propfindCount() == 5,
+                QStringLiteral("update issued %1 PROPFINDs, expected 5")
+                    .arg(server.propfindCount()));
+
+    server.resetCounters();
+    const RunResult third = runSync(configFor(server));
+    ok &= check(third.summary.success && third.summary.uploaded == 0,
+                QStringLiteral("converged run uploads nothing"));
+    ok &= check(server.propfindCount() == 5,
+                QStringLiteral("no-op listing issued %1 PROPFINDs")
+                    .arg(server.propfindCount()));
+    return ok;
+}
+
+inline bool testThrottledUploadRetries()
+{
+    qDebug() << "=== Integration: 503 on PUT backs off and retries on the next run ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    const QString documentId = QStringLiteral("e0000000-0000-0000-0000-000000000001");
+    const QString bundlePath = makeBundle(QStringLiteral("Throttled"), documentId);
+    bool ok = check(!bundlePath.isEmpty(), QStringLiteral("bundle created"));
+    const QString rel = QStringLiteral("pages/page-2.json");
+    writeFile(bundlePath + QLatin1Char('/') + rel, QByteArray("{\"page\":2}"));
+    server.failNextPutWithStatus(QStringLiteral("notes/") + documentId + QLatin1Char('/') + rel,
+                                 503);
+
+    const RunResult first = runSync(configFor(server), Resolver(), 30000);
+    ok &= check(first.finished && !first.timedOut, QStringLiteral("throttled sync finished"));
+    ok &= check(!server.has(QStringLiteral("notes/") + documentId + QLatin1Char('/') + rel),
+                QStringLiteral("throttled PUT left the file missing"));
+    ok &= check(!first.summary.warnings.isEmpty(),
+                QStringLiteral("throttle reported as a warning"));
+
+    const RunResult second = runSync(configFor(server), Resolver(), 30000);
+    ok &= check(second.summary.success,
+                QStringLiteral("retry succeeded: ") + second.summary.error);
+    ok &= check(server.has(QStringLiteral("notes/") + documentId + QLatin1Char('/') + rel),
+                QStringLiteral("retry uploaded the throttled file"));
+
+    const RunResult third = runSync(configFor(server), Resolver(), 30000);
+    ok &= check(third.summary.success && third.summary.uploaded == 0,
+                QStringLiteral("converged run uploads nothing"));
+    return ok;
+}
+
 inline bool testSyncLatencyBenchmark()
 {
     qDebug() << "=== Integration: many-notebook + large-PDF latency benchmark ===";
@@ -2065,6 +2187,9 @@ inline bool runAllTests()
     success &= testCrossHostRedirectRejected();
     success &= testRemoteDeleteRemovesLocal();
     success &= testAutoSyncAfterSave();
+    success &= testConcurrentNotebookPlans();
+    success &= testBaselineSkipsPropfind();
+    success &= testThrottledUploadRetries();
     success &= testSyncLatencyBenchmark();
 
     if (!success) {

@@ -8,6 +8,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -18,6 +19,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUuid>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 
@@ -31,8 +33,16 @@ constexpr int kInactivityTimeoutMs = 180 * 1000;
 
 /// Steps that touch different files are independent, so several transfers run
 /// at once. Each request is RTT-bound, and a bundle is many small page files,
-/// so this is what makes a sync feel fast on a remote server.
-constexpr int kMaxParallelTransfers = 4;
+/// so this is what makes a sync feel fast on a remote server. The pool is
+/// shared across every notebook plan; it shrinks when the server throttles.
+constexpr int kMaxParallelTransfers = 6;
+constexpr int kMaxConcurrentNotebooks = 6;
+
+/// Backoff applied after a 429/503: the pool pauses briefly, then resumes at
+/// half the concurrency and ramps back up once requests succeed again.
+constexpr int kBackoffInitialMs = 300;
+constexpr int kBackoffMaxMs = 4000;
+constexpr int kSuccessRamp = 8;
 
 /// Deleted notebooks are parked under trash/ on the server; this keeps that
 /// folder from growing without the user ever having to clean it up.
@@ -134,6 +144,197 @@ bool writeJsonFile(const QString& path, const QJsonObject& obj)
     return file.commit();
 }
 
+LocalNotebookSnapshot scanNotebookAt(const QString& bundlePath)
+{
+    LocalNotebookSnapshot snapshot;
+    snapshot.bundlePath = QDir(bundlePath).absolutePath();
+
+    const ManifestInfo info = readNotebookManifest(bundlePath);
+    if (!info.valid) {
+        return snapshot;
+    }
+    snapshot.documentId = info.id;
+    snapshot.name = info.name;
+
+    QDir bundleDir(bundlePath);
+    QDirIterator it(bundlePath, QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString filePath = it.next();
+        const QFileInfo fileInfo(filePath);
+        if (isIgnoredNoiseFile(fileInfo.fileName())) {
+            continue;
+        }
+        LocalFileInfo entry;
+        entry.mtimeMs = fileInfo.lastModified().toMSecsSinceEpoch();
+        entry.size = fileInfo.size();
+        snapshot.files.insert(bundleDir.relativeFilePath(filePath), entry);
+    }
+    return snapshot;
+}
+
+bool ensureNotebookIdAt(const QString& bundlePath, QString* idOut, bool* assigned)
+{
+    if (assigned) {
+        *assigned = false;
+    }
+    const QString manifestPath =
+        QDir(bundlePath).absoluteFilePath(QStringLiteral("document.json"));
+    QFile file(manifestPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    file.close();
+    if (!doc.isObject()) {
+        return false;
+    }
+
+    QJsonObject obj = doc.object();
+    QString id = obj.value(QStringLiteral("notebook_id")).toString();
+    if (id.isEmpty()) {
+        // Legacy bundles used "id"; reuse it when it is already a UUID so both
+        // devices agree on the identity and the server does not collect copies.
+        const QString legacy = obj.value(QStringLiteral("id")).toString();
+        if (isValidDocumentId(legacy)) {
+            id = legacy;
+        }
+    }
+    if (id.isEmpty()) {
+        id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        obj[QStringLiteral("notebook_id")] = id;
+        if (!writeJsonFile(manifestPath, obj)) {
+            return false;
+        }
+        if (assigned) {
+            *assigned = true;
+        }
+    }
+
+    *idOut = id;
+    return true;
+}
+
+struct LocalScanOutcome {
+    QString originalPath;
+    QString bundlePath;
+    bool relocated = false;
+    bool skipped = false;
+    bool temporary = false;
+    bool idOk = false;
+    bool idAssigned = false;
+    LocalNotebookSnapshot snapshot;
+};
+
+struct PdfSourceTask {
+    QString key;
+    QString absolutePath;     ///< resolved local source file
+    QString displayedPath;    ///< path shown in warnings
+};
+
+struct PdfSourceOutcome {
+    QString key;
+    QString displayedPath;
+    bool ok = false;
+    bool missing = false;
+    bool hashFailed = false;
+    bool managedCopyFailed = false;
+    QString warning;
+    QString logLine;
+    QString absoluteSourcePath;
+    QString remoteName;
+    QString sha256;
+    QString fileName;
+    QString localPath;
+    qint64 size = 0;
+    qint64 mtimeMs = 0;
+    bool copiedToManaged = false;
+};
+
+PdfSourceOutcome preparePdfSource(const PdfSourceTask& task,
+                                  const QString& pdfsRoot,
+                                  const QMap<QString, PdfSyncState>& hashCache)
+{
+    PdfSourceOutcome out;
+    out.key = task.key;
+    out.displayedPath = task.displayedPath;
+    const QFileInfo info(task.absolutePath);
+    if (!info.exists() || !info.isFile()) {
+        out.missing = true;
+        return out;
+    }
+    out.absoluteSourcePath = info.absoluteFilePath();
+    out.size = info.size();
+    out.mtimeMs = info.lastModified().toMSecsSinceEpoch();
+    out.fileName = info.fileName();
+
+    QString sha;
+    const auto cached = hashCache.constFind(out.absoluteSourcePath);
+    if (cached != hashCache.constEnd() && cached.value().sourceMtimeMs == out.mtimeMs
+        && !cached.value().sha256.isEmpty()) {
+        sha = cached.value().sha256;
+    } else {
+        sha = sha256OfFile(out.absoluteSourcePath);
+    }
+    if (sha.isEmpty()) {
+        out.hashFailed = true;
+        return out;
+    }
+    out.sha256 = sha;
+
+    QString remoteName = sha.left(32) + QLatin1Char('_') + sanitizeFileName(info.fileName());
+    const QString pdfsCanonical = QFileInfo(pdfsRoot).canonicalFilePath();
+    if (!pdfsCanonical.isEmpty()
+        && QFileInfo(info.absolutePath()).canonicalFilePath() == pdfsCanonical
+        && info.fileName().startsWith(sha.left(32) + QLatin1Char('_'))) {
+        remoteName = info.fileName();
+    }
+    out.remoteName = remoteName;
+
+    // Keep one managed copy of every PDF, outside the notebook bundle, so a
+    // notebook never points at wherever the user happened to open the file.
+    const QString managedRoot = QFileInfo(pdfsRoot).canonicalFilePath();
+    if (!managedRoot.isEmpty()
+        && QFileInfo(info.absolutePath()).canonicalFilePath() == managedRoot) {
+        out.localPath = out.absoluteSourcePath;
+        out.ok = true;
+        return out;
+    }
+    QDir().mkpath(pdfsRoot);
+    const QString target = QDir(pdfsRoot).absoluteFilePath(remoteName);
+    if (QFileInfo::exists(target)) {
+        // A previously downloaded copy or another notebook's worker already
+        // holds these bytes; document.json still needs to point at it.
+        out.localPath = target;
+        out.copiedToManaged = true;
+        out.ok = true;
+        return out;
+    }
+    const QString temp = target + QStringLiteral(".tmp-")
+        + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (QFile::copy(out.absoluteSourcePath, temp) && QFile::rename(temp, target)) {
+        out.localPath = target;
+        out.copiedToManaged = true;
+        out.logLine = QStringLiteral("managed PDF copy %1 -> %2")
+                          .arg(out.absoluteSourcePath, target);
+        out.ok = true;
+        return out;
+    }
+    if (QFileInfo::exists(target)) {
+        // Another notebook's worker copied the same content-addressed PDF.
+        QFile::remove(temp);
+        out.localPath = target;
+        out.copiedToManaged = true;
+        out.ok = true;
+        return out;
+    }
+    QFile::remove(temp);
+    out.managedCopyFailed = true;
+    out.localPath = out.absoluteSourcePath;
+    out.ok = true;
+    return out;
+}
+
 }  // namespace
 
 WebDavSyncEngine::WebDavSyncEngine(QObject* parent)
@@ -141,7 +342,30 @@ WebDavSyncEngine::WebDavSyncEngine(QObject* parent)
 {
 }
 
-WebDavSyncEngine::~WebDavSyncEngine() = default;
+WebDavSyncEngine::~WebDavSyncEngine()
+{
+    // Background scanners may still be reading the filesystem; let them finish
+    // before the captured data they reference goes away.
+    for (QFutureWatcherBase* watcher : m_bgWatchers) {
+        watcher->waitForFinished();
+    }
+}
+
+void WebDavSyncEngine::runBackground(std::function<void()> work,
+                                     std::function<void()> done)
+{
+    auto* watcher = new QFutureWatcher<void>(this);
+    m_bgWatchers.append(watcher);
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, done = std::move(done)]() {
+                m_bgWatchers.removeOne(watcher);
+                watcher->deleteLater();
+                if (!m_cancelled && !m_completed) {
+                    done();
+                }
+            });
+    watcher->setFuture(QtConcurrent::run(std::move(work)));
+}
 
 void WebDavSyncEngine::start(const WebDavClient::Config& config, Trigger trigger)
 {
@@ -154,6 +378,17 @@ void WebDavSyncEngine::start(const WebDavClient::Config& config, Trigger trigger
     m_cancelled = false;
     m_awaitingConflicts = false;
     m_planIndex = 0;
+    m_plansInFlight = 0;
+    m_afterPlansStarted = false;
+    m_activeTransfers = 0;
+    m_parallelLimit = kMaxParallelTransfers;
+    m_backoffMs = 0;
+    m_successStreak = 0;
+    m_backoffActive = false;
+    m_pumpingSlots = false;
+    m_slotQueue.clear();
+    m_pdfDownloadBusy = false;
+    m_pdfDownloadQueue.clear();
     m_trigger = trigger;
     m_config = config;
     m_summary = SyncSummary();
@@ -215,19 +450,23 @@ void WebDavSyncEngine::start(const WebDavClient::Config& config, Trigger trigger
     touchActivity();
 
     emitProgress(QStringLiteral("scan"), tr("Scanning local notebooks..."));
-    scanLocalNotebooks();
-    m_summary.localNotebooks = m_local.size();
-    appendLog(QStringLiteral("scanned %1 local notebook(s)").arg(m_local.size()));
-    for (auto it = m_local.constBegin(); it != m_local.constEnd(); ++it) {
-        appendLog(QStringLiteral("  local %1 -> %2")
-                      .arg(it.key(), it.value().bundlePath));
-    }
+    scanLocalNotebooks([this]() {
+        if (m_cancelled || m_completed) {
+            return;
+        }
+        m_summary.localNotebooks = m_local.size();
+        appendLog(QStringLiteral("scanned %1 local notebook(s)").arg(m_local.size()));
+        for (auto it = m_local.constBegin(); it != m_local.constEnd(); ++it) {
+            appendLog(QStringLiteral("  local %1 -> %2")
+                          .arg(it.key(), it.value().bundlePath));
+        }
 
-    emitProgress(QStringLiteral("list"), tr("Reading remote notebook list..."));
-    listRemoteTree();
+        emitProgress(QStringLiteral("list"), tr("Reading remote notebook list..."));
+        listRemoteTree();
+    });
 }
 
-void WebDavSyncEngine::scanLocalNotebooks()
+void WebDavSyncEngine::scanLocalNotebooks(std::function<void()> done)
 {
     // SpeedyNote lets the user keep a notebook anywhere, and the library
     // tracks those paths. Scanning only the managed folder would silently find
@@ -258,79 +497,109 @@ void WebDavSyncEngine::scanLocalNotebooks()
         }
     }
 
-    QStringList adopted;
-    QSet<QString> seenPaths;
-    for (const QString& candidate : candidates) {
-        // Scanning a large library is local work; it must not look like a
-        // silent server to the inactivity watchdog.
-        touchActivity();
-        QString bundlePath = QDir(candidate).absolutePath();
-        const QString relocated = relocateStaleBundlePath(bundlePath);
-        if (relocated != bundlePath) {
-            appendLog(QStringLiteral("relocated %1 -> %2").arg(bundlePath, relocated));
-            NotebookLibrary::instance()->updateBundlePath(bundlePath, relocated);
-            bundlePath = relocated;
-        }
-
-        if (seenPaths.contains(bundlePath)) {
-            continue;
-        }
-        seenPaths.insert(bundlePath);
-
-        if (!QDir(bundlePath).exists() || isTemporaryBundle(bundlePath)) {
-            // Library entries survive a bundle being deleted or moved.
-            continue;
-        }
-
-        QString notebookId;
-        if (!ensureNotebookId(bundlePath, &notebookId)) {
-            addWarning(tr("Skipped notebook without a valid document.json: %1")
-                           .arg(bundlePath));
-            continue;
-        }
-
-        LocalNotebookSnapshot snapshot = scanNotebook(bundlePath);
-        if (!snapshot.isValid()) {
-            addWarning(tr("Skipped notebook without a valid document.json: %1")
-                           .arg(bundlePath));
-            continue;
-        }
-
-        auto existing = m_local.constFind(snapshot.documentId);
-        if (existing != m_local.constEnd()) {
-            // Copies of a notebook keep its notebook_id. Sync only the first,
-            // preferring the copy the previous sync tracked, so we never
-            // overwrite a notebook the user just duplicated.
-            auto stateIt = m_state.notebooks.constFind(snapshot.documentId);
-            const bool replacesTracked =
-                stateIt != m_state.notebooks.constEnd()
-                && QFileInfo(stateIt.value().localPath).absoluteFilePath()
-                    == QFileInfo(bundlePath).absoluteFilePath();
-            if (replacesTracked) {
-                m_local.insert(snapshot.documentId, snapshot);
-            } else {
-                addWarning(tr("Skipped duplicate notebook ID %1: %2")
-                               .arg(snapshot.documentId, bundlePath));
+    // Reading every bundle can take a while on a large library; do it off the
+    // GUI thread. Only filesystem access happens here, followed by the library
+    // updates on the GUI thread once the scan finishes.
+    auto outcomes = std::make_shared<QVector<LocalScanOutcome>>();
+    runBackground(
+        [candidates, outcomes]() {
+            for (const QString& candidate : candidates) {
+                LocalScanOutcome o;
+                o.originalPath = QDir(candidate).absolutePath();
+                QString bundlePath = o.originalPath;
+                const QString relocated = relocateStaleBundlePath(bundlePath);
+                if (relocated != bundlePath) {
+                    o.relocated = true;
+                    bundlePath = relocated;
+                }
+                o.bundlePath = bundlePath;
+                if (!QDir(bundlePath).exists() || isTemporaryBundle(bundlePath)) {
+                    o.skipped = true;
+                    outcomes->append(o);
+                    continue;
+                }
+                QString notebookId;
+                bool assigned = false;
+                if (!ensureNotebookIdAt(bundlePath, &notebookId, &assigned)) {
+                    o.idOk = false;
+                    outcomes->append(o);
+                    continue;
+                }
+                o.idAssigned = assigned;
+                o.snapshot = scanNotebookAt(bundlePath);
+                o.idOk = o.snapshot.isValid();
+                outcomes->append(o);
             }
-            continue;
-        }
-        m_local.insert(snapshot.documentId, snapshot);
+        },
+        [this, outcomes, libraryPaths, done]() {
+            QStringList adopted;
+            QSet<QString> seenPaths;
+            for (const LocalScanOutcome& outcome : *outcomes) {
+                // Scanning a large library is local work; it must not look like
+                // a silent server to the inactivity watchdog.
+                touchActivity();
+                QString bundlePath = outcome.bundlePath;
+                if (outcome.relocated) {
+                    appendLog(QStringLiteral("relocated %1 -> %2")
+                                  .arg(outcome.originalPath, bundlePath));
+                    NotebookLibrary::instance()->updateBundlePath(outcome.originalPath, bundlePath);
+                }
+                if (outcome.skipped) {
+                    // Library entries survive a bundle being deleted or moved.
+                    continue;
+                }
+                if (seenPaths.contains(bundlePath)) {
+                    continue;
+                }
+                seenPaths.insert(bundlePath);
+                if (!outcome.idOk) {
+                    addWarning(tr("Skipped notebook without a valid document.json: %1")
+                                   .arg(bundlePath));
+                    continue;
+                }
+                if (outcome.idAssigned) {
+                    appendLog(QStringLiteral("assigned notebook id %1 to %2")
+                                  .arg(outcome.snapshot.documentId, bundlePath));
+                }
 
-        // The bundle exists on disk but the library does not list it. That is
-        // what a reinstall looks like on iPadOS when notebooks survive but
-        // notebook_library.json does not: sync reports everything up to date
-        // while the launcher shows an empty library. Adopt the bundle back so
-        // the two views agree again.
-        if (!libraryPaths.contains(bundlePath)) {
-            NotebookLibrary::instance()->addToRecent(bundlePath);
-            adopted.append(bundlePath);
-        }
-    }
+                const LocalNotebookSnapshot& snapshot = outcome.snapshot;
+                auto existing = m_local.constFind(snapshot.documentId);
+                if (existing != m_local.constEnd()) {
+                    // Copies of a notebook keep its notebook_id. Sync only the first,
+                    // preferring the copy the previous sync tracked, so we never
+                    // overwrite a notebook the user just duplicated.
+                    auto stateIt = m_state.notebooks.constFind(snapshot.documentId);
+                    const bool replacesTracked =
+                        stateIt != m_state.notebooks.constEnd()
+                        && QFileInfo(stateIt.value().localPath).absoluteFilePath()
+                            == QFileInfo(bundlePath).absoluteFilePath();
+                    if (replacesTracked) {
+                        m_local.insert(snapshot.documentId, snapshot);
+                    } else {
+                        addWarning(tr("Skipped duplicate notebook ID %1: %2")
+                                       .arg(snapshot.documentId, bundlePath));
+                    }
+                    continue;
+                }
+                m_local.insert(snapshot.documentId, snapshot);
 
-    if (!adopted.isEmpty()) {
-        appendLog(QStringLiteral("adopted %1 notebook(s) found on disk but missing from "
-                                 "the library").arg(adopted.size()));
-    }
+                // The bundle exists on disk but the library does not list it. That is
+                // what a reinstall looks like on iPadOS when notebooks survive but
+                // notebook_library.json does not: sync reports everything up to date
+                // while the launcher shows an empty library. Adopt the bundle back so
+                // the two views agree again.
+                if (!libraryPaths.contains(bundlePath)) {
+                    NotebookLibrary::instance()->addToRecent(bundlePath);
+                    adopted.append(bundlePath);
+                }
+            }
+
+            if (!adopted.isEmpty()) {
+                appendLog(QStringLiteral("adopted %1 notebook(s) found on disk but missing from "
+                                         "the library").arg(adopted.size()));
+            }
+            done();
+        });
 }
 
 bool WebDavSyncEngine::isTemporaryBundle(const QString& bundlePath)
@@ -356,71 +625,15 @@ QString WebDavSyncEngine::relocateStaleBundlePath(const QString& bundlePath)
     return NotebookLibrary::relocateBundlePath(bundlePath);
 }
 
-bool WebDavSyncEngine::ensureNotebookId(const QString& bundlePath, QString* idOut)
+bool WebDavSyncEngine::ensureNotebookId(const QString& bundlePath, QString* idOut,
+                                        bool* assigned)
 {
-    const QString manifestPath =
-        QDir(bundlePath).absoluteFilePath(QStringLiteral("document.json"));
-    QFile file(manifestPath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return false;
-    }
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    file.close();
-    if (!doc.isObject()) {
-        return false;
-    }
-
-    QJsonObject obj = doc.object();
-    QString id = obj.value(QStringLiteral("notebook_id")).toString();
-    if (id.isEmpty()) {
-        // Legacy bundles used "id"; reuse it when it is already a UUID so both
-        // devices agree on the identity and the server does not collect copies.
-        const QString legacy = obj.value(QStringLiteral("id")).toString();
-        if (isValidDocumentId(legacy)) {
-            id = legacy;
-        }
-    }
-    if (id.isEmpty()) {
-        id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        obj[QStringLiteral("notebook_id")] = id;
-        if (!writeJsonFile(manifestPath, obj)) {
-            addWarning(tr("Could not add a notebook ID to %1").arg(bundlePath));
-            return false;
-        }
-        appendLog(QStringLiteral("assigned notebook id %1 to %2").arg(id, bundlePath));
-    }
-
-    *idOut = id;
-    return true;
+    return ensureNotebookIdAt(bundlePath, idOut, assigned);
 }
 
-LocalNotebookSnapshot WebDavSyncEngine::scanNotebook(const QString& bundlePath) const
+LocalNotebookSnapshot WebDavSyncEngine::scanNotebook(const QString& bundlePath)
 {
-    LocalNotebookSnapshot snapshot;
-    snapshot.bundlePath = QDir(bundlePath).absolutePath();
-
-    const ManifestInfo info = readNotebookManifest(bundlePath);
-    if (!info.valid) {
-        return snapshot;
-    }
-    snapshot.documentId = info.id;
-    snapshot.name = info.name;
-
-    QDir bundleDir(bundlePath);
-    QDirIterator it(bundlePath, QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden,
-                    QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        const QString filePath = it.next();
-        const QFileInfo fileInfo(filePath);
-        if (isIgnoredNoiseFile(fileInfo.fileName())) {
-            continue;
-        }
-        LocalFileInfo entry;
-        entry.mtimeMs = fileInfo.lastModified().toMSecsSinceEpoch();
-        entry.size = fileInfo.size();
-        snapshot.files.insert(bundleDir.relativeFilePath(filePath), entry);
-    }
-    return snapshot;
+    return scanNotebookAt(bundlePath);
 }
 
 void WebDavSyncEngine::listRemoteTree()
@@ -443,15 +656,43 @@ void WebDavSyncEngine::listRemoteTree()
 
 void WebDavSyncEngine::listNotesAndPdfs()
 {
+    // The three startup listings are independent; running them together turns
+    // three round-trip chains into one.
+    struct Join {
+        int pending = 3;
+        bool failed = false;
+        std::function<void()> finish;
+    };
+    auto join = std::make_shared<Join>();
+    join->finish = [this, join]() {
+        if (m_cancelled || m_completed || join->failed) {
+            return;
+        }
+        if (--join->pending == 0) {
+            buildAndRunPlan();
+        }
+    };
+    auto failOnce = [this, join](const QString& error) {
+        if (m_cancelled || m_completed || join->failed) {
+            return;
+        }
+        join->failed = true;
+        fail(error);
+    };
+
+    emitProgress(QStringLiteral("list"), tr("Reading remote notebook list..."));
     m_client->list(QStringLiteral("notes"), true,
-                   [this](bool ok, const QVector<WebDavEntry>& entries, const QString& error,
-                          int status) {
+                   [this, join, failOnce](bool ok, const QVector<WebDavEntry>& entries,
+                                          const QString& error, int status) {
+        if (m_cancelled || m_completed || join->failed) {
+            return;
+        }
         if (!ok) {
             if (status == 404) {
                 // Nothing synced yet.
                 m_remote.clear();
             } else {
-                fail(error);
+                failOnce(error);
                 return;
             }
         } else {
@@ -494,39 +735,45 @@ void WebDavSyncEngine::listNotesAndPdfs()
                 it.value().files.insert(relPathInBundle, info);
             }
         }
-
-        emitProgress(QStringLiteral("list"), tr("Reading remote PDF list..."));
-        m_client->list(QStringLiteral("pdfs"), false,
-                       [this](bool ok2, const QVector<WebDavEntry>& pdfEntries,
-                              const QString& error2, int status2) {
-            if (!ok2) {
-                if (status2 != 404) {
-                    fail(error2);
-                    return;
-                }
-                m_remotePdfs.clear();
-            } else {
-                m_remotePdfs.clear();
-                m_remoteDirs.insert(QStringLiteral("pdfs"));
-                for (const WebDavEntry& entry : pdfEntries) {
-                    if (entry.isDir) {
-                        continue;
-                    }
-                    const QStringList parts = splitPath(entry.relPath);
-                    if (parts.size() != 2 || parts.at(0) != QLatin1String("pdfs")) {
-                        continue;
-                    }
-                    if (!isSafeFileName(parts.at(1))) {
-                        addWarning(tr("Ignored an unsafe remote path: %1").arg(entry.relPath));
-                        continue;
-                    }
-                    m_remotePdfs.insert(parts.at(1), entry);
-                }
-            }
-            emitProgress(QStringLiteral("list"), tr("Reading folder layout..."));
-            syncFolderStructure([this]() { buildAndRunPlan(); });
-        });
+        join->finish();
     });
+
+    emitProgress(QStringLiteral("list"), tr("Reading remote PDF list..."));
+    m_client->list(QStringLiteral("pdfs"), false,
+                   [this, join, failOnce](bool ok2, const QVector<WebDavEntry>& pdfEntries,
+                                          const QString& error2, int status2) {
+        if (m_cancelled || m_completed || join->failed) {
+            return;
+        }
+        if (!ok2) {
+            if (status2 != 404) {
+                failOnce(error2);
+                return;
+            }
+            m_remotePdfs.clear();
+        } else {
+            m_remotePdfs.clear();
+            m_remoteDirs.insert(QStringLiteral("pdfs"));
+            for (const WebDavEntry& entry : pdfEntries) {
+                if (entry.isDir) {
+                    continue;
+                }
+                const QStringList parts = splitPath(entry.relPath);
+                if (parts.size() != 2 || parts.at(0) != QLatin1String("pdfs")) {
+                    continue;
+                }
+                if (!isSafeFileName(parts.at(1))) {
+                    addWarning(tr("Ignored an unsafe remote path: %1").arg(entry.relPath));
+                    continue;
+                }
+                m_remotePdfs.insert(parts.at(1), entry);
+            }
+        }
+        join->finish();
+    });
+
+    emitProgress(QStringLiteral("list"), tr("Reading folder layout..."));
+    syncFolderStructure([join]() { join->finish(); });
 }
 
 void WebDavSyncEngine::syncFolderStructure(std::function<void()> done)
@@ -909,11 +1156,11 @@ void WebDavSyncEngine::resolveConflicts(const QVector<ConflictResolution>& resol
 
 void WebDavSyncEngine::runNextPlan()
 {
-    if (m_cancelled || m_completed) {
+    if (m_cancelled || m_completed || m_awaitingConflicts) {
         return;
     }
 
-    while (m_planIndex < m_planTotal) {
+    while (m_plansInFlight < kMaxConcurrentNotebooks && m_planIndex < m_planTotal) {
         const NotebookPlan plan = m_plan.at(m_planIndex++);
         if (plan.action == NotebookAction::UpToDate) {
             continue;
@@ -926,70 +1173,101 @@ void WebDavSyncEngine::runNextPlan()
                       .arg(label)
                       .arg(static_cast<int>(plan.action))
                       .arg(plan.files.size()));
+        ++m_plansInFlight;
+        startPlan(plan);
+    }
 
-        if (plan.action == NotebookAction::Conflict) {
-            const ConflictChoice choice =
-                m_choices.value(plan.documentId, ConflictChoice::KeepLocal);
-            const QString bundlePath = m_localPaths.value(plan.documentId, plan.localPath);
-            auto afterPlan = [this, plan, bundlePath](bool ok) {
-                Q_UNUSED(ok);
-                if (m_cancelled) {
-                    return;
-                }
-                // Failed file operations are re-marked in the refreshed
-                // baseline so the next run retries them; successful work stays
-                // recorded.
-                refreshBaseline(plan.documentId, bundlePath, [this]() {
-                    if (!m_cancelled) {
-                        runNextPlan();
-                    }
-                });
-            };
+    if (m_planIndex >= m_planTotal && m_plansInFlight == 0 && !m_afterPlansStarted) {
+        m_afterPlansStarted = true;
+        repairDamagedPdfs([this]() {
+            downloadMissingPdfs([this]() { pruneTrash([this]() { complete(); }); });
+        });
+    }
+}
 
-            // Deletion conflicts have only one surviving side, so "keep both"
-            // is meaningless; treat it as keeping the side that still exists.
-            if (plan.reason == ConflictReason::LocalDeletedRemoteChanged) {
-                NotebookPlan effective = plan;
-                effective.action = (choice == ConflictChoice::KeepLocal)
-                                       ? NotebookAction::DeleteRemote
-                                       : NotebookAction::DownloadNew;
-                if (effective.action == NotebookAction::DownloadNew) {
-                    effective.localPath.clear();
-                }
-                executePlan(effective);
-                return;
-            }
-            if (plan.reason == ConflictReason::RemoteDeletedLocalChanged) {
-                NotebookPlan effective = plan;
-                effective.action = (choice == ConflictChoice::KeepRemote)
-                                       ? NotebookAction::DeleteLocal
-                                       : NotebookAction::UploadNew;
-                executePlan(effective);
-                return;
-            }
+void WebDavSyncEngine::startPlan(const NotebookPlan& plan)
+{
+    auto ctx = std::make_shared<PlanContext>();
+    auto remoteIt = m_remote.constFind(plan.documentId);
+    if (remoteIt != m_remote.constEnd()) {
+        ctx->remoteFiles = remoteIt.value().files;
+    }
 
-            switch (choice) {
-            case ConflictChoice::KeepRemote:
-                executeKeepRemote(plan, afterPlan);
-                break;
-            case ConflictChoice::KeepBoth:
-                executeKeepBoth(plan, afterPlan);
-                break;
-            case ConflictChoice::KeepLocal:
-            default:
-                executeKeepLocal(plan, afterPlan);
-                break;
+    auto release = [this]() {
+        if (m_plansInFlight > 0) {
+            --m_plansInFlight;
+        }
+        if (!m_cancelled && !m_completed) {
+            // Queue the next launch so plan callbacks never recurse into the
+            // scheduler while it is still iterating.
+            QTimer::singleShot(0, this, [this]() { runNextPlan(); });
+        }
+    };
+    auto done = [this, plan, ctx, release](bool ok) {
+        if (!ok) {
+            ctx->baselineComplete = false;
+        }
+        if (!ok && (ctx->keepBaselineOnFailure
+                    || plan.action == NotebookAction::DeleteRemote
+                    || plan.action == NotebookAction::DeleteLocal)) {
+            // Keep the previous baseline so the next run retries the deletion
+            // instead of resurrecting the notebook from the surviving side.
+            release();
+            return;
+        }
+        const QString bundlePath = m_localPaths.value(plan.documentId, plan.localPath);
+        refreshBaseline(plan.documentId, bundlePath, ctx, [release]() { release(); });
+    };
+
+    if (plan.action == NotebookAction::Conflict) {
+        const ConflictChoice choice =
+            m_choices.value(plan.documentId, ConflictChoice::KeepLocal);
+
+        // Deletion conflicts have only one surviving side, so "keep both"
+        // is meaningless; treat it as keeping the side that still exists.
+        if (plan.reason == ConflictReason::LocalDeletedRemoteChanged) {
+            NotebookPlan effective = plan;
+            effective.action = (choice == ConflictChoice::KeepLocal)
+                                   ? NotebookAction::DeleteRemote
+                                   : NotebookAction::DownloadNew;
+            if (effective.action == NotebookAction::DownloadNew) {
+                effective.localPath.clear();
+            } else {
+                ctx->keepBaselineOnFailure = true;
             }
+            executePlan(effective, ctx, done);
+            return;
+        }
+        if (plan.reason == ConflictReason::RemoteDeletedLocalChanged) {
+            NotebookPlan effective = plan;
+            effective.action = (choice == ConflictChoice::KeepRemote)
+                                   ? NotebookAction::DeleteLocal
+                                   : NotebookAction::UploadNew;
+            if (effective.action == NotebookAction::DeleteLocal) {
+                ctx->keepBaselineOnFailure = true;
+            }
+            executePlan(effective, ctx, done);
             return;
         }
 
-        executePlan(plan);
+        switch (choice) {
+        case ConflictChoice::KeepRemote:
+            ctx->baselineComplete = false;
+            executeKeepRemote(plan, ctx, done);
+            break;
+        case ConflictChoice::KeepBoth:
+            ctx->baselineComplete = false;
+            executeKeepBoth(plan, ctx, done);
+            break;
+        case ConflictChoice::KeepLocal:
+        default:
+            executeKeepLocal(plan, ctx, done);
+            break;
+        }
         return;
     }
 
-    repairDamagedPdfs([this]() {
-        downloadMissingPdfs([this]() { pruneTrash([this]() { complete(); }); });
-    });
+    executePlan(plan, ctx, done);
 }
 
 void WebDavSyncEngine::repairDamagedPdfs(std::function<void()> done)
@@ -1102,85 +1380,134 @@ void WebDavSyncEngine::downloadMissingPdfs(std::function<void()> done)
     });
 }
 
-QVector<WebDavSyncEngine::Step> WebDavSyncEngine::collectionSteps(
-    const QString& remoteDir, const QSet<QString>& fileRelPaths)
+void WebDavSyncEngine::ensureCollectionsAsync(const QString& remoteDir,
+                                             const QSet<QString>& fileRelPaths,
+                                             const QString& extraDir,
+                                             std::function<void(bool)> done)
 {
-    // Parent collections of the notebook folder (base-relative, e.g. "notes").
-    QSet<QString> baseParents;
-    collectParentDirs(remoteDir, &baseParents);
-    QStringList baseSorted = baseParents.values();
-    std::sort(baseSorted.begin(), baseSorted.end(),
-              [](const QString& a, const QString& b) {
-                  return splitPath(a).size() < splitPath(b).size();
-              });
-
-    // Directories inside the notebook bundle (bundle-relative, e.g. "pages").
-    QSet<QString> dirs;
+    // Parent collections of the notebook folder (base-relative, e.g. "notes"),
+    // the notebook folder itself, anything inside the bundle ("pages"), and
+    // optional extra top-level folders such as "pdfs".
+    QSet<QString> wanted;
+    collectParentDirs(remoteDir, &wanted);
+    wanted.insert(remoteDir);
+    if (!extraDir.isEmpty()) {
+        wanted.insert(extraDir);
+    }
     for (const QString& relPath : fileRelPaths) {
         QSet<QString> parents;
         collectParentDirs(relPath, &parents);
         for (const QString& parent : parents) {
-            dirs.insert(parent);
+            wanted.insert(remoteDir + '/' + parent);
         }
     }
-    QStringList sorted = dirs.values();
-    std::sort(sorted.begin(), sorted.end(), [](const QString& a, const QString& b) {
-        return splitPath(a).size() < splitPath(b).size();
-    });
 
-    QVector<Step> steps;
-    auto mkcol = [this](const QString& dir) {
-        return [this, dir](std::function<void(bool)> next) {
-            m_client->makeCollection(dir, [this, dir, next](bool ok, const QString& error, int) {
-                if (!ok) {
-                    addWarning(error);
-                } else {
-                    m_remoteDirs.insert(dir);
-                }
-                next(ok);
-            });
-        };
-    };
-    auto addCollection = [this, &steps, &mkcol](const QString& dir) {
-        // The listing already proved this folder exists; MKCOL would only cost
-        // a round trip (and a 405) on every sync.
-        if (!m_remoteDirs.contains(dir)) {
-            steps.append(mkcol(dir));
+    QMap<int, QStringList> byDepth;
+    for (const QString& dir : wanted) {
+        if (dir.isEmpty() || m_remoteDirs.contains(dir)) {
+            // The listing already proved this folder exists; MKCOL would only
+            // cost a round trip (and a 405) on every sync.
+            continue;
         }
+        byDepth[splitPath(dir).size()].append(dir);
+    }
+    if (byDepth.isEmpty()) {
+        done(true);
+        return;
+    }
+
+    auto depths = std::make_shared<QList<int>>(byDepth.keys());
+    auto groups = std::make_shared<QMap<int, QStringList>>(byDepth);
+    auto index = std::make_shared<int>(0);
+    auto nextLevel = std::make_shared<std::function<void()>>();
+    *nextLevel = [this, depths, groups, index, nextLevel, done]() {
+        if (*index >= depths->size()) {
+            done(true);
+            return;
+        }
+        const int depth = depths->at((*index)++);
+        const QStringList dirs = groups->value(depth);
+        QVector<Step> steps;
+        for (const QString& dir : dirs) {
+            if (m_remoteDirs.contains(dir)) {
+                continue; // another plan created it while this level ran
+            }
+            steps.append([this, dir](std::function<void(bool)> next) {
+                m_client->makeCollection(dir,
+                                         [this, dir, next](bool ok, const QString& error,
+                                                           int status) {
+                    noteHttpStatus(status);
+                    if (!ok) {
+                        addWarning(error);
+                    } else {
+                        m_remoteDirs.insert(dir);
+                    }
+                    next(ok);
+                });
+            });
+        }
+        if (steps.isEmpty()) {
+            (*nextLevel)();
+            return;
+        }
+        // Folders at the same depth are independent, so create them together;
+        // deeper levels wait until their parents exist.
+        runStepsConcurrent(steps, [nextLevel, done](bool ok) {
+            if (!ok) {
+                done(false);
+                return;
+            }
+            (*nextLevel)();
+        });
     };
-    for (const QString& dir : baseSorted) {
-        addCollection(dir);
-    }
-    addCollection(remoteDir);
-    for (const QString& dir : sorted) {
-        addCollection(remoteDir + '/' + dir);
-    }
-    return steps;
+    (*nextLevel)();
 }
 
 QVector<WebDavSyncEngine::Step> WebDavSyncEngine::uploadSteps(
-    const QString& remoteDir, const QString& localDir, const QVector<QString>& relPaths)
+    const QString& remoteDir, const QString& localDir, const QVector<QString>& relPaths,
+    std::shared_ptr<PlanContext> ctx)
 {
     QVector<Step> steps;
     int index = 0;
     for (const QString& relPath : relPaths) {
         ++index;
-        steps.append([this, remoteDir, localDir, relPath, index](std::function<void(bool)> next) {
+        steps.append([this, remoteDir, localDir, relPath, index,
+                      ctx](std::function<void(bool)> next) {
             emitProgress(QStringLiteral("upload"), relPath, index, 0);
             const QString key = remoteDir + '/' + relPath;
-            m_client->uploadFile(key, QDir(localDir).absoluteFilePath(relPath),
-                                 byteProgress(QStringLiteral("upload"), relPath),
-                                 [this, next, relPath, key](bool ok, const QString& error, int) {
-                if (ok) {
-                    ++m_summary.uploaded;
-                    m_failedOps.remove(key);
-                    appendLog(QStringLiteral("uploaded ") + key);
-                } else {
-                    m_failedOps.insert(key, FailedOp::Upload);
-                    addWarning(tr("Upload failed for %1: %2").arg(relPath, error));
-                }
-                next(ok);
-            });
+            const QString localPath = QDir(localDir).absoluteFilePath(relPath);
+            m_client->uploadFile(
+                key, localPath, byteProgress(QStringLiteral("upload"), relPath),
+                [this, next, relPath, key, localPath, ctx](
+                    const WebDavClient::UploadResult& result) {
+                    noteHttpStatus(result.status);
+                    if (result.ok) {
+                        ++m_summary.uploaded;
+                        m_failedOps.remove(key);
+                        appendLog(QStringLiteral("uploaded ") + key);
+                        if (ctx) {
+                            if (!result.etag.isEmpty() || result.mtimeMs > 0) {
+                                RemoteFileInfo info;
+                                info.etag = result.etag;
+                                info.mtimeMs = result.mtimeMs;
+                                info.size = QFileInfo(localPath).size();
+                                ctx->remoteFiles.insert(relPath, info);
+                            } else {
+                                // No identity headers: a PROPFIND is needed to
+                                // record a baseline that matches the server.
+                                ctx->baselineComplete = false;
+                            }
+                        }
+                    } else {
+                        if (ctx) {
+                            ctx->baselineComplete = false;
+                        }
+                        m_failedOps.insert(key, FailedOp::Upload);
+                        addWarning(tr("Upload failed for %1: %2")
+                                       .arg(relPath, result.error));
+                    }
+                    next(result.ok);
+                });
         });
     }
     return steps;
@@ -1199,7 +1526,9 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::downloadSteps(
             const QString key = remoteDir + '/' + relPath;
             m_client->downloadFile(key, target,
                                    byteProgress(QStringLiteral("download"), relPath),
-                                   [this, next, relPath, key](bool ok, const QString& error, int) {
+                                   [this, next, relPath, key](bool ok, const QString& error,
+                                                              int status) {
+                noteHttpStatus(status);
                 if (ok) {
                     ++m_summary.downloaded;
                     m_failedOps.remove(key);
@@ -1233,7 +1562,8 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::pdfUploadSteps(
             m_client->uploadFile(remotePath, transfer.localPath,
                                  byteProgress(QStringLiteral("pdf"),
                                               tr("Uploading PDF %1").arg(transfer.remoteName)),
-                                 [this, next, remotePath](bool ok, const QString& error, int) {
+                                 [this, next, remotePath](bool ok, const QString& error, int status) {
+                noteHttpStatus(status);
                 if (ok) {
                     ++m_summary.pdfsUploaded;
                     appendLog(QStringLiteral("pdf uploaded ") + remotePath);
@@ -1263,7 +1593,8 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::pdfDownloadSteps(
                                                 tr("Downloading PDF %1").arg(transfer.remoteName)),
                                    [this, next, remotePath, transfer](bool ok,
                                                                       const QString& error,
-                                                                      int) {
+                                                                      int status) {
+                noteHttpStatus(status);
                 if (ok) {
                     const qint64 expectedSize =
                         m_remotePdfs.value(transfer.remoteName).size;
@@ -1294,57 +1625,70 @@ QVector<WebDavSyncEngine::Step> WebDavSyncEngine::pdfDownloadSteps(
     return steps;
 }
 
-void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
+void WebDavSyncEngine::executePlan(const NotebookPlan& plan,
+                                   std::shared_ptr<PlanContext> ctx,
+                                   std::function<void(bool)> done)
 {
-    auto finishAndContinue = [this, plan](bool ok) {
-        if (!ok && (plan.action == NotebookAction::DeleteRemote
-                    || plan.action == NotebookAction::DeleteLocal)) {
-            // Keep the previous baseline so the next run retries the deletion
-            // instead of resurrecting the notebook from the surviving side.
-            runNextPlan();
-            return;
-        }
-        refreshBaseline(plan.documentId, m_localPaths.value(plan.documentId, plan.localPath),
-                        [this]() { runNextPlan(); });
-    };
-
     switch (plan.action) {
     case NotebookAction::UploadNew: {
         const QString bundlePath = plan.localPath;
         if (bundlePath.isEmpty()) {
             addWarning(tr("Notebook has no local path: %1").arg(plan.documentId));
-            finishAndContinue(false);
+            done(false);
             return;
         }
-        bool manifestChanged = false;
-        QVector<Step> pdfSteps;
-        preparePdfUploads(bundlePath, &manifestChanged, &pdfSteps);
-
-        const LocalNotebookSnapshot fresh = scanNotebook(bundlePath);
-        QStringList relPaths = fresh.files.keys();
-        QVector<QString> relPathVector;
-        QSet<QString> relPathSet;
-        for (const QString& relPath : relPaths) {
-            relPathVector.append(relPath);
-            relPathSet.insert(relPath);
-        }
-
-        QVector<Step> collections = collectionSteps(plan.remoteDir, relPathSet);
-        QVector<Step> transfers = uploadSteps(plan.remoteDir, bundlePath, relPathVector);
-        transfers += pdfSteps;
-        runSteps(collections, [this, plan, transfers, finishAndContinue](bool ok) {
-            if (!ok) {
-                addWarning(tr("Notebook upload incomplete: %1").arg(plan.notebookName));
-                finishAndContinue(false);
-                return;
-            }
-            runStepsConcurrent(transfers, [this, plan, finishAndContinue](bool transferOk) {
-                if (!transferOk) {
-                    addWarning(tr("Notebook upload incomplete: %1").arg(plan.notebookName));
+        preparePdfUploadsAsync(
+            bundlePath,
+            [this, plan, bundlePath, ctx, done](bool manifestChanged,
+                                               const QVector<Step>& pdfSteps) {
+                Q_UNUSED(manifestChanged);
+                if (m_cancelled || m_completed) {
+                    return;
                 }
-                finishAndContinue(transferOk);
+                auto freshOutcome = std::make_shared<LocalNotebookSnapshot>();
+                runBackground(
+                    [bundlePath, freshOutcome]() { *freshOutcome = scanNotebook(bundlePath); },
+                    [this, plan, bundlePath, pdfSteps, freshOutcome, ctx, done]() {
+                        const LocalNotebookSnapshot fresh = *freshOutcome;
+                        QStringList relPaths = fresh.files.keys();
+                        QVector<QString> relPathVector;
+                        QSet<QString> relPathSet;
+                        for (const QString& relPath : relPaths) {
+                            relPathVector.append(relPath);
+                            relPathSet.insert(relPath);
+                        }
+                        ensureCollectionsAsync(
+                            plan.remoteDir, relPathSet,
+                            pdfSteps.isEmpty() ? QString() : QStringLiteral("pdfs"),
+                            [this, plan, bundlePath, relPathVector, pdfSteps, ctx, done](
+                                bool collectionsOk) {
+                                if (m_cancelled || m_completed) {
+                                    return;
+                                }
+                                if (!collectionsOk) {
+                                    addWarning(tr("Notebook upload incomplete: %1")
+                                                   .arg(plan.notebookName));
+                                    done(false);
+                                    return;
+                                }
+                                QVector<Step> transfers =
+                                    uploadSteps(plan.remoteDir, bundlePath, relPathVector, ctx);
+                                transfers += pdfSteps;
+                                runStepsConcurrent(
+                                    transfers,
+                                    [this, plan, done](bool transferOk) {
+                                        if (m_cancelled || m_completed) {
+                                            return;
+                                        }
+                                        if (!transferOk) {
+                                            addWarning(tr("Notebook upload incomplete: %1")
+                                                           .arg(plan.notebookName));
+                                        }
+                                        done(transferOk);
+                                    });
+                            });
+                    });
             });
-        });
         return;
     }
     case NotebookAction::Update: {
@@ -1372,105 +1716,136 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
             }
         }
 
-        bool manifestChanged = false;
-        QVector<Step> pdfUploads;
-        if (!uploads.isEmpty()) {
-            preparePdfUploads(bundlePath, &manifestChanged, &pdfUploads);
+        auto runUpdate = [this, plan, bundlePath, uploads, downloads, deletesRemote,
+                          deletesLocal, ctx, done](bool manifestChanged,
+                                                   QVector<Step> pdfUploads) mutable {
+            if (m_cancelled || m_completed) {
+                return;
+            }
             // sync.json may have been rewritten above; make sure the latest
             // copy travels even if the file-level diff missed it.
             if (manifestChanged && !uploads.contains(QStringLiteral("sync.json"))) {
                 uploads.append(QStringLiteral("sync.json"));
             }
-        }
 
-        QSet<QString> uploadSet;
-        for (const QString& relPath : uploads) {
-            uploadSet.insert(relPath);
-        }
-
-        QVector<Step> collections = collectionSteps(plan.remoteDir, uploadSet);
-        QVector<Step> transfers;
-        QVector<QString> uploadVector;
-        for (const QString& relPath : uploads) {
-            uploadVector.append(relPath);
-        }
-        transfers += uploadSteps(plan.remoteDir, bundlePath, uploadVector);
-        QVector<QString> downloadVector;
-        for (const QString& relPath : downloads) {
-            downloadVector.append(relPath);
-        }
-        transfers += downloadSteps(plan.remoteDir, downloadVector, bundlePath);
-
-        for (const QString& relPath : deletesRemote) {
-            transfers.append([this, plan, relPath](std::function<void(bool)> next) {
-                const QString key = plan.remoteDir + '/' + relPath;
-                m_client->remove(key, [this, next, relPath, key](bool ok, const QString& error, int) {
-                    if (ok) {
-                        ++m_summary.deletedRemote;
-                        m_failedOps.remove(key);
-                    } else {
-                        m_failedOps.insert(key, FailedOp::DeleteRemote);
-                        addWarning(tr("Could not delete remote file %1: %2")
-                                       .arg(relPath, error));
-                    }
-                    next(ok);
-                });
-            });
-        }
-        for (const QString& relPath : deletesLocal) {
-            transfers.append([this, bundlePath, relPath, plan](std::function<void(bool)> next) {
-                const QString target = QDir(bundlePath).absoluteFilePath(relPath);
-                const QString key = plan.remoteDir + '/' + relPath;
-                if (!QFileInfo::exists(target)) {
-                    m_failedOps.remove(key);
-                    next(true);
-                    return;
-                }
-                if (QFile::remove(target)) {
-                    ++m_summary.deletedLocal;
-                    m_failedOps.remove(key);
-                    next(true);
-                } else {
-                    m_failedOps.insert(key, FailedOp::DeleteLocal);
-                    addWarning(tr("Could not delete local file: %1").arg(target));
-                    next(false);
-                }
-            });
-        }
-        transfers += pdfUploads;
-
-        runSteps(collections, [this, plan, bundlePath, transfers, downloads, finishAndContinue](bool ok) {
-            if (!ok) {
-                addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
-                finishAndContinue(false);
-                return;
+            QSet<QString> uploadSet;
+            for (const QString& relPath : uploads) {
+                uploadSet.insert(relPath);
             }
-            runStepsConcurrent(transfers, [this, plan, bundlePath, downloads, finishAndContinue](bool transferOk) {
-                if (!transferOk) {
-                    addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
-                    finishAndContinue(false);
-                    return;
-                }
-                QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(bundlePath);
-                QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-                runStepsConcurrent(pdfSteps, [this, bundlePath, downloads, finishAndContinue](bool pdfOk) {
-                    if (!pdfOk) {
-                        addWarning(tr("Some PDFs could not be downloaded."));
-                    }
-                    patchPdfPaths(bundlePath);
-                    // A rename on another device arrives as a new document.json
-                    // downloaded into the existing (old-named) bundle folder.
-                    // The library cache still holds the old name, so the launcher
-                    // would keep showing it. Refresh the display name from the
-                    // manifest we just downloaded. Library-only metadata (star,
-                    // folder, access history) is preserved by this refresh.
-                    if (downloads.contains(QStringLiteral("document.json"))) {
-                        NotebookLibrary::instance()->refreshNotebookName(bundlePath);
-                    }
-                    finishAndContinue(pdfOk);
+            QVector<QString> uploadVector;
+            for (const QString& relPath : uploads) {
+                uploadVector.append(relPath);
+            }
+            QVector<QString> downloadVector;
+            for (const QString& relPath : downloads) {
+                downloadVector.append(relPath);
+            }
+            QVector<Step> transfers =
+                uploadSteps(plan.remoteDir, bundlePath, uploadVector, ctx);
+            transfers += downloadSteps(plan.remoteDir, downloadVector, bundlePath);
+
+            for (const QString& relPath : deletesRemote) {
+                transfers.append([this, plan, relPath, ctx](std::function<void(bool)> next) {
+                    const QString key = plan.remoteDir + '/' + relPath;
+                    m_client->remove(key, [this, next, relPath, key, ctx](
+                                              bool ok, const QString& error, int status) {
+                        noteHttpStatus(status);
+                        if (ok) {
+                            ++m_summary.deletedRemote;
+                            m_failedOps.remove(key);
+                            if (ctx) {
+                                ctx->remoteFiles.remove(relPath);
+                            }
+                        } else {
+                            m_failedOps.insert(key, FailedOp::DeleteRemote);
+                            addWarning(tr("Could not delete remote file %1: %2")
+                                           .arg(relPath, error));
+                        }
+                        next(ok);
+                    });
                 });
-            });
-        });
+            }
+            for (const QString& relPath : deletesLocal) {
+                transfers.append([this, bundlePath, relPath, plan](
+                                     std::function<void(bool)> next) {
+                    const QString target = QDir(bundlePath).absoluteFilePath(relPath);
+                    const QString key = plan.remoteDir + '/' + relPath;
+                    if (!QFileInfo::exists(target)) {
+                        m_failedOps.remove(key);
+                        next(true);
+                        return;
+                    }
+                    if (QFile::remove(target)) {
+                        ++m_summary.deletedLocal;
+                        m_failedOps.remove(key);
+                        next(true);
+                    } else {
+                        m_failedOps.insert(key, FailedOp::DeleteLocal);
+                        addWarning(tr("Could not delete local file: %1").arg(target));
+                        next(false);
+                    }
+                });
+            }
+            transfers += pdfUploads;
+
+            ensureCollectionsAsync(
+                plan.remoteDir, uploadSet,
+                pdfUploads.isEmpty() ? QString() : QStringLiteral("pdfs"),
+                [this, plan, bundlePath, transfers, downloads, done](bool collectionsOk) {
+                    if (m_cancelled || m_completed) {
+                        return;
+                    }
+                    if (!collectionsOk) {
+                        addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
+                        done(false);
+                        return;
+                    }
+                    runStepsConcurrent(
+                        transfers,
+                        [this, plan, bundlePath, downloads, done](bool transferOk) {
+                            if (m_cancelled || m_completed) {
+                                return;
+                            }
+                            if (!transferOk) {
+                                addWarning(tr("Update incomplete: %1").arg(plan.notebookName));
+                                done(false);
+                                return;
+                            }
+                            runPdfDownloadPhase(
+                                bundlePath,
+                                [this, bundlePath, downloads, done](bool pdfOk) {
+                                    if (m_cancelled || m_completed) {
+                                        return;
+                                    }
+                                    if (!pdfOk) {
+                                        addWarning(
+                                            tr("Some PDFs could not be downloaded."));
+                                    }
+                                    patchPdfPaths(bundlePath);
+                                    // A rename on another device arrives as a new document.json
+                                    // downloaded into the existing (old-named) bundle folder.
+                                    // The library cache still holds the old name, so the launcher
+                                    // would keep showing it. Refresh the display name from the
+                                    // manifest we just downloaded. Library-only metadata (star,
+                                    // folder, access history) is preserved by this refresh.
+                                    if (downloads.contains(QStringLiteral("document.json"))) {
+                                        NotebookLibrary::instance()->refreshNotebookName(bundlePath);
+                                    }
+                                    done(pdfOk);
+                                });
+                        });
+                });
+        };
+
+        if (!uploads.isEmpty()) {
+            preparePdfUploadsAsync(
+                bundlePath,
+                [runUpdate](bool changed, const QVector<Step>& pdfSteps) mutable {
+                    runUpdate(changed, pdfSteps);
+                });
+        } else {
+            runUpdate(false, QVector<Step>());
+        }
         return;
     }
     case NotebookAction::DownloadNew: {
@@ -1479,7 +1854,7 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
         QDir(tempDir).removeRecursively();
         if (!QDir().mkpath(tempDir)) {
             addWarning(tr("Cannot create local folder for %1").arg(plan.documentId));
-            finishAndContinue(false);
+            done(false);
             return;
         }
 
@@ -1494,17 +1869,21 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
         }
 
         QVector<Step> steps = downloadSteps(plan.remoteDir, relVector, tempDir);
-        runStepsConcurrent(steps, [this, plan, tempDir, finishAndContinue](bool ok) {
+        runStepsConcurrent(steps, [this, plan, tempDir, done](bool ok) {
+            if (m_cancelled || m_completed) {
+                return;
+            }
             if (!ok) {
                 addWarning(tr("Download incomplete: %1").arg(plan.notebookName));
                 QDir(tempDir).removeRecursively();
-                finishAndContinue(false);
+                done(false);
                 return;
             }
-            QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(tempDir);
-            QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-            runStepsConcurrent(pdfSteps, [this, plan, tempDir, finishAndContinue](bool pdfOk) {
+            runPdfDownloadPhase(tempDir, [this, plan, tempDir, done](bool pdfOk) {
                 Q_UNUSED(pdfOk);
+                if (m_cancelled || m_completed) {
+                    return;
+                }
                 patchPdfPaths(tempDir);
                 const ManifestInfo info = readNotebookManifest(tempDir);
                 const QString displayName =
@@ -1525,26 +1904,34 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
                         NotebookLibrary::instance()->setStarredFolder(target, folder);
                     }
                 }
-                finishAndContinue(moved);
+                done(moved);
             });
         });
         return;
     }
     case NotebookAction::DeleteRemote:
-        runSteps({[this, plan](std::function<void(bool)> next) {
+        runSteps({[this, plan, done](std::function<void(bool)> next) {
                       // Keep the server copy recoverable: move it aside instead
                       // of deleting it. pruneTrash() clears old entries later.
                       const QString parked = QStringLiteral("trash/")
                           + QString::number(QDateTime::currentMSecsSinceEpoch())
                           + QLatin1Char('_') + plan.documentId;
                       m_client->makeCollection(QStringLiteral("trash"),
-                                               [this, plan, parked, next](bool, const QString&, int) {
+                                               [this, plan, parked, next, done](bool, const QString&, int status) {
+                          noteHttpStatus(status);
                           m_client->moveCollection(plan.remoteDir, parked,
-                                                   [this, next, parked](
-                                                       bool moved, const QString& error, int) {
+                                                   [this, plan, next, done, parked](
+                                                       bool moved, const QString& error, int moveStatus) {
+                              noteHttpStatus(moveStatus);
                               if (moved) {
                                   ++m_summary.deletedRemote;
                                   appendLog(QStringLiteral("parked deleted notebook in ") + parked);
+                                  m_state.notebooks.remove(plan.documentId);
+                                  saveState();
+                                  // The deletion is done; forget the intent so a later
+                                  // restore of the same id is not deleted again.
+                                  NotebookLibrary::instance()->clearDeletedNotebookIds(
+                                      {plan.documentId});
                                   next(true);
                                   return;
                               }
@@ -1558,17 +1945,7 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
                           });
                       });
                   }},
-                 [this, plan, finishAndContinue](bool ok) {
-                     if (ok) {
-                         m_state.notebooks.remove(plan.documentId);
-                         saveState();
-                         // The deletion is done; forget the intent so a later
-                         // restore of the same id is not deleted again.
-                         NotebookLibrary::instance()->clearDeletedNotebookIds(
-                             {plan.documentId});
-                     }
-                     finishAndContinue(ok);
-                 });
+                 [done](bool ok) { done(ok); });
         return;
     case NotebookAction::DeleteLocal: {
         const QString bundlePath = plan.localPath;
@@ -1595,17 +1972,18 @@ void WebDavSyncEngine::executePlan(const NotebookPlan& plan)
             m_state.notebooks.remove(plan.documentId);
             saveState();
         }
-        finishAndContinue(removed);
+        done(removed);
         return;
     }
     case NotebookAction::UpToDate:
     case NotebookAction::Conflict:
-        finishAndContinue(true);
+        done(true);
         return;
     }
 }
 
 void WebDavSyncEngine::executeKeepLocal(const NotebookPlan& plan,
+                                        std::shared_ptr<PlanContext> ctx,
                                         std::function<void(bool)> done)
 {
     const QString bundlePath = plan.localPath;
@@ -1615,67 +1993,94 @@ void WebDavSyncEngine::executeKeepLocal(const NotebookPlan& plan,
         return;
     }
 
-    bool manifestChanged = false;
-    QVector<Step> pdfSteps;
-    preparePdfUploads(bundlePath, &manifestChanged, &pdfSteps);
-
-    const LocalNotebookSnapshot fresh = scanNotebook(bundlePath);
-    QVector<QString> relVector;
-    QSet<QString> localRelPaths;
-    for (auto it = fresh.files.constBegin(); it != fresh.files.constEnd(); ++it) {
-        relVector.append(it.key());
-        localRelPaths.insert(it.key());
-    }
-
-    QStringList remoteOnly;
-    auto remoteIt = m_remote.constFind(plan.documentId);
-    if (remoteIt != m_remote.constEnd()) {
-        for (auto it = remoteIt.value().files.constBegin();
-             it != remoteIt.value().files.constEnd(); ++it) {
-            if (!localRelPaths.contains(it.key())) {
-                remoteOnly.append(it.key());
+    preparePdfUploadsAsync(
+        bundlePath,
+        [this, plan, bundlePath, ctx, done](bool manifestChanged,
+                                           const QVector<Step>& pdfSteps) {
+            Q_UNUSED(manifestChanged);
+            if (m_cancelled || m_completed) {
+                return;
             }
-        }
-    }
+            auto freshOutcome = std::make_shared<LocalNotebookSnapshot>();
+            runBackground(
+                [bundlePath, freshOutcome]() { *freshOutcome = scanNotebook(bundlePath); },
+                [this, plan, bundlePath, pdfSteps, freshOutcome, ctx, done]() {
+                    const LocalNotebookSnapshot fresh = *freshOutcome;
+                    QVector<QString> relVector;
+                    QSet<QString> localRelPaths;
+                    for (auto it = fresh.files.constBegin(); it != fresh.files.constEnd();
+                         ++it) {
+                        relVector.append(it.key());
+                        localRelPaths.insert(it.key());
+                    }
 
-    QSet<QString> localSet;
-    for (const QString& relPath : relVector) {
-        localSet.insert(relPath);
-    }
-    QVector<Step> collections = collectionSteps(plan.remoteDir, localSet);
-    QVector<Step> transfers = uploadSteps(plan.remoteDir, bundlePath, relVector);
-    for (const QString& relPath : remoteOnly) {
-        transfers.append([this, plan, relPath](std::function<void(bool)> next) {
-            const QString key = plan.remoteDir + '/' + relPath;
-            m_client->remove(key, [this, next, key](bool ok, const QString& error, int) {
-                if (ok) {
-                    ++m_summary.deletedRemote;
-                    m_failedOps.remove(key);
-                } else {
-                    m_failedOps.insert(key, FailedOp::DeleteRemote);
-                    addWarning(error);
-                }
-                next(ok);
-            });
-        });
-    }
-    transfers += pdfSteps;
+                    QStringList remoteOnly;
+                    auto remoteIt = m_remote.constFind(plan.documentId);
+                    if (remoteIt != m_remote.constEnd()) {
+                        for (auto it = remoteIt.value().files.constBegin();
+                             it != remoteIt.value().files.constEnd(); ++it) {
+                            if (!localRelPaths.contains(it.key())) {
+                                remoteOnly.append(it.key());
+                            }
+                        }
+                    }
 
-    runSteps(collections, [this, plan, transfers, done](bool ok) {
-        if (!ok) {
-            done(false);
-            return;
-        }
-        runStepsConcurrent(transfers, [this, plan, done](bool transferOk) {
-            if (transferOk) {
-                ++m_summary.conflictsResolved;
-            }
-            done(transferOk);
+                    ensureCollectionsAsync(
+                        plan.remoteDir, localRelPaths,
+                        pdfSteps.isEmpty() ? QString() : QStringLiteral("pdfs"),
+                        [this, plan, bundlePath, relVector, remoteOnly, pdfSteps, ctx,
+                         done](bool collectionsOk) {
+                            if (m_cancelled || m_completed) {
+                                return;
+                            }
+                            if (!collectionsOk) {
+                                done(false);
+                                return;
+                            }
+                            QVector<Step> transfers =
+                                uploadSteps(plan.remoteDir, bundlePath, relVector, ctx);
+                            for (const QString& relPath : remoteOnly) {
+                                transfers.append([this, plan, relPath, ctx](
+                                                     std::function<void(bool)> next) {
+                                    const QString key = plan.remoteDir + '/' + relPath;
+                                    m_client->remove(
+                                        key, [this, next, key, relPath, ctx](
+                                                 bool ok, const QString& error, int status) {
+                                            noteHttpStatus(status);
+                                            if (ok) {
+                                                ++m_summary.deletedRemote;
+                                                m_failedOps.remove(key);
+                                                if (ctx) {
+                                                    ctx->remoteFiles.remove(relPath);
+                                                }
+                                            } else {
+                                                m_failedOps.insert(key,
+                                                                   FailedOp::DeleteRemote);
+                                                addWarning(error);
+                                            }
+                                            next(ok);
+                                        });
+                                });
+                            }
+                            transfers += pdfSteps;
+                            runStepsConcurrent(
+                                transfers,
+                                [this, done](bool transferOk) {
+                                    if (m_cancelled || m_completed) {
+                                        return;
+                                    }
+                                    if (transferOk) {
+                                        ++m_summary.conflictsResolved;
+                                    }
+                                    done(transferOk);
+                                });
+                        });
+                });
         });
-    });
 }
 
 void WebDavSyncEngine::executeKeepRemote(const NotebookPlan& plan,
+                                         std::shared_ptr<PlanContext> ctx,
                                          std::function<void(bool)> done)
 {
     const QString bundlePath = plan.localPath;
@@ -1698,58 +2103,71 @@ void WebDavSyncEngine::executeKeepRemote(const NotebookPlan& plan,
         remoteRelPaths.insert(it.key());
     }
 
-    const LocalNotebookSnapshot local = scanNotebook(bundlePath);
-    QStringList localOnly;
-    for (auto it = local.files.constBegin(); it != local.files.constEnd(); ++it) {
-        if (!remoteRelPaths.contains(it.key())) {
-            localOnly.append(it.key());
-        }
-    }
-
-    QVector<Step> steps = downloadSteps(plan.remoteDir, relVector, bundlePath);
-    for (const QString& relPath : localOnly) {
-        steps.append([this, bundlePath, relPath, plan](std::function<void(bool)> next) {
-            const QString target = QDir(bundlePath).absoluteFilePath(relPath);
-            const QString key = plan.remoteDir + '/' + relPath;
-            if (!QFileInfo::exists(target)) {
-                m_failedOps.remove(key);
-                next(true);
-                return;
+    auto localOutcome = std::make_shared<LocalNotebookSnapshot>();
+    runBackground(
+        [bundlePath, localOutcome]() { *localOutcome = scanNotebook(bundlePath); },
+        [this, plan, bundlePath, relVector, remoteRelPaths, localOutcome, ctx, done]() {
+            const LocalNotebookSnapshot local = *localOutcome;
+            QStringList localOnly;
+            for (auto it = local.files.constBegin(); it != local.files.constEnd(); ++it) {
+                if (!remoteRelPaths.contains(it.key())) {
+                    localOnly.append(it.key());
+                }
             }
-            if (QFile::remove(target)) {
-                ++m_summary.deletedLocal;
-                m_failedOps.remove(key);
-                next(true);
-            } else {
-                m_failedOps.insert(key, FailedOp::DeleteLocal);
-                addWarning(tr("Could not delete local file: %1").arg(target));
-                next(false);
-            }
-        });
-    }
 
-    runStepsConcurrent(steps, [this, plan, bundlePath, done](bool ok) {
-        if (!ok) {
-            done(false);
-            return;
-        }
-        QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(bundlePath);
-        QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-        runStepsConcurrent(pdfSteps, [this, bundlePath, done](bool pdfOk) {
-            Q_UNUSED(pdfOk);
-            patchPdfPaths(bundlePath);
-            ++m_summary.conflictsResolved;
-            done(true);
+            QVector<Step> steps = downloadSteps(plan.remoteDir, relVector, bundlePath);
+            for (const QString& relPath : localOnly) {
+                steps.append([this, bundlePath, relPath, plan](std::function<void(bool)> next) {
+                    const QString target = QDir(bundlePath).absoluteFilePath(relPath);
+                    const QString key = plan.remoteDir + '/' + relPath;
+                    if (!QFileInfo::exists(target)) {
+                        m_failedOps.remove(key);
+                        next(true);
+                        return;
+                    }
+                    if (QFile::remove(target)) {
+                        ++m_summary.deletedLocal;
+                        m_failedOps.remove(key);
+                        next(true);
+                    } else {
+                        m_failedOps.insert(key, FailedOp::DeleteLocal);
+                        addWarning(tr("Could not delete local file: %1").arg(target));
+                        next(false);
+                    }
+                });
+            }
+
+            runStepsConcurrent(steps, [this, plan, bundlePath, ctx, done](bool ok) {
+                if (m_cancelled || m_completed) {
+                    return;
+                }
+                if (!ok) {
+                    done(false);
+                    return;
+                }
+                runPdfDownloadPhase(bundlePath, [this, bundlePath, ctx, done](bool pdfOk) {
+                    if (m_cancelled || m_completed) {
+                        return;
+                    }
+                    Q_UNUSED(pdfOk);
+                    patchPdfPaths(bundlePath);
+                    ++m_summary.conflictsResolved;
+                    if (!pdfOk) {
+                        ctx->baselineComplete = false;
+                    }
+                    done(true);
+                });
+            });
         });
-    });
 }
 
 void WebDavSyncEngine::executeKeepBoth(const NotebookPlan& plan,
+                                       std::shared_ptr<PlanContext> ctx,
                                        std::function<void(bool)> done)
 {
     auto remoteIt = m_remote.constFind(plan.documentId);
     if (remoteIt == m_remote.constEnd() || plan.localPath.isEmpty()) {
-        executeKeepLocal(plan, done);
+        executeKeepLocal(plan, ctx, done);
         return;
     }
 
@@ -1760,7 +2178,7 @@ void WebDavSyncEngine::executeKeepBoth(const NotebookPlan& plan,
     QDir(tempDir).removeRecursively();
     if (!QDir().mkpath(tempDir)) {
         addWarning(tr("Cannot create a conflict copy folder."));
-        executeKeepLocal(plan, done);
+        executeKeepLocal(plan, ctx, done);
         return;
     }
 
@@ -1771,16 +2189,20 @@ void WebDavSyncEngine::executeKeepBoth(const NotebookPlan& plan,
     }
 
     QVector<Step> steps = downloadSteps(plan.remoteDir, relVector, tempDir);
-    runStepsConcurrent(steps, [this, plan, tempDir, done](bool ok) {
-        if (!ok) {
-            QDir(tempDir).removeRecursively();
-            executeKeepLocal(plan, done);
+    runStepsConcurrent(steps, [this, plan, tempDir, ctx, done](bool ok) {
+        if (m_cancelled || m_completed) {
             return;
         }
-        QVector<PdfTransfer> pdfDownloads = preparePdfDownloads(tempDir);
-        QVector<Step> pdfSteps = pdfDownloadSteps(pdfDownloads);
-        runStepsConcurrent(pdfSteps, [this, plan, tempDir, done](bool pdfOk) {
+        if (!ok) {
+            QDir(tempDir).removeRecursively();
+            executeKeepLocal(plan, ctx, done);
+            return;
+        }
+        runPdfDownloadPhase(tempDir, [this, plan, tempDir, ctx, done](bool pdfOk) {
             Q_UNUSED(pdfOk);
+            if (m_cancelled || m_completed) {
+                return;
+            }
             patchPdfPaths(tempDir);
 
             // The copy needs its own identity so both notebooks can sync.
@@ -1810,7 +2232,7 @@ void WebDavSyncEngine::executeKeepBoth(const NotebookPlan& plan,
                 addWarning(tr("Could not move the server copy into place."));
             }
 
-            executeKeepLocal(plan, done);
+            executeKeepLocal(plan, ctx, done);
         });
     });
 }
@@ -1972,6 +2394,103 @@ void WebDavSyncEngine::runSteps(const QVector<Step>& steps,
     (*runner)(true);
 }
 
+void WebDavSyncEngine::runPdfDownloadPhase(const QString& bundlePath,
+                                           std::function<void(bool)> done)
+{
+    m_pdfDownloadQueue.append([this, bundlePath, done]() {
+        const QVector<PdfTransfer> downloads = preparePdfDownloads(bundlePath);
+        const QVector<Step> steps = pdfDownloadSteps(downloads);
+        runStepsConcurrent(steps, [this, done](bool ok) {
+            done(ok);
+            m_pdfDownloadBusy = false;
+            pumpPdfDownloadQueue();
+        });
+    });
+    pumpPdfDownloadQueue();
+}
+
+void WebDavSyncEngine::pumpPdfDownloadQueue()
+{
+    if (m_pdfDownloadBusy || m_cancelled || m_completed) {
+        return;
+    }
+    if (m_pdfDownloadQueue.isEmpty()) {
+        return;
+    }
+    auto task = m_pdfDownloadQueue.takeFirst();
+    m_pdfDownloadBusy = true;
+    task();
+}
+
+void WebDavSyncEngine::acquireTransferSlot(std::function<void()> start)
+{
+    if (m_cancelled || m_completed) {
+        return;
+    }
+    m_slotQueue.append(std::move(start));
+    pumpTransferSlots();
+}
+
+void WebDavSyncEngine::releaseTransferSlot()
+{
+    if (m_activeTransfers > 0) {
+        --m_activeTransfers;
+    }
+    pumpTransferSlots();
+}
+
+void WebDavSyncEngine::pumpTransferSlots()
+{
+    if (m_pumpingSlots || m_cancelled || m_completed || m_backoffActive) {
+        return;
+    }
+    m_pumpingSlots = true;
+    while (!m_cancelled && !m_completed && !m_backoffActive
+           && m_activeTransfers < m_parallelLimit && !m_slotQueue.isEmpty()) {
+        const std::function<void()> start = m_slotQueue.takeFirst();
+        ++m_activeTransfers;
+        start();
+    }
+    m_pumpingSlots = false;
+}
+
+void WebDavSyncEngine::noteHttpStatus(int status)
+{
+    if (status == 429 || status == 503) {
+        // The server is throttling: halve the pool and pause new starts so the
+        // rest of the queue does not pile on while the server recovers.
+        m_parallelLimit = qMax(1, m_parallelLimit / 2);
+        m_successStreak = 0;
+        startBackoff();
+        return;
+    }
+    if (status >= 200 && status < 300) {
+        if (++m_successStreak >= kSuccessRamp) {
+            m_successStreak = 0;
+            if (m_parallelLimit < kMaxParallelTransfers) {
+                ++m_parallelLimit;
+            }
+            pumpTransferSlots();
+        }
+    }
+}
+
+void WebDavSyncEngine::startBackoff()
+{
+    m_backoffMs = m_backoffMs <= 0 ? kBackoffInitialMs
+                                   : qMin(kBackoffMaxMs, m_backoffMs * 2);
+    m_backoffActive = true;
+    if (!m_backoffTimer) {
+        m_backoffTimer = new QTimer(this);
+        m_backoffTimer->setSingleShot(true);
+        connect(m_backoffTimer, &QTimer::timeout, this, [this]() {
+            m_backoffActive = false;
+            pumpTransferSlots();
+        });
+    }
+    m_backoffTimer->start(m_backoffMs);
+}
+
 void WebDavSyncEngine::runStepsConcurrent(const QVector<Step>& steps,
                                           std::function<void(bool)> done)
 {
@@ -1986,6 +2505,7 @@ void WebDavSyncEngine::runStepsConcurrent(const QVector<Step>& steps,
         int next = 0;
         int active = 0;
         int failures = 0;
+        bool stopped = false;
         bool finished = false;
         std::function<void()> pump;
     };
@@ -1994,41 +2514,63 @@ void WebDavSyncEngine::runStepsConcurrent(const QVector<Step>& steps,
     shared->done = std::move(done);
 
     shared->pump = [this, shared]() {
-        if (shared->finished) {
+        if (shared->finished || shared->stopped) {
             return;
         }
-        if (m_cancelled) {
+        if (m_cancelled || m_completed) {
             shared->finished = true;
+            shared->stopped = true;
             shared->done(false);
             return;
         }
 
-        while (shared->failures == 0 && shared->active < kMaxParallelTransfers
-               && shared->next < shared->steps.size()) {
+        while (shared->failures == 0 && shared->next < shared->steps.size()) {
             const Step step = shared->steps.at(shared->next++);
             ++shared->active;
-            step([shared](bool ok) {
-                --shared->active;
-                if (!ok) {
-                    ++shared->failures;
-                }
-                if (shared->finished) {
-                    return;
-                }
-                if (shared->failures > 0) {
-                    // In-flight transfers still finish; nothing new starts.
-                    if (shared->active == 0) {
+            acquireTransferSlot([this, step, shared]() {
+                if (shared->finished || shared->stopped || m_cancelled || m_completed) {
+                    // The batch failed or was cancelled while this step waited
+                    // for a transfer slot; it must not start any more work.
+                    if (shared->active > 0) {
+                        --shared->active;
+                    }
+                    releaseTransferSlot();
+                    if (!shared->finished && shared->failures > 0
+                        && shared->active == 0) {
                         shared->finished = true;
                         shared->done(false);
                     }
                     return;
                 }
-                if (shared->next >= shared->steps.size() && shared->active == 0) {
-                    shared->finished = true;
-                    shared->done(true);
-                    return;
-                }
-                shared->pump();
+                step([this, shared](bool ok) {
+                    if (shared->active > 0) {
+                        --shared->active;
+                    }
+                    if (!ok && !shared->finished) {
+                        ++shared->failures;
+                        shared->stopped = true;
+                    }
+                    // Free the permit before chaining, so the next stage or
+                    // another notebook can start immediately.
+                    releaseTransferSlot();
+                    if (shared->finished) {
+                        return;
+                    }
+                    if (shared->failures > 0) {
+                        // In-flight transfers still finish; nothing new starts.
+                        if (shared->active == 0) {
+                            shared->finished = true;
+                            shared->done(false);
+                        }
+                        return;
+                    }
+                    if (shared->next >= shared->steps.size() && shared->active == 0) {
+                        shared->finished = true;
+                        shared->done(true);
+                        return;
+                    }
+                    shared->pump();
+                });
             });
         }
 
@@ -2063,51 +2605,20 @@ QString WebDavSyncEngine::localPdfForEntry(const PdfMappingEntry& entry) const
     return QString();
 }
 
-QString WebDavSyncEngine::ensureManagedPdfCopy(const QFileInfo& source,
-                                              const QString& remoteName)
+void WebDavSyncEngine::preparePdfUploadsAsync(
+    const QString& bundlePath,
+    std::function<void(bool manifestChanged, const QVector<Step>& pdfSteps)> done)
 {
-    if (remoteName.isEmpty() || !isSafeFileName(remoteName)) {
-        return QString();
-    }
-    const QString managedRoot = QFileInfo(pdfsDir()).canonicalFilePath();
-    if (!managedRoot.isEmpty()
-        && QFileInfo(source.absolutePath()).canonicalFilePath() == managedRoot) {
-        return source.absoluteFilePath();
-    }
-
-    const QDir dir(pdfsDir());
-    if (!dir.exists() && !QDir().mkpath(pdfsDir())) {
-        return QString();
-    }
-    const QString target = dir.absoluteFilePath(remoteName);
-    if (QFileInfo::exists(target)) {
-        // Content-addressed: the name already implies these bytes.
-        return target;
-    }
-    if (!QFile::copy(source.absoluteFilePath(), target)) {
-        addWarning(tr("Could not keep a managed copy of the PDF %1")
-                       .arg(source.fileName()));
-        return QString();
-    }
-    appendLog(QStringLiteral("managed PDF copy %1 -> %2")
-                  .arg(source.absoluteFilePath(), target));
-    return target;
-}
-
-QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
-    const QString& bundlePath, bool* manifestChanged, QVector<Step>* uploadSteps)
-{
-    *manifestChanged = false;
-    QVector<PdfTransfer> transfers;
-
     QFile manifestFile(QDir(bundlePath).absoluteFilePath(QStringLiteral("document.json")));
     if (!manifestFile.open(QIODevice::ReadOnly)) {
-        return transfers;
+        done(false, QVector<Step>());
+        return;
     }
     const QJsonDocument doc = QJsonDocument::fromJson(manifestFile.readAll());
     manifestFile.close();
     if (!doc.isObject()) {
-        return transfers;
+        done(false, QVector<Step>());
+        return;
     }
     const QJsonObject root = doc.object();
     const bool hasSources = root.value("pdf_sources").isArray();
@@ -2142,14 +2653,8 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
         sources.append(ref);
     }
 
-    NotebookSyncManifest manifest;
-    manifest.format = 1;
-    manifest.documentId = root.value("notebook_id").toString();
-
-    bool copiedToManaged = false;
+    QVector<PdfSourceTask> tasks;
     for (const SourceRef& source : sources) {
-        // Hashing a large PDF can take a while; that is still progress.
-        touchActivity();
         if (source.bundled) {
             continue;
         }
@@ -2164,132 +2669,152 @@ QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfUploads(
                 resolved = QDir(bundlePath).absoluteFilePath(source.relativePath);
             }
         }
-        const QFileInfo info(resolved);
-        if (resolved.isEmpty() || !info.exists() || !info.isFile()) {
-            addWarning(tr("The PDF for notebook %1 is missing: %2")
-                           .arg(QFileInfo(bundlePath).fileName(),
-                                source.path.isEmpty() ? source.relativePath : source.path));
-            continue;
-        }
-
-        const QString sha = fullHashForFile(info.absoluteFilePath());
-        if (sha.isEmpty()) {
-            addWarning(tr("Cannot hash PDF: %1").arg(resolved));
-            continue;
-        }
-
-        PdfMappingEntry entry;
-        entry.sourceKey = source.key;
-        entry.remoteName = sha.left(32) + QLatin1Char('_') + sanitizeFileName(info.fileName());
-        // A previously downloaded PDF already lives under pdfs/ with its
-        // content-addressed name. Reusing that name prevents nesting it under
-        // a second hash prefix on every sync.
-        const QString pdfsCanonical = QFileInfo(pdfsDir()).canonicalFilePath();
-        if (!pdfsCanonical.isEmpty()
-            && QFileInfo(info.absolutePath()).canonicalFilePath() == pdfsCanonical
-            && info.fileName().startsWith(sha.left(32) + QLatin1Char('_'))) {
-            entry.remoteName = info.fileName();
-        }
-        entry.sha256 = sha;
-        entry.size = info.size();
-        entry.fileName = info.fileName();
-        manifest.pdfs.insert(entry.sourceKey, entry);
-
-        // Keep one managed copy of every PDF. Otherwise this notebook points at
-        // wherever the user happened to open the file from, and the moment
-        // another device syncs its own copy the path in document.json becomes
-        // invalid here and the PDF looks lost.
-        const QString managedCopy = ensureManagedPdfCopy(info, entry.remoteName);
-        const QString localPath =
-            managedCopy.isEmpty() ? info.absoluteFilePath() : managedCopy;
-        if (!managedCopy.isEmpty() && managedCopy != info.absoluteFilePath()) {
-            copiedToManaged = true;
-        }
-
-        PdfSyncState pdfState;
-        pdfState.remoteName = entry.remoteName;
-        pdfState.sha256 = sha;
-        pdfState.size = info.size();
-        pdfState.sourcePath = localPath;
-        pdfState.sourceMtimeMs = info.lastModified().toMSecsSinceEpoch();
-        m_state.pdfs.insert(sha, pdfState);
-
-        // Presence is not enough: a half-written or 0-byte copy on the server
-        // used to look "already uploaded", so every device kept downloading
-        // the broken file while sync reported everything as up to date.
-        const auto remotePdf = m_remotePdfs.constFind(entry.remoteName);
-        const bool missingRemote = remotePdf == m_remotePdfs.constEnd();
-        const bool damagedRemote =
-            !missingRemote && info.size() > 0 && remotePdf.value().size != info.size();
-        if (damagedRemote) {
-            addWarning(tr("The server copy of %1 has the wrong size (%2 bytes instead of "
-                          "%3); uploading it again.")
-                           .arg(entry.remoteName)
-                           .arg(remotePdf.value().size)
-                           .arg(info.size()));
-            appendLog(QStringLiteral("pdf size mismatch on the server: %1 (%2 vs %3)")
-                          .arg(entry.remoteName)
-                          .arg(remotePdf.value().size)
-                          .arg(info.size()));
-        }
-        if ((missingRemote || damagedRemote)
-            && !m_uploadedPdfNames.contains(entry.remoteName)) {
-            m_uploadedPdfNames.insert(entry.remoteName);
-            PdfTransfer transfer;
-            transfer.remoteName = entry.remoteName;
-            transfer.localPath = localPath;
-            transfers.append(transfer);
-        }
+        PdfSourceTask task;
+        task.key = source.key;
+        task.absolutePath = resolved.isEmpty() ? resolved
+                                               : QFileInfo(resolved).absoluteFilePath();
+        task.displayedPath = source.path.isEmpty() ? source.relativePath : source.path;
+        tasks.append(task);
     }
 
-    const NotebookSyncManifest existing = NotebookSyncManifest::load(bundlePath);
-    const bool changed = existing.toJson() != manifest.toJson();
-    const QString manifestPath =
-        QDir(bundlePath).absoluteFilePath(QStringLiteral("sync.json"));
-    if (manifest.pdfs.isEmpty()) {
-        // The notebook has no PDF: drop a manifest left by an older build so
-        // the bundle does not carry a meaningless file around.
-        if (QFileInfo::exists(manifestPath)) {
-            const NotebookSyncManifest previous = NotebookSyncManifest::load(bundlePath);
-            if (previous.pdfs.isEmpty() && QFile::remove(manifestPath)) {
-                appendLog(QStringLiteral("removed empty sync.json from ") + bundlePath);
+    const QString bundleName = QFileInfo(bundlePath).fileName();
+    const QString documentId = root.value("notebook_id").toString();
+    const QString pdfsRoot = pdfsDir();
+    const QMap<QString, PdfSyncState> hashCache = m_state.pdfHashes;
+    auto outcomes = std::make_shared<QVector<PdfSourceOutcome>>();
+
+    runBackground(
+        [tasks, pdfsRoot, hashCache, outcomes]() {
+            outcomes->reserve(tasks.size());
+            for (const PdfSourceTask& task : tasks) {
+                outcomes->append(preparePdfSource(task, pdfsRoot, hashCache));
             }
-        }
-        return transfers;
-    }
-    if (changed) {
-        if (manifest.save(bundlePath)) {
-            *manifestChanged = true;
-        } else {
-            addWarning(tr("Could not write sync.json for %1").arg(
-                QFileInfo(bundlePath).fileName()));
-        }
-    }
+        },
+        [this, done, outcomes, documentId, bundlePath, bundleName]() {
+            NotebookSyncManifest manifest;
+            manifest.format = 1;
+            manifest.documentId = documentId;
+            QVector<PdfTransfer> transfers;
+            bool copiedToManaged = false;
 
-    if (copiedToManaged) {
-        // document.json still names the user's original file; point it at the
-        // managed copy so every device sees the same, portable reference.
-        patchPdfPaths(bundlePath);
-    }
+            for (const PdfSourceOutcome& o : *outcomes) {
+                // Hashing a large PDF can take a while; that is still progress.
+                touchActivity();
+                if (o.missing) {
+                    addWarning(tr("The PDF for notebook %1 is missing: %2")
+                                   .arg(bundleName, o.displayedPath));
+                    continue;
+                }
+                if (o.hashFailed) {
+                    addWarning(tr("Cannot hash PDF: %1").arg(o.displayedPath));
+                    continue;
+                }
+                if (!o.ok) {
+                    continue;
+                }
+                if (o.managedCopyFailed) {
+                    addWarning(tr("Could not keep a managed copy of the PDF %1")
+                                   .arg(o.fileName));
+                }
+                if (!o.logLine.isEmpty()) {
+                    appendLog(o.logLine);
+                }
 
-    if (!transfers.isEmpty()) {
-        QVector<Step> pdfSteps = pdfUploadSteps(transfers);
-        if (!m_remoteDirs.contains(QStringLiteral("pdfs"))) {
-            pdfSteps.prepend([this](std::function<void(bool)> next) {
-                m_client->makeCollection(QStringLiteral("pdfs"),
-                                         [this, next](bool ok, const QString& error, int) {
-                    if (!ok) {
-                        addWarning(error);
-                    } else {
-                        m_remoteDirs.insert(QStringLiteral("pdfs"));
+                PdfMappingEntry entry;
+                entry.sourceKey = o.key;
+                entry.remoteName = o.remoteName;
+                entry.sha256 = o.sha256;
+                entry.size = o.size;
+                entry.fileName = o.fileName;
+                manifest.pdfs.insert(entry.sourceKey, entry);
+
+                if (o.copiedToManaged) {
+                    copiedToManaged = true;
+                }
+
+                PdfSyncState pdfState;
+                pdfState.remoteName = entry.remoteName;
+                pdfState.sha256 = o.sha256;
+                pdfState.size = o.size;
+                pdfState.sourcePath = o.localPath;
+                pdfState.sourceMtimeMs = o.mtimeMs;
+                m_state.pdfs.insert(o.sha256, pdfState);
+
+                PdfSyncState hashState;
+                hashState.remoteName = entry.remoteName;
+                hashState.sha256 = o.sha256;
+                hashState.size = o.size;
+                hashState.sourcePath = o.absoluteSourcePath;
+                hashState.sourceMtimeMs = o.mtimeMs;
+                m_state.pdfHashes.insert(o.absoluteSourcePath, hashState);
+
+                // Presence is not enough: a half-written or 0-byte copy on the server
+                // used to look "already uploaded", so every device kept downloading
+                // the broken file while sync reported everything as up to date.
+                const auto remotePdf = m_remotePdfs.constFind(entry.remoteName);
+                const bool missingRemote = remotePdf == m_remotePdfs.constEnd();
+                const bool damagedRemote =
+                    !missingRemote && o.size > 0 && remotePdf.value().size != o.size;
+                if (damagedRemote) {
+                    addWarning(tr("The server copy of %1 has the wrong size (%2 bytes instead of "
+                                  "%3); uploading it again.")
+                                   .arg(entry.remoteName)
+                                   .arg(remotePdf.value().size)
+                                   .arg(o.size));
+                    appendLog(QStringLiteral("pdf size mismatch on the server: %1 (%2 vs %3)")
+                                  .arg(entry.remoteName)
+                                  .arg(remotePdf.value().size)
+                                  .arg(o.size));
+                }
+                if ((missingRemote || damagedRemote)
+                    && !m_uploadedPdfNames.contains(entry.remoteName)) {
+                    m_uploadedPdfNames.insert(entry.remoteName);
+                    PdfTransfer transfer;
+                    transfer.remoteName = entry.remoteName;
+                    transfer.localPath = o.localPath;
+                    transfers.append(transfer);
+                }
+            }
+
+            const NotebookSyncManifest existing = NotebookSyncManifest::load(bundlePath);
+            const bool changed = existing.toJson() != manifest.toJson();
+            const QString manifestPath =
+                QDir(bundlePath).absoluteFilePath(QStringLiteral("sync.json"));
+            if (manifest.pdfs.isEmpty()) {
+                // The notebook has no PDF: drop a manifest left by an older build so
+                // the bundle does not carry a meaningless file around.
+                if (QFileInfo::exists(manifestPath)) {
+                    const NotebookSyncManifest previous =
+                        NotebookSyncManifest::load(bundlePath);
+                    if (previous.pdfs.isEmpty() && QFile::remove(manifestPath)) {
+                        appendLog(QStringLiteral("removed empty sync.json from ")
+                                  + bundlePath);
                     }
-                    next(ok);
-                });
-            });
-        }
-        *uploadSteps += pdfSteps;
-    }
-    return transfers;
+                }
+                done(false, QVector<Step>());
+                return;
+            }
+
+            bool manifestChanged = false;
+            if (changed) {
+                if (manifest.save(bundlePath)) {
+                    manifestChanged = true;
+                } else {
+                    addWarning(tr("Could not write sync.json for %1")
+                                   .arg(QFileInfo(bundlePath).fileName()));
+                }
+            }
+            if (copiedToManaged) {
+                // document.json still names the user's original file; point it at the
+                // managed copy so every device sees the same, portable reference.
+                patchPdfPaths(bundlePath);
+            }
+            QVector<Step> pdfSteps;
+            if (!transfers.isEmpty()) {
+                pdfSteps = pdfUploadSteps(transfers);
+            }
+            done(manifestChanged, pdfSteps);
+        });
 }
 
 QVector<WebDavSyncEngine::PdfTransfer> WebDavSyncEngine::preparePdfDownloads(
@@ -2444,6 +2969,7 @@ void WebDavSyncEngine::patchPdfPaths(const QString& bundlePath)
 
 void WebDavSyncEngine::refreshBaseline(const QString& documentId,
                                        const QString& bundlePath,
+                                       std::shared_ptr<PlanContext> ctx,
                                        std::function<void()> done)
 {
     if (bundlePath.isEmpty() || !QDir(bundlePath).exists()) {
@@ -2453,135 +2979,134 @@ void WebDavSyncEngine::refreshBaseline(const QString& documentId,
         return;
     }
 
-    const LocalNotebookSnapshot local = scanNotebook(bundlePath);
-    if (!local.isValid()) {
-        m_state.notebooks.remove(documentId);
-        saveState();
-        done();
-        return;
-    }
-
-    m_client->list(QStringLiteral("notes/") + documentId, true,
-                   [this, documentId, local, done](
-                       bool ok, const QVector<WebDavEntry>& entries, const QString& error,
-                       int status) {
-        if (!ok && status != 404) {
-            addWarning(tr("Could not refresh sync state for %1: %2")
-                           .arg(local.name, error));
-            done();
-            return;
-        }
-
-        QMap<QString, RemoteFileInfo> remoteFiles;
-        const QString prefix = QStringLiteral("notes/") + documentId + '/';
-        for (const WebDavEntry& entry : entries) {
-            if (entry.isDir || !entry.relPath.startsWith(prefix)
-                || isIgnoredNoiseFile(QFileInfo(entry.relPath).fileName())) {
-                continue;
+    auto localOutcome = std::make_shared<LocalNotebookSnapshot>();
+    runBackground(
+        [bundlePath, localOutcome]() { *localOutcome = scanNotebook(bundlePath); },
+        [this, documentId, bundlePath, localOutcome, ctx, done]() {
+            const LocalNotebookSnapshot local = *localOutcome;
+            if (!local.isValid()) {
+                m_state.notebooks.remove(documentId);
+                saveState();
+                done();
+                return;
             }
-            RemoteFileInfo info;
-            info.mtimeMs = entry.mtimeMs;
-            info.size = entry.size;
-            info.etag = entry.etag;
-            const QString relPathInBundle = entry.relPath.mid(prefix.size());
-            if (!isSafeRelativePath(relPathInBundle)) {
-                continue;
+            if (ctx && ctx->baselineComplete) {
+                // Every operation reported the server-side identity of the
+                // files it touched (PUT response headers or the listing used
+                // for the plan), so the baseline is recorded without another
+                // full PROPFIND of the notebook.
+                applyBaseline(documentId, local, ctx->remoteFiles, done);
+                return;
             }
-            remoteFiles.insert(relPathInBundle, info);
-        }
 
-        NotebookSyncState newState;
-        newState.documentId = documentId;
-        newState.localPath = local.bundlePath;
-        newState.name = local.name;
-
-        const NotebookSyncState previous = m_state.notebooks.value(documentId);
-        auto record = [this, &previous, &newState, &prefix](const QString& relPath,
-                                                            const LocalFileInfo& localInfo,
-                                                            const RemoteFileInfo& remoteInfo) {
-            SyncedFile synced;
-            synced.local = localInfo;
-            synced.remote = remoteInfo;
-
-            auto failed = m_failedOps.constFind(prefix + relPath);
-            if (failed != m_failedOps.constEnd()) {
-                const auto old = previous.files.constFind(relPath);
-                switch (failed.value()) {
-                case FailedOp::Upload:
-                    // Pretend the old local copy is still what the server has,
-                    // so the next plan uploads the current file again.
-                    synced.local = old != previous.files.constEnd() ? old.value().local
-                                                                    : LocalFileInfo();
-                    break;
-                case FailedOp::Download:
-                    // Pretend the old remote version is still there, so the
-                    // next plan downloads the current server copy again.
-                    synced.remote = old != previous.files.constEnd() ? old.value().remote
-                                                                     : RemoteFileInfo();
-                    break;
-                case FailedOp::DeleteRemote:
-                case FailedOp::DeleteLocal:
-                    if (old != previous.files.constEnd()) {
-                        synced = old.value();
-                    }
-                    break;
+            m_client->list(QStringLiteral("notes/") + documentId, true,
+                           [this, documentId, local, done](
+                               bool ok, const QVector<WebDavEntry>& entries,
+                               const QString& error, int status) {
+                if (m_cancelled || m_completed) {
+                    return;
                 }
-            }
-            newState.files.insert(relPath, synced);
-        };
+                if (!ok && status != 404) {
+                    addWarning(tr("Could not refresh sync state for %1: %2")
+                                   .arg(local.name, error));
+                    done();
+                    return;
+                }
 
-        for (auto it = local.files.constBegin(); it != local.files.constEnd(); ++it) {
-            auto remoteIt = remoteFiles.constFind(it.key());
-            if (remoteIt == remoteFiles.constEnd()) {
-                continue;
-            }
-            record(it.key(), it.value(), remoteIt.value());
-        }
-
-        // Keep entries for deletions that failed, even though the file now
-        // exists on only one side; dropping them would look like a fresh file
-        // and could resurrect it.
-        for (auto it = previous.files.constBegin(); it != previous.files.constEnd(); ++it) {
-            if (newState.files.contains(it.key())) {
-                continue;
-            }
-            auto failed = m_failedOps.constFind(prefix + it.key());
-            if (failed != m_failedOps.constEnd()
-                && (failed.value() == FailedOp::DeleteRemote
-                    || failed.value() == FailedOp::DeleteLocal)) {
-                newState.files.insert(it.key(), it.value());
-            }
-        }
-        m_state.notebooks.insert(documentId, newState);
-        m_localPaths.insert(documentId, local.bundlePath);
-        saveState();
-        done();
-    });
+                QMap<QString, RemoteFileInfo> remoteFiles;
+                const QString prefix = QStringLiteral("notes/") + documentId + '/';
+                for (const WebDavEntry& entry : entries) {
+                    if (entry.isDir || !entry.relPath.startsWith(prefix)
+                        || isIgnoredNoiseFile(QFileInfo(entry.relPath).fileName())) {
+                        continue;
+                    }
+                    RemoteFileInfo info;
+                    info.mtimeMs = entry.mtimeMs;
+                    info.size = entry.size;
+                    info.etag = entry.etag;
+                    const QString relPathInBundle = entry.relPath.mid(prefix.size());
+                    if (!isSafeRelativePath(relPathInBundle)) {
+                        continue;
+                    }
+                    remoteFiles.insert(relPathInBundle, info);
+                }
+                applyBaseline(documentId, local, remoteFiles, done);
+            });
+        });
 }
 
-QString WebDavSyncEngine::fullHashForFile(const QString& path)
+void WebDavSyncEngine::applyBaseline(const QString& documentId,
+                                     const LocalNotebookSnapshot& local,
+                                     const QMap<QString, RemoteFileInfo>& remoteFiles,
+                                     std::function<void()> done)
 {
-    const QFileInfo info(path);
-    const qint64 mtimeMs = info.lastModified().toMSecsSinceEpoch();
+    NotebookSyncState newState;
+    newState.documentId = documentId;
+    newState.localPath = local.bundlePath;
+    newState.name = local.name;
 
-    auto cached = m_state.pdfHashes.constFind(info.absoluteFilePath());
-    if (cached != m_state.pdfHashes.constEnd()
-        && cached.value().sourceMtimeMs == mtimeMs
-        && !cached.value().sha256.isEmpty()) {
-        return cached.value().sha256;
+    const QString prefix = QStringLiteral("notes/") + documentId + '/';
+    const NotebookSyncState previous = m_state.notebooks.value(documentId);
+    auto record = [this, &previous, &newState, &prefix](const QString& relPath,
+                                                        const LocalFileInfo& localInfo,
+                                                        const RemoteFileInfo& remoteInfo) {
+        SyncedFile synced;
+        synced.local = localInfo;
+        synced.remote = remoteInfo;
+
+        auto failed = m_failedOps.constFind(prefix + relPath);
+        if (failed != m_failedOps.constEnd()) {
+            const auto old = previous.files.constFind(relPath);
+            switch (failed.value()) {
+            case FailedOp::Upload:
+                // Pretend the old local copy is still what the server has,
+                // so the next plan uploads the current file again.
+                synced.local = old != previous.files.constEnd() ? old.value().local
+                                                                : LocalFileInfo();
+                break;
+            case FailedOp::Download:
+                // Pretend the old remote version is still there, so the
+                // next plan downloads the current server copy again.
+                synced.remote = old != previous.files.constEnd() ? old.value().remote
+                                                                 : RemoteFileInfo();
+                break;
+            case FailedOp::DeleteRemote:
+            case FailedOp::DeleteLocal:
+                if (old != previous.files.constEnd()) {
+                    synced = old.value();
+                }
+                break;
+            }
+        }
+        newState.files.insert(relPath, synced);
+    };
+
+    for (auto it = local.files.constBegin(); it != local.files.constEnd(); ++it) {
+        auto remoteIt = remoteFiles.constFind(it.key());
+        if (remoteIt == remoteFiles.constEnd()) {
+            continue;
+        }
+        record(it.key(), it.value(), remoteIt.value());
     }
 
-    const QString sha = sha256OfFile(info.absoluteFilePath());
-    if (sha.isEmpty()) {
-        return QString();
+    // Keep entries for deletions that failed, even though the file now
+    // exists on only one side; dropping them would look like a fresh file
+    // and could resurrect it.
+    for (auto it = previous.files.constBegin(); it != previous.files.constEnd(); ++it) {
+        if (newState.files.contains(it.key())) {
+            continue;
+        }
+        auto failed = m_failedOps.constFind(prefix + it.key());
+        if (failed != m_failedOps.constEnd()
+            && (failed.value() == FailedOp::DeleteRemote
+                || failed.value() == FailedOp::DeleteLocal)) {
+            newState.files.insert(it.key(), it.value());
+        }
     }
-    PdfSyncState state;
-    state.sha256 = sha;
-    state.size = info.size();
-    state.sourcePath = info.absoluteFilePath();
-    state.sourceMtimeMs = mtimeMs;
-    m_state.pdfHashes.insert(info.absoluteFilePath(), state);
-    return sha;
+    m_state.notebooks.insert(documentId, newState);
+    m_localPaths.insert(documentId, local.bundlePath);
+    saveState();
+    done();
 }
 
 QString WebDavSyncEngine::uniqueBundlePath(const QString& displayName) const
@@ -2630,6 +3155,13 @@ void WebDavSyncEngine::complete()
     if (m_inactivityTimer) {
         m_inactivityTimer->stop();
     }
+    if (m_backoffTimer) {
+        m_backoffTimer->stop();
+    }
+    m_backoffActive = false;
+    m_slotQueue.clear();
+    m_pdfDownloadBusy = false;
+    m_pdfDownloadQueue.clear();
     m_summary.cancelled = m_cancelled;
     m_summary.success = !m_cancelled && m_summary.error.isEmpty();
     appendLog(QStringLiteral(
