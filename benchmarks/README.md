@@ -205,6 +205,13 @@ for key in sorted(set(b) & set(h), key=lambda t: tuple(str(x) for x in t)):
   `makeGpuTileWritable`、分带并行阈值 48→24 与诊断 `tileSetupMs`/`tileEditMs`；
   同功能快跑 GPU wall 3.31s、CPU 3.79s、RSS 119.1→104.1 MB，归档跑在慢机上以
   GPU/CPU 比值与诊断为准），后续对比以该目录为 base。
+- `linux-offscreen-851b142/`：opt16–opt24 导出路径优化后的基线（CPU/GPU JSON、日志、`SUMMARY.md`；
+  `PdfContentWriter` 批量写入与 `PdfExportDiag`/`SnbxExportDiag` 诊断；PDF 页面流并行预压缩
+  + `pdf_save_document` 直出、zlib level 1、容器 `reserve`；SNBX 成员并行 raw deflate 后
+  带 `MZ_ZIP_FLAG_COMPRESSED_DATA` 写入；`BackgroundPageStreamCompressor` 后台压缩与页面
+  构建重叠、`Document::prewarmPageJson` 预热页面 JSON、小文档跳过线程/预热、压缩后即时
+  释放原始流缓冲；PDF heavy 1015.62→135.95 ms、SNBX heavy 409.97→60.28 ms、PDF standard
+  250.99→40.20 ms；GPU RSS 106.0→116.8 MB、CPU RSS 89.9→95.8 MB），后续对比以该目录为 base。
 
 ## 在 CI 中运行
 

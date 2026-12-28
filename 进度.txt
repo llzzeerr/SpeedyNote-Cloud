@@ -2639,3 +2639,41 @@ XII. 渲染微优化 opt14–opt15（2026-12-28，commit 0298668 → 6cf5667）
        open/viewport.create 3.80 → 3.57 ms（~2.05× CPU 固定成本）。
    - 结论：attach 与 zoom 的瓦片建立/笔画光栅有小幅收益，其余在噪声内持平；
      未另建基线目录，最新归档基线仍为 linux-offscreen-35438a3（opt10–opt13）。
+
+XIII. 导出路径优化 opt16–opt24（2026-12-28，commit d135f1e → 851b142）
+   - opt16（d135f1e）：PdfContentWriter 8 KiB 批量写 + `%.4f` 整数格式化；PdfExportDiag /
+     PdfDiagTimer（SPEEDYNOTE_BENCH_DIAG=1 打印 `[BENCH][pdf-diag]`）；SNBX 打包已压缩 PDF
+     成员直存 + MZ_DEFAULT_COMPRESSION；SnbxExportDiag（`[BENCH][snbx-diag]`）；BenchmarkRunner
+     自动置位 SPEEDYNOTE_BENCH_DIAG。heavy PDF 842 ms（save 729 占 87%）、SNBX heavy 273 ms。
+   - opt17（fccef6a，run 52234563996 / 52234563981）：PDF 页面流并行预压缩
+     （precompressOutputPageStreams，`pdf_update_stream(compressed=1)` 让 MuPDF save 原样输出）；
+     Document::needsMaterialization 无 !primary 时快速返回 false。PDF heavy 842 → 336 ms、
+     standard 208 → 92、light 11.4 → 7.2；SNBX heavy 273 → 153；PDF 体积不变（4168107 B）。
+   - 诊断（9b45290，run 52235175528 / 52235175481；2c5cffb，run 52237483956 / 52237484013）：
+     PdfExportDiag 增加 pageLoadNs/modCheckNs/streams/raw→comp KB；Document::loadPageFromDisk
+     `[BENCH][page-load]` 分阶段；heavy 每页 ~3.4 ms（parse ~1.9、fromJson ~0.68、images ~1.0）。
+   - opt18（01eae49，run 52236093645 / 52236093727）：页面流 deflate level 1（streamKb heavy
+     10787→4625，体积 +17.5%：4168107→4901352）；Page/VectorLayer/VectorStroke fromJson reserve。
+     PDF heavy 337 → 154 ms（precompress 248 → 45.6）、standard 91 → 43.7、light 6.4 → 4.3。
+   - opt19（7946b65，run 52236744759 / 52236744675）：SNBX 收集 → 并行 raw deflate（tdefl，≤4 线程）
+     → 顺序写 ZIP（已压缩用 MZ_ZIP_FLAG_COMPRESSED_DATA + rawSize/crc）；packNs 诊断。
+     SNBX heavy 159 → 55 ms（pack 51.8）、standard 37.7 → 13.4、light 1.7 → 1.2，体积不变 1412354 B。
+   - opt21（0ce4061 编译失败缺 <deque>/<condition_variable>/<mutex>，run 52238299569 failure；
+     27572fb 修复并合并，run 52238780121 / 52238780244）：BackgroundPageStreamCompressor 后台
+     压缩与页面构建重叠（主线程独占 MuPDF，≤3 worker，finish 幂等 + 主线程兜底）；
+     Document::prewarmPageJson 并行预热后续页 JSON。PDF heavy 154 → 115.2 ms（load 79.6 → 41.7、
+     precompress 45.6 → 6.0、buildPages 107.5）、standard 43.8 → 32.8（load 22.6 → 12.5）；
+     light 4.3 → 5.7 略退化，RSS 104.7 → 130.9 MB。
+   - opt23（8b00e3f，run 52239572360 / 52239572394）：totalPages < 4 不启 worker，预热仅
+     total >= 5 且分块 6 → 3；消除 light 线程启动回归（慢机 7.6 ms，同机对比 ~6 ms 水平）。
+   - opt24（851b142，run 52240455872 / 52240455893 success）：worker 压缩后立即释放原始流
+     （Task::rawBytes，~0.54 MB/页）；RSS 回落 125.9 → 116.8 MB（GPU）/ 102.7 → 95.8 MB（CPU），
+     耗时保持（heavy PDF 135.9 / 120.6 ms、SNBX 60.3 ms，standard 40.2 / 15.8，light 6.1 / 1.5）。
+   - 归档跑（851b142）对比上一轮基线 35438a3 GPU：PDF heavy 1015.62 → 135.95 ms（~7.5×）、
+     standard 250.99 → 40.20（~6.2×）、light 13.58 → 6.10；SNBX heavy 409.97 → 60.28（~6.8×）、
+     standard 98.60 → 15.78、light 5.24 → 1.53；进程 wall CPU 5.02 → 3.50 s、GPU 4.60 → 2.26 s；
+     校验 validation_failures=[] warnings=[]；导出之外交互指标无回归（saveAs heavy 397 ms
+     与 save/page light 均值 25.08 ms 为单点噪声，opt23 同项 24.4 / p50 3.11 ms）。
+   - 数据归档：benchmarks/baseline/linux-offscreen-851b142/（CPU/GPU JSON、日志、SUMMARY.md）。
+   - 仍待优化：open/viewport.create GPU ~2× CPU（固定构造 3.5–3.9 ms）；zoom/step tileObjectMs /
+     tileStrokeMs（~15–20 ms）；SNBX pack heavy 56 ms（降 level 换体积）；PDF buildPages 剩余 ~44 ms。
