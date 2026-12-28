@@ -920,6 +920,7 @@ set(CORE_SOURCES
     source/core/DocumentViewportEvents.cpp
     source/core/DocumentViewportObjects.cpp
     source/core/DocumentViewportPdfCache.cpp
+    source/core/DocumentViewportZoomWindow.cpp
     source/core/DocumentViewportUndo.cpp
     source/gpu/DocumentViewportGpu.cpp
     source/core/DocumentManager.cpp
