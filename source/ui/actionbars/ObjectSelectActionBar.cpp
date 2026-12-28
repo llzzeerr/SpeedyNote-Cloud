@@ -1,4 +1,5 @@
 #include "ObjectSelectActionBar.h"
+#include "../../core/DocumentViewport.h"
 #include "../widgets/ActionBarButton.h"
 
 #include <QFrame>
@@ -18,9 +19,9 @@ void ObjectSelectActionBar::setupButtons()
     updateActionModeButton();
     connect(m_actionModeButton, &ActionBarButton::clicked, this, [this]() {
         const auto nextMode =
-            m_actionMode == DocumentViewport::ObjectActionMode::Select
-                ? DocumentViewport::ObjectActionMode::Create
-                : DocumentViewport::ObjectActionMode::Select;
+            m_actionMode == ViewportTool::ObjectActionMode::Select
+                ? ViewportTool::ObjectActionMode::Create
+                : ViewportTool::ObjectActionMode::Select;
         setActionModeState(nextMode);
         emit actionModeChanged(nextMode);
     });
@@ -218,7 +219,7 @@ void ObjectSelectActionBar::setHasImageInClipboard(bool hasImage)
     }
 }
 
-void ObjectSelectActionBar::setActionModeState(DocumentViewport::ObjectActionMode mode)
+void ObjectSelectActionBar::setActionModeState(ViewportTool::ObjectActionMode mode)
 {
     if (m_actionMode == mode)
         return;
@@ -232,7 +233,7 @@ void ObjectSelectActionBar::updateActionModeButton()
     if (!m_actionModeButton)
         return;
 
-    const bool createMode = m_actionMode == DocumentViewport::ObjectActionMode::Create;
+    const bool createMode = m_actionMode == ViewportTool::ObjectActionMode::Create;
     m_actionModeButton->setChecked(createMode);
     m_actionModeButton->setIconName(createMode ? QStringLiteral("addtab")
                                                : QStringLiteral("select"));

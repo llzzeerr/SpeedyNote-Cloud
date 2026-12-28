@@ -15,6 +15,21 @@ on:
       - 'fix/**'
       - 'main'
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Runner scope (linux-only skips macOS and Windows jobs)'
+        type: choice
+        default: all
+        options:
+          - all
+          - linux-only
+      scale:
+        description: 'Benchmark scale (large adds 500/1000/3000-page profiles on Linux)'
+        type: choice
+        default: standard
+        options:
+          - standard
+          - large
 
 permissions:
   contents: read
@@ -106,13 +121,37 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run large-document benchmark (CPU baseline)
+        if: github.event_name == 'workflow_dispatch' && inputs.scale == 'large'
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SPEEDYNOTE_GPU: '0'
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark=open,scroll,zoom,memory \
+            --benchmark-profiles=scale500,scale1000,scale3000 \
+            --benchmark-out benchmark-scale-cpu.json 2>&1 | tee bench-scale-cpu.log
+
+      - name: Run large-document benchmark (GPU path)
+        if: github.event_name == 'workflow_dispatch' && inputs.scale == 'large'
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark=open,scroll,zoom,memory \
+            --benchmark-profiles=scale500,scale1000,scale3000 \
+            --benchmark-out benchmark-scale-gpu.json 2>&1 | tee bench-scale-gpu.log
+
       - name: Report benchmark metadata
         if: always()
         shell: bash
         run: |
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, pathlib
-          for name in ("benchmark-cpu.json", "benchmark-gpu.json"):
+          for name in ("benchmark-cpu.json", "benchmark-gpu.json",
+                       "benchmark-scale-cpu.json", "benchmark-scale-gpu.json"):
               p = pathlib.Path(name)
               if not p.exists():
                   continue
@@ -135,17 +174,24 @@ jobs:
             benchmark-gpu.json
             bench-cpu.log
             bench-gpu.log
+            benchmark-scale-cpu.json
+            benchmark-scale-gpu.json
+            bench-scale-cpu.log
+            bench-scale-gpu.log
           if-no-files-found: warn
           retention-days: 30
 
   benchmark-macos:
     name: End-to-end benchmarks (macOS, offscreen)
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'linux-only'
     runs-on: macos-latest
     timeout-minutes: 60
     env:
       QT_VERSION: 6.9.3
       MUPDF_VERSION: 1.24.10
       HOMEBREW_NO_AUTO_UPDATE: 1
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
 
     steps:
       - name: Checkout code
@@ -175,6 +221,24 @@ jobs:
           XCODE_LINE=${XCODE_RAW%%$'\n'*}
           echo "xcode=${XCODE_LINE##* }" >> "$GITHUB_OUTPUT"
 
+      # Use the official universal binary instead of Homebrew (which has no
+      # Intel bottles and otherwise builds LLVM from source on every run).
+      - name: Install ccache (universal binary)
+        run: |
+          set -euo pipefail
+          CCACHE_VERSION=4.14.4
+          curl -fsSL -o /tmp/ccache.tar.gz \
+            "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/ccache-${CCACHE_VERSION}-darwin.tar.gz"
+          tar -xzf /tmp/ccache.tar.gz -C /tmp
+          sudo install -m 0755 "/tmp/ccache-${CCACHE_VERSION}-darwin/ccache" /usr/local/bin/ccache
+          ccache --version | head -1
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: macos-bench-release-xcode${{ steps.toolchain.outputs.xcode }}
+          max-size: 500M
+
       - name: Restore MuPDF cache
         id: cache-mupdf
         uses: actions/cache@v4
@@ -195,7 +259,9 @@ jobs:
             -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
 
       - name: Build
-        run: cmake --build build-bench --parallel "$(sysctl -n hw.ncpu)"
+        run: |
+          cmake --build build-bench --parallel "$(sysctl -n hw.ncpu)"
+          ccache --show-stats || true
 
       - name: Run benchmark (CPU baseline)
         env:
@@ -259,6 +325,7 @@ jobs:
 
   benchmark-windows:
     name: End-to-end benchmarks (Windows, offscreen)
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'linux-only'
     runs-on: windows-latest
     timeout-minutes: 60
 
@@ -279,6 +346,7 @@ jobs:
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-pkg-config
             mingw-w64-clang-x86_64-cppwinrt
+            mingw-w64-clang-x86_64-ccache
             mingw-w64-clang-x86_64-qt6-base
             mingw-w64-clang-x86_64-qt6-tools
             mingw-w64-clang-x86_64-qt6-svg
@@ -286,12 +354,40 @@ jobs:
             mingw-w64-clang-x86_64-qt6-translations
             mingw-w64-clang-x86_64-mupdf
 
+      # Restore the MSYS2 ccache directory between runs. A commit-specific key
+      # with a prefix restore-key lets each run start from the previous commit's
+      # objects while uploading the newly compiled ones.
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\ccache
+          key: ccache-win-clang64-bench-${{ github.sha }}
+          restore-keys: |
+            ccache-win-clang64-bench-
+
+      - name: Configure ccache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
+          $env:PATH = "$toolchainPath\bin;$env:PATH"
+          $env:CCACHE_DIR = "$env:RUNNER_TEMP\ccache"
+          & ccache --set-config=max_size='500M'
+          & ccache --set-config=compression=true
+          & ccache --set-config=compiler_check=content
+          & ccache --zero-stats
+          & ccache --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Configure (Release, GPU default on)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
           $env:PATH = "$toolchainPath\bin;$env:PATH"
+          $env:CCACHE_DIR = "$env:RUNNER_TEMP\ccache"
+          $env:CMAKE_C_COMPILER_LAUNCHER = "ccache"
+          $env:CMAKE_CXX_COMPILER_LAUNCHER = "ccache"
           & cmake -S . -B build-bench -G "MinGW Makefiles" `
             -DCMAKE_C_COMPILER=clang `
             -DCMAKE_CXX_COMPILER=clang++ `
@@ -308,7 +404,10 @@ jobs:
           $ErrorActionPreference = "Stop"
           $toolchainPath = "$env:RUNNER_TEMP\msys64\clang64"
           $env:PATH = "$toolchainPath\bin;$env:PATH"
+          $env:CCACHE_DIR = "$env:RUNNER_TEMP\ccache"
           & cmake --build build-bench --config Release -- -j4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ccache --show-stats
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run benchmark (CPU baseline)

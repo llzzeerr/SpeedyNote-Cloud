@@ -2,7 +2,7 @@
 #define OBJECTSELECTACTIONBAR_H
 
 #include "ActionBar.h"
-#include "../../core/DocumentViewport.h"
+#include "../../core/ViewportToolEnums.h"
 
 class ActionBarButton;
 
@@ -60,7 +60,7 @@ public:
      */
     void setHasObjectInClipboard(bool hasObject);
     void setHasImageInClipboard(bool hasImage);
-    void setActionModeState(DocumentViewport::ObjectActionMode mode);
+    void setActionModeState(ViewportTool::ObjectActionMode mode);
     
     /**
      * @brief Set whether objects are currently selected.
@@ -117,7 +117,7 @@ public:
     void updateLinkSelection(bool isLink);
 
 signals:
-    void actionModeChanged(DocumentViewport::ObjectActionMode mode);
+    void actionModeChanged(ViewportTool::ObjectActionMode mode);
 
     /**
      * @brief Emitted when the aspect ratio lock button is clicked.
@@ -221,8 +221,8 @@ private:
     bool m_isImageSelected = false;
     bool m_isOcrTextSelected = false;
     bool m_isLinkSelected = false;
-    DocumentViewport::ObjectActionMode m_actionMode =
-        DocumentViewport::ObjectActionMode::Select;
+    ViewportTool::ObjectActionMode m_actionMode =
+        ViewportTool::ObjectActionMode::Select;
 
     /// Whether Copy would put text rather than objects on the clipboard.
     bool copySubjectIsText() const;

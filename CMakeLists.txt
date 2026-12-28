@@ -916,6 +916,21 @@ set(CORE_SOURCES
     source/core/Page.cpp
     source/core/Document.cpp
     source/core/DocumentViewport.cpp
+    source/core/ViewportToolEnums.h  # Q_NAMESPACE + Q_ENUM_NS for AUTOMOC
+    source/core/DocumentViewportPaint.cpp
+    source/core/DocumentViewportEvents.cpp
+    source/core/DocumentViewportObjects.cpp
+    source/core/DocumentViewportPdfCache.cpp
+    source/core/DocumentViewportZoomWindow.cpp
+    source/core/DocumentViewportEraser.cpp
+    source/core/DocumentViewportBandsAndLayers.cpp
+    source/core/DocumentViewportLinksAndPan.cpp
+    source/core/DocumentViewportLinkSlots.cpp
+    source/core/DocumentViewportTextSelection.cpp
+    source/core/DocumentViewportStrokes.cpp
+    source/core/DocumentViewportSelection.cpp
+    source/core/DocumentViewportUndo.cpp
+    source/gpu/DocumentViewportGpu.cpp
     source/core/DocumentManager.cpp
     source/core/NotebookLibrary.cpp
     source/core/TouchGestureHandler.cpp
@@ -1262,6 +1277,9 @@ endif()
 set(APP_SOURCES
         source/Main.cpp
         source/MainWindow.cpp
+        source/MainWindowShortcuts.cpp
+        source/MainWindowSearchAndOcr.cpp
+        source/MainWindowPageTransfer.cpp
     source/ControlPanelDialog.cpp
     source/ui/dialogs/KeyCaptureDialog.cpp
     source/ui/dialogs/PageRangeSelectDialog.cpp

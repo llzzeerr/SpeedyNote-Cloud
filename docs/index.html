@@ -64,6 +64,12 @@
   .card.stable .badge { background: var(--stable-bg); color: var(--accent); }
   .card.nightly .badge { background: var(--nightly-bg); color: var(--nightly); }
   .desc { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+  .release-note {
+    margin: 0; padding: 10px 12px; border-radius: 10px;
+    background: var(--surface-2); border-left: 3px solid var(--accent);
+    font-size: 13px; line-height: 1.55; color: var(--text);
+  }
+  .card.nightly .release-note { border-left-color: var(--nightly); }
   .meta { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; color: var(--muted); min-height: 26px; }
   .meta code {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -125,6 +131,7 @@
       <h2 id="title-stable"><span class="badge">稳定版</span>正式发布</h2>
       <p class="desc">经过完整验证的正式版本，推荐日常使用。</p>
       <div class="meta" data-role="meta"><span class="skeleton">正在读取版本信息…</span></div>
+      <p class="release-note" data-role="note" hidden></p>
       <a class="primary" data-role="primary" aria-disabled="true">加载中…</a>
       <div class="links" data-role="links" hidden></div>
       <div class="status" data-role="status"></div>
@@ -134,6 +141,7 @@
       <h2 id="title-nightly"><span class="badge">Nightly</span>预览版</h2>
       <p class="desc">包含最新的功能改进与问题修复，可能仍在验证中。遇到问题欢迎反馈。</p>
       <div class="meta" data-role="meta"><span class="skeleton">正在读取版本信息…</span></div>
+      <p class="release-note" data-role="note" hidden></p>
       <a class="primary" data-role="primary" aria-disabled="true">加载中…</a>
       <div class="links" data-role="links" hidden></div>
       <div class="status" data-role="status"></div>
@@ -143,7 +151,8 @@
   <footer>
     <p>版本信息由发布流程自动更新。也可以在
       <a href="https://github.com/llzzeerr/SpeedyNote-Cloud/releases" target="_blank" rel="noopener">GitHub Releases</a>
-      查看全部版本与更新日志。</p>
+      查看全部版本与更新注释，或查看
+      <a href="https://llzzeerr.github.io/SpeedyNote-Cloud/performance.html" target="_blank" rel="noopener">性能变化表</a>。</p>
   </footer>
 </main>
 
@@ -247,7 +256,8 @@
     const data = await res.json();
     const assets = normalizeAssets(data.assets);
     if (!data.tag || assets.length === 0) throw new Error('empty manifest');
-    return { tag: String(data.tag), publishedAt: data.publishedAt || '', assets };
+    return { tag: String(data.tag), publishedAt: data.publishedAt || '',
+             note: String(data.note || ''), assets };
   }
 
   async function fromApi(kind) {
@@ -269,7 +279,9 @@
     if (!release || !release.tag_name) throw new Error('no release');
     const assets = normalizeAssets(release.assets);
     if (assets.length === 0) throw new Error('no assets');
-    return { tag: String(release.tag_name), publishedAt: release.published_at || '', assets };
+    const firstLine = String(release.body || '').split('\n').find(l => l.trim()) || '';
+    return { tag: String(release.tag_name), publishedAt: release.published_at || '',
+             note: firstLine.slice(0, 180), assets };
   }
 
   function formatDate(iso) {
@@ -302,11 +314,14 @@
 
   function renderChannel(card, channel, info, userPlatform, userArch) {
     const meta = card.querySelector('[data-role="meta"]');
+    const noteBox = card.querySelector('[data-role="note"]');
     const primary = card.querySelector('[data-role="primary"]');
     const linksBox = card.querySelector('[data-role="links"]');
     const status = card.querySelector('[data-role="status"]');
 
     meta.replaceChildren();
+    noteBox.replaceChildren();
+    noteBox.hidden = true;
     status.textContent = '';
     linksBox.replaceChildren();
 
@@ -326,6 +341,11 @@
     );
     const dateText = formatDate(info.publishedAt);
     if (dateText) meta.append(el('span', { text: dateText }));
+    const noteText = String(info.note || '').trim();
+    if (noteText) {
+      noteBox.textContent = noteText;
+      noteBox.hidden = false;
+    }
 
     // Build platform links and choose the recommended one for this device.
     const recommended = userPlatform ? pick(info.assets, userPlatform, userArch) : '';

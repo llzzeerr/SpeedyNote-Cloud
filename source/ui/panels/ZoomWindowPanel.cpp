@@ -1,4 +1,5 @@
 #include "ZoomWindowPanel.h"
+#include "../../core/DocumentViewport.h"
 #include "../../compat/qt_compat.h"
 
 #include <QApplication>

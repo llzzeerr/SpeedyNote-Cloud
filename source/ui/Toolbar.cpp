@@ -1,4 +1,5 @@
 #include "Toolbar.h"
+#include "../core/DocumentViewport.h"
 #include "../compat/qt_compat.h"
 #include "launcher/KineticScrollHelper.h"
 #include "widgets/ExpandableToolButton.h"
@@ -281,21 +282,21 @@ void Toolbar::connectSignals()
         emit toolSelected(ToolType::Lasso);
     });
     connect(m_objectImageButton, &QPushButton::clicked, this, [this]() {
-        setObjectInsertMode(DocumentViewport::ObjectInsertMode::Image);
+        setObjectInsertMode(ViewportTool::ObjectInsertMode::Image);
         expandToolButton(ToolType::ObjectSelect);
-        emit objectInsertModeSelected(DocumentViewport::ObjectInsertMode::Image);
+        emit objectInsertModeSelected(ViewportTool::ObjectInsertMode::Image);
         emit toolSelected(ToolType::ObjectSelect);
     });
     connect(m_objectLinkButton, &QPushButton::clicked, this, [this]() {
-        setObjectInsertMode(DocumentViewport::ObjectInsertMode::Link);
+        setObjectInsertMode(ViewportTool::ObjectInsertMode::Link);
         expandToolButton(ToolType::ObjectSelect);
-        emit objectInsertModeSelected(DocumentViewport::ObjectInsertMode::Link);
+        emit objectInsertModeSelected(ViewportTool::ObjectInsertMode::Link);
         emit toolSelected(ToolType::ObjectSelect);
     });
     connect(m_objectTextButton, &QPushButton::clicked, this, [this]() {
-        setObjectInsertMode(DocumentViewport::ObjectInsertMode::Text);
+        setObjectInsertMode(ViewportTool::ObjectInsertMode::Text);
         expandToolButton(ToolType::ObjectSelect);
-        emit objectInsertModeSelected(DocumentViewport::ObjectInsertMode::Text);
+        emit objectInsertModeSelected(ViewportTool::ObjectInsertMode::Text);
         emit toolSelected(ToolType::ObjectSelect);
     });
     connect(m_textExpandable->toolButton(), &QPushButton::clicked, this, [this]() {
@@ -408,15 +409,15 @@ void Toolbar::setCurrentTool(ToolType tool)
     QWidget* selected = nullptr;
     if (tool == ToolType::ObjectSelect) {
         switch (m_objectInsertMode) {
-        case DocumentViewport::ObjectInsertMode::Image:
+        case ViewportTool::ObjectInsertMode::Image:
             m_objectImageButton->setChecked(true);
             selected = m_objectImageButton;
             break;
-        case DocumentViewport::ObjectInsertMode::Link:
+        case ViewportTool::ObjectInsertMode::Link:
             m_objectLinkButton->setChecked(true);
             selected = m_objectLinkButton;
             break;
-        case DocumentViewport::ObjectInsertMode::Text:
+        case ViewportTool::ObjectInsertMode::Text:
             m_objectTextButton->setChecked(true);
             selected = m_objectTextButton;
             break;
@@ -441,7 +442,7 @@ void Toolbar::setCurrentTool(ToolType tool)
     expandToolButton(tool);
 }
 
-void Toolbar::setObjectInsertMode(DocumentViewport::ObjectInsertMode mode)
+void Toolbar::setObjectInsertMode(ViewportTool::ObjectInsertMode mode)
 {
     m_objectInsertMode = mode;
     if (m_currentTool != ToolType::ObjectSelect)
@@ -450,15 +451,15 @@ void Toolbar::setObjectInsertMode(DocumentViewport::ObjectInsertMode mode)
     m_toolGroup->blockSignals(true);
     QWidget* selected = nullptr;
     switch (mode) {
-    case DocumentViewport::ObjectInsertMode::Image:
+    case ViewportTool::ObjectInsertMode::Image:
         m_objectImageButton->setChecked(true);
         selected = m_objectImageButton;
         break;
-    case DocumentViewport::ObjectInsertMode::Link:
+    case ViewportTool::ObjectInsertMode::Link:
         m_objectLinkButton->setChecked(true);
         selected = m_objectLinkButton;
         break;
-    case DocumentViewport::ObjectInsertMode::Text:
+    case ViewportTool::ObjectInsertMode::Text:
         m_objectTextButton->setChecked(true);
         selected = m_objectTextButton;
         break;

@@ -263,7 +263,7 @@ private slots:
 
         // Selecting a tool with no subtoolbar and coming straight back must
         // restore the full strip width rather than the bare icon.
-        toolbar.setObjectInsertMode(DocumentViewport::ObjectInsertMode::Image);
+        toolbar.setObjectInsertMode(ViewportTool::ObjectInsertMode::Image);
         toolbar.setCurrentTool(ToolType::ObjectSelect);
         QVERIFY(!pen->isExpanded());
         QCOMPARE(pen->sizeHint().width(), 36);
