@@ -22,6 +22,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -1912,6 +1913,107 @@ inline bool testAutoSyncAfterSave()
     return ok;
 }
 
+inline bool testSyncLatencyBenchmark()
+{
+    qDebug() << "=== Integration: many-notebook + large-PDF latency benchmark ===";
+    SyncTest::WebDavTestServer server;
+    if (!check(server.listen(), QStringLiteral("test server listens"))) {
+        return false;
+    }
+    resetLocalData();
+
+    // Artificial think time on every request so serial waiting dominates the
+    // same way it does on a real WebDAV server. The numbers below are printed
+    // for before/after comparisons of the sync engine's concurrency work.
+    const int delayMs = 12;
+    server.setResponseDelayMs(delayMs);
+
+    QTemporaryDir sourceDir;
+    const QString pdfPath = sourceDir.filePath(QStringLiteral("bench.pdf"));
+    QByteArray pdfBytes;
+    pdfBytes.reserve(1024 * 1024);
+    pdfBytes.append("%PDF-1.4\n");
+    for (int i = 0; i < 1024 * 1024 - 9; ++i) {
+        pdfBytes.append(char('A' + (i % 26)));
+    }
+    writeFile(pdfPath, pdfBytes);
+
+    const int notebookCount = 20;
+    const int filesPerNotebook = 5;  // document.json, 3 pages, sync.json
+    QStringList ids;
+    for (int i = 0; i < notebookCount; ++i) {
+        const QString id = QStringLiteral("b%1-0000-0000-0000-%2")
+                               .arg(i, 7, 10, QLatin1Char('0'))
+                               .arg(i, 12, 10, QLatin1Char('0'));
+        ids.append(id);
+        const QString bundlePath = makeBundle(QStringLiteral("Bench %1").arg(i), id, pdfPath);
+        if (!check(!bundlePath.isEmpty(), QStringLiteral("bench bundle created"))) {
+            return false;
+        }
+        for (int page = 3; page <= 3; ++page) {
+            writeFile(bundlePath + QStringLiteral("/pages/page-%1.json").arg(page),
+                      QByteArray("{\"page\":3,\"strokes\":[]}"));
+        }
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+    const RunResult upload = runSync(configFor(server), Resolver(), 60000);
+    const qint64 uploadMs = timer.elapsed();
+    const int uploadRequests = server.requestCount();
+    const int uploadPeak = server.peakConcurrentRequests();
+    const int uploadMkcol = server.mkcolCount();
+    bool ok = check(upload.summary.success,
+                    QStringLiteral("bench upload succeeded: ") + upload.summary.error);
+    ok &= check(upload.summary.uploaded == notebookCount * filesPerNotebook,
+                QStringLiteral("bench uploaded all files: %1")
+                    .arg(upload.summary.uploaded));
+    ok &= check(upload.summary.pdfsUploaded == 1,
+                QStringLiteral("bench uploaded the PDF once"));
+
+    server.resetCounters();
+    timer.restart();
+    const RunResult noop = runSync(configFor(server), Resolver(), 60000);
+    const qint64 noopMs = timer.elapsed();
+    const int noopRequests = server.requestCount();
+    ok &= check(noop.summary.success && noop.summary.uploaded == 0
+                    && noop.summary.downloaded == 0,
+                QStringLiteral("bench no-op rerun is clean"));
+
+    resetLocalData();
+    server.resetCounters();
+    timer.restart();
+    const RunResult download = runSync(configFor(server), Resolver(), 60000);
+    const qint64 downloadMs = timer.elapsed();
+    const int downloadRequests = server.requestCount();
+    const int downloadPeak = server.peakConcurrentRequests();
+    ok &= check(download.summary.success,
+                QStringLiteral("bench download succeeded: ") + download.summary.error);
+    ok &= check(download.summary.downloaded == notebookCount * filesPerNotebook,
+                QStringLiteral("bench downloaded all files: %1")
+                    .arg(download.summary.downloaded));
+    ok &= check(download.summary.pdfsDownloaded == 1,
+                QStringLiteral("bench downloaded the PDF once"));
+
+    qDebug().noquote()
+        << QStringLiteral("SYNC_BENCH notebooks=%1 delay_ms=%2 "
+                          "upload_ms=%3 upload_requests=%4 upload_peak=%5 upload_mkcol=%6 "
+                          "noop_ms=%7 noop_requests=%8 "
+                          "download_ms=%9 download_requests=%10 download_peak=%11")
+               .arg(notebookCount)
+               .arg(delayMs)
+               .arg(uploadMs)
+               .arg(uploadRequests)
+               .arg(uploadPeak)
+               .arg(uploadMkcol)
+               .arg(noopMs)
+               .arg(noopRequests)
+               .arg(downloadMs)
+               .arg(downloadRequests)
+               .arg(downloadPeak);
+    return ok;
+}
+
 inline bool runAllTests()
 {
     qDebug() << "\n========================================";
@@ -1963,6 +2065,7 @@ inline bool runAllTests()
     success &= testCrossHostRedirectRejected();
     success &= testRemoteDeleteRemovesLocal();
     success &= testAutoSyncAfterSave();
+    success &= testSyncLatencyBenchmark();
 
     if (!success) {
         qDebug() << "--- webdav_sync.log (tail) ---";

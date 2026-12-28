@@ -156,6 +156,8 @@ public:
     void setResponseDelayMs(int delayMs) { m_delayMs = delayMs; }
     /// MKCOL requests that actually tried to create a collection.
     int mkcolCount() const { return m_mkcolCount; }
+    /// Zero the counters so a benchmark can measure one phase at a time.
+    void resetCounters() { m_requestCount = 0; m_mkcolCount = 0; m_peakConcurrent = 0; }
 
 private:
     struct Node {
