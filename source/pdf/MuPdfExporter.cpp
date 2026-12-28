@@ -181,7 +181,11 @@ public:
         if (!keepObj) return;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            m_tasks.push_back(Task{keepObj, std::move(rawBytes), QByteArray()});
+            Task task;
+            task.obj = keepObj;
+            task.rawBytes = rawBytes.size();
+            task.raw = std::move(rawBytes);
+            m_tasks.push_back(std::move(task));
         }
         m_cv.notify_one();
     }
@@ -209,7 +213,7 @@ public:
         }
         m_workers.clear();
         for (Task& task : m_tasks) {
-            if (task.compressed.isEmpty() && !task.raw.isEmpty()) {
+            if (task.compressed.isEmpty() && task.rawBytes > 0 && !task.raw.isEmpty()) {
                 // Worker creation/computation failed: compress inline so the
                 // stream still avoids MuPDF's serial save-time deflate.
                 try {
@@ -239,7 +243,7 @@ public:
                     qWarning() << "[MuPdfExporter] precompress stream failed:"
                                << fz_caught_message(m_ctx);
                 }
-                g_pdfExportDiag.precompressRawBytes += task.raw.size();
+                g_pdfExportDiag.precompressRawBytes += task.rawBytes;
                 g_pdfExportDiag.precompressCompBytes += task.compressed.size() - 4;
                 g_pdfExportDiag.precompressStreams += 1;
             }
@@ -256,6 +260,7 @@ private:
         pdf_obj* obj = nullptr;   // kept indirect Contents stream object
         QByteArray raw;
         QByteArray compressed;
+        qsizetype rawBytes = 0;
     };
     static constexpr qsizetype kMinCompressBytes = 512;
     // Page content streams are mostly numeric path coordinates; zlib level 1
@@ -290,6 +295,9 @@ private:
                 compressed.clear();
             }
             task.compressed = std::move(compressed);
+            // Drop the raw copy as soon as its deflate stream exists; the main
+            // thread no longer reads it once submitPage() returned.
+            task.raw = QByteArray();
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 ++m_completed;
