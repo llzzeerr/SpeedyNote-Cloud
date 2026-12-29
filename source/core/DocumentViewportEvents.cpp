@@ -404,8 +404,9 @@ void DocumentViewport::mousePressEvent(QMouseEvent* event)
 {
     m_contextMenuObjectId.clear();
 
-    // PDF blank-band editing: click inserts, drag resizes, right-click removes,
-    // Shift-click inserts on every PDF page with the same layout.
+    // PDF blank-band editing: left-click inserts, drag resizes, the × handle
+    // removes a band, Shift-click inserts on every PDF page with the same
+    // layout. Right-click never deletes (it was too easy to mis-trigger).
     if (m_pdfGapEditMode && m_document && !m_document->isEdgeless()
         && (event->button() == Qt::LeftButton || event->button() == Qt::RightButton)) {
         const PageHit hit = viewportToPage(SN_MOUSE_POS(event));
@@ -418,15 +419,19 @@ void DocumentViewport::mousePressEvent(QMouseEvent* event)
             event->accept();
             return;
         }
-        const int gapIdx = pdfGapAtPagePoint(hit.pageIndex, hit.pagePoint);
         if (event->button() == Qt::RightButton) {
-            if (gapIdx >= 0) {
-                removePdfGap(hit.pageIndex, gapIdx);
-            }
+            // Deliberately do nothing: accidental right-clicks must not
+            // destroy a band. Use the explicit × handle instead.
             event->accept();
             return;
         }
+        const int gapIdx = pdfGapAtPagePoint(hit.pageIndex, hit.pagePoint);
         if (gapIdx >= 0) {
+            if (pdfGapDeleteButtonRect(hit.pageIndex, gapIdx).contains(hit.pagePoint)) {
+                removePdfGap(hit.pageIndex, gapIdx);
+                event->accept();
+                return;
+            }
             m_pdfGapDragPage = hit.pageIndex;
             m_pdfGapDragIndex = gapIdx;
             m_pdfGapDragStartHeight = page->pdfGaps[gapIdx].height;
@@ -578,7 +583,10 @@ void DocumentViewport::mouseMoveEvent(QMouseEvent* event)
         const PageHit hit = viewportToPage(SN_MOUSE_POS(event));
         if (hit.valid()) {
             const int gi = pdfGapAtPagePoint(hit.pageIndex, hit.pagePoint);
-            if (gi >= 0) {
+            if (gi >= 0 && pdfGapDeleteButtonRect(hit.pageIndex, gi)
+                               .contains(hit.pagePoint)) {
+                setCursor(Qt::PointingHandCursor);
+            } else if (gi >= 0) {
                 setCursor(Qt::SizeVerCursor);
             } else {
                 setCursor(Qt::CrossCursor);

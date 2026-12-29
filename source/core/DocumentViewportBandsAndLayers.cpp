@@ -31,6 +31,7 @@
 
 
 #include <QPainter>
+#include <QFont>
 #include "../compat/qt_compat.h"  // Qt5/Qt6 input device shims
 #include <QtMath>     // For qPow
 #include <QtConcurrent>   // For async PDF rendering
@@ -329,6 +330,34 @@ int DocumentViewport::pdfGapAtPagePoint(int pageIndex, const QPointF& pagePoint)
     return -1;
 }
 
+QRectF DocumentViewport::pdfGapDeleteButtonRect(int pageIndex, int gapIndex) const
+{
+    if (!m_document) return QRectF();
+    const Page* page = m_document->page(pageIndex);
+    if (!page || page->backgroundType != Page::BackgroundType::PDF
+        || gapIndex < 0 || gapIndex >= page->pdfGaps.size()) {
+        return QRectF();
+    }
+    qreal bandTop = page->pdfMargins.top();
+    qreal prevY = 0.0;
+    for (int i = 0; i <= gapIndex; ++i) {
+        const Page::PdfGap& g = page->pdfGaps[i];
+        bandTop += qMax<qreal>(0.0, g.y - prevY);
+        if (i == gapIndex) {
+            // Keep the × roughly 18 screen pixels across at any zoom level.
+            const qreal zoom = qMax<qreal>(0.1, m_zoomLevel);
+            const qreal size = qMin<qreal>(18.0 / zoom,
+                                           qMax<qreal>(0.0, g.height - 8.0));
+            const qreal margin = 6.0 / zoom;
+            const qreal right = page->size.width();
+            return QRectF(right - margin - size, bandTop + margin, size, size);
+        }
+        bandTop += qMax<qreal>(0.0, g.height);
+        prevY = g.y;
+    }
+    return QRectF();
+}
+
 void DocumentViewport::drawPdfGapEditOverlay(QPainter& painter)
 {
     if (!m_pdfGapEditMode || !m_document || m_document->isEdgeless()) return;
@@ -364,6 +393,23 @@ void DocumentViewport::drawPdfGapEditOverlay(QPainter& painter)
             painter.setPen(handlePen);
             painter.drawLine(QPointF(vpRect.left(), vpRect.bottom()),
                              QPointF(vpRect.right(), vpRect.bottom()));
+
+            // Explicit delete handle: no right-click deletion any more.
+            const QRectF btnPage = pdfGapDeleteButtonRect(pageIdx, gi);
+            if (!btnPage.isEmpty()) {
+                const QPointF bTL = pageToViewport(pageIdx, btnPage.topLeft());
+                const QPointF bBR = pageToViewport(pageIdx, btnPage.bottomRight());
+                const QRectF btnVp = QRectF(bTL, bBR).normalized();
+                painter.setPen(QPen(QColor(200, 50, 50), 1.0));
+                painter.setBrush(QColor(255, 235, 235, 230));
+                painter.drawRoundedRect(btnVp, 3.0, 3.0);
+                QFont font = painter.font();
+                font.setPixelSize(qMax(9, qRound(btnVp.height() * 0.75)));
+                font.setBold(true);
+                painter.setFont(font);
+                painter.setPen(QColor(180, 40, 40));
+                painter.drawText(btnVp, Qt::AlignCenter, QStringLiteral("×"));
+            }
             bandTop = bandBottom;
             prevY = g.y;
         }

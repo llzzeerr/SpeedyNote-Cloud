@@ -5431,6 +5431,8 @@ private:
     bool applyPdfGapHeightRaw(int pageIndex, int gapIndex, qreal newHeight);
     /// Hit-test the gap under a page-local point; returns index or -1.
     int pdfGapAtPagePoint(int pageIndex, const QPointF& pagePoint) const;
+    /// Explicit × delete handle for one band, in page-local coordinates.
+    QRectF pdfGapDeleteButtonRect(int pageIndex, int gapIndex) const;
     /// Push the before/after snapshots collected for a batch of pages.
     void pushPdfGapsUndoFromSnapshots(const QVector<QPair<int, QJsonObject>>& befores,
                                      int focusPageIndex);

@@ -3479,14 +3479,14 @@ void DocumentViewport::renderCurrentStrokeIncremental(QPainter& painter)
     }
     
     // ========== Sub-Pixel Grid Alignment ==========
-    // The layer zoom cache rasterizes strokes in page-local coordinates where
-    // the page origin is always at physical pixel (0,0). This live cache
-    // rasterizes in viewport coordinates where the page origin lands at
-    // physical pixel (pagePos - pan) * zoom * dpr, which is generally
-    // fractional. The resulting anti-aliasing mismatch causes a visible
-    // sub-pixel shift on pen-up. Fix: snap the page/tile origin to the
-    // nearest integer physical pixel so both caches produce identical
-    // anti-aliasing for every polygon vertex.
+    // In the CPU path the layer zoom cache rasterizes strokes in page-local
+    // coordinates where the page origin is always at physical pixel (0,0), so
+    // snapping the live origin to the nearest integer physical pixel keeps the
+    // live stroke aligned with the committed stroke.
+    // In the GPU path tiles are rasterized at the exact page coordinates and
+    // placed at fractional viewport positions; snapping the live overlay to a
+    // different grid made ink appear shifted left by up to a pixel (most
+    // visible at 125%/150% Windows scaling) and jump on pen-up. No snap there.
     QPointF snapOrigin;
     if (isEdgeless) {
         int tileSize = Document::EDGELESS_TILE_SIZE;
@@ -3496,9 +3496,12 @@ void DocumentViewport::renderCurrentStrokeIncremental(QPainter& painter)
     } else {
         snapOrigin = pagePosition(m_activeDrawingPage);
     }
-    QPointF originPhysical = (snapOrigin - m_panOffset) * m_zoomLevel * dpr;
-    QPointF snapCorrection(std::round(originPhysical.x()) - originPhysical.x(),
-                           std::round(originPhysical.y()) - originPhysical.y());
+    QPointF snapCorrection(0.0, 0.0);
+    if (!gpuBaseInUse()) {
+        const QPointF originPhysical = (snapOrigin - m_panOffset) * m_zoomLevel * dpr;
+        snapCorrection = QPointF(std::round(originPhysical.x()) - originPhysical.x(),
+                                 std::round(originPhysical.y()) - originPhysical.y());
+    }
     
     // Pre-compute the snap translate in logical pixels (reused by cache painter and end cap)
     qreal snapTxLogical = snapCorrection.x() / dpr;

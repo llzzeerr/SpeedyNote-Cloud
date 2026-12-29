@@ -10926,6 +10926,54 @@ public:
         return true;
     }
 
+    static bool testPdfGapDeleteButtonAndRightClick() {
+        printf("  testPdfGapDeleteButtonAndRightClick... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        auto doc = Document::createNew("PDF band delete");
+        Page* p0 = doc->page(0);
+        p0->backgroundType = Page::BackgroundType::PDF;
+        p0->pdfPageNumber = 0;
+        p0->pdfMargins = QMarginsF();
+        p0->size = QSizeF(816, 1056);
+
+        DocumentViewport vp;
+        vp.setDocument(doc.get());
+        vp.setZoomLevel(1.0);
+        vp.setPanOffset(QPointF(0, 0));
+        vp.setPdfGapEditMode(true);
+        if (!vp.insertPdfGap(0, 500, 100))
+            return fail("insertPdfGap failed");
+        const QRectF btn = vp.pdfGapDeleteButtonRect(0, 0);
+        if (btn.isEmpty())
+            return fail("delete handle rect is empty");
+
+        // Right-click inside the band must never delete it (too easy to mis-trigger).
+        const QPointF bandCenter = vp.pageToViewport(0, QPointF(200, 550));
+        QMouseEvent rightPress(QEvent::MouseButtonPress, bandCenter, bandCenter,
+                               Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+        QApplication::sendEvent(&vp, &rightPress);
+        if (vp.pdfGaps(0).size() != 1)
+            return fail("right-click deleted a band");
+
+        // Explicit × handle deletes the band and is undoable.
+        const QPointF btnCenter = vp.pageToViewport(0, btn.center());
+        QMouseEvent leftPress(QEvent::MouseButtonPress, btnCenter, btnCenter,
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&vp, &leftPress);
+        if (!vp.pdfGaps(0).isEmpty())
+            return fail("× handle did not remove the band");
+        vp.undo();
+        if (vp.pdfGaps(0).size() != 1)
+            return fail("undo did not restore the band");
+
+        vp.setPdfGapEditMode(false);
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -11014,6 +11062,7 @@ public:
         runTest(testGpuTilePatchKeepsSceneLayers, "testGpuTilePatchKeepsSceneLayers");
         runTest(testPartialEraserKeepsGpuSceneLayers, "testPartialEraserKeepsGpuSceneLayers");
         runTest(testPdfGapEditButtonToggle, "testPdfGapEditButtonToggle");
+        runTest(testPdfGapDeleteButtonAndRightClick, "testPdfGapDeleteButtonAndRightClick");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");
         runTest(testGpuRuntimeGuard, "testGpuRuntimeGuard");
         runTest(testEraserHoverUsesSystemCursor, "testEraserHoverUsesSystemCursor");
