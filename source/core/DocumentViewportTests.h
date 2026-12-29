@@ -10980,6 +10980,43 @@ public:
     // WA_OpaquePaintEvent on QQuickWidget froze the GPU background and broke
     // pen/typing input on Windows. Guard the attributes that keep the canvas
     // compositing and forwarding events correctly.
+    // The QQuickWidget shows an empty black surface until its first frame is
+    // swapped. GpuCoverWidget masks that window by painting the cached frame
+    // layers with QPainter; its very first pass must be the themed backdrop,
+    // never black.
+    static bool testGpuCoverFallbackPaintsBackdrop() {
+        printf("  testGpuCoverFallbackPaintsBackdrop... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        auto doc = Document::createNew("GPU cover fallback");
+        DocumentViewport viewport;
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.resize(200, 120);
+        viewport.setDocument(doc.get());
+
+        auto renderCover = [&viewport]() {
+            QImage image(200, 120, QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::magenta);
+            QPainter painter(&image);
+            viewport.paintGpuCover(painter, QRect(0, 0, 200, 120));
+            painter.end();
+            return image;
+        };
+
+        viewport.setDarkMode(false);
+        QImage light = renderCover();
+        if (light.pixelColor(10, 10) != QColor(0xD0, 0xD0, 0xD0))
+            return fail("cover fallback must paint the light backdrop");
+        viewport.setDarkMode(true);
+        QImage dark = renderCover();
+        if (dark.pixelColor(10, 10) != QColor(0x4d, 0x4d, 0x4d))
+            return fail("cover fallback must paint the dark backdrop");
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool testGpuCanvasAttributes() {
         printf("  testGpuCanvasAttributes... ");
         auto fail = [](const char* message) {
@@ -11009,6 +11046,8 @@ public:
             return fail("QQuickWidget must not be WA_OpaquePaintEvent");
         if (!viewport.m_gpuCanvas->testAttribute(Qt::WA_TransparentForMouseEvents))
             return fail("QQuickWidget must be transparent for mouse events");
+        if (!viewport.m_gpuCover)
+            return fail("GPU cover widget must exist to mask the first black frame");
         // The canvas clear colour must track the viewport backdrop so the
         // first GPU frame never flashes black before the scene graph paints.
         viewport.setDarkMode(false);
@@ -11232,6 +11271,7 @@ public:
         runTest(testPartialEraserKeepsGpuSceneLayers, "testPartialEraserKeepsGpuSceneLayers");
         runTest(testPdfGapEditButtonToggle, "testPdfGapEditButtonToggle");
         runTest(testPdfGapDeleteButtonAndRightClick, "testPdfGapDeleteButtonAndRightClick");
+        runTest(testGpuCoverFallbackPaintsBackdrop, "testGpuCoverFallbackPaintsBackdrop");
         runTest(testGpuCanvasAttributes, "testGpuCanvasAttributes");
         runTest(testUserSessionSmoke, "testUserSessionSmoke");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");

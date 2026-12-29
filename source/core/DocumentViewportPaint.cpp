@@ -64,6 +64,10 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         if (!useGpu && !m_gpuCanvas->isHidden()) {
             m_gpuCanvas->setVisible(false);
             m_gpuOverlay->setVisible(false);
+            m_gpuCoverPending.store(false, std::memory_order_relaxed);
+            if (m_gpuCover) {
+                m_gpuCover->hide();
+            }
         }
         if (useGpu) {
             ++m_gpuDiagPaintEvents;
@@ -110,6 +114,9 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 }
                 m_gpuCanvas->update();
                 m_gpuOverlay->update();
+                if (m_gpuCover && m_gpuCover->isVisible()) {
+                    m_gpuCover->update();
+                }
             } else if (layersPatchedInPlace) {
                 // Same layer list, new pixels for the patched tile layers:
                 // publish the new signature so gpuSceneLayers() serves the
@@ -143,6 +150,15 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 showTimer.start();
                 m_gpuCanvas->setVisible(true);
                 m_gpuOverlay->setVisible(true);
+                // Until the scene graph swaps its first frame the canvas
+                // presents an empty (black) surface. Cover it with the cached
+                // frame layers painted by QPainter; the cover is deleted from
+                // the first frameSwapped handler.
+                if (m_gpuCover && !m_gpuCoverPending.exchange(true)) {
+                    m_gpuCover->setGeometry(rect());
+                    m_gpuCover->show();
+                    m_gpuCover->raise();
+                }
                 ++m_gpuDiagFirstShowCount;
                 m_gpuDiagFirstShowNs += showTimer.nsecsElapsed();
             }

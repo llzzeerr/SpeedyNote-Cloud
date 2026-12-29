@@ -48,6 +48,7 @@ class QTouchEvent;
 class QQuickWidget;
 class GpuBackgroundItem;
 class GpuOverlayWidget;
+class GpuCoverWidget;
 class QPainter;
 #include <QWidget>
 #include <QPointF>
@@ -92,6 +93,7 @@ class DocumentViewport : public QWidget {
     friend class DocumentViewportTests;
     friend class GpuBackgroundItem;
     friend class GpuOverlayWidget;
+    friend class GpuCoverWidget;
     
 public:
     // ===== Handle Hit Types (for lasso selection) =====
@@ -5559,6 +5561,9 @@ private:
     /// on top of the GPU background canvas (used by GpuOverlayWidget).
     void paintGpuOverlay(QPainter& painter, const QRect& dirtyRect,
                          const QRegion& dirtyRegion);
+    /// Paint the cached GPU frame layers with QPainter (used by the cover
+    /// widget until the scene graph presents its first frame).
+    void paintGpuCover(QPainter& painter, const QRect& dirtyRect);
     // Layer 2/3: static page content (ink/text/objects) is cached as
     // document-space tiles, rasterised on demand by the CPU and composited
     // by the GPU. Panning/scrolling only move existing tile textures; edits
@@ -5627,6 +5632,8 @@ private:
     QColor m_gpuClearColor = QColor(0x4d, 0x4d, 0x4d);
     GpuBackgroundItem* m_gpuItem = nullptr;
     GpuOverlayWidget* m_gpuOverlay = nullptr;
+    GpuCoverWidget* m_gpuCover = nullptr;
+    std::atomic<bool> m_gpuCoverPending{false};
     bool m_gpuOverlayPass = false;
     bool m_gpuContentOnlyPass = false;
     bool m_gpuSkipStaticContent = false;

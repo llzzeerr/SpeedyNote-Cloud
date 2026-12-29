@@ -1263,6 +1263,7 @@ if(QT_VERSION_MAJOR EQUAL 6 AND NOT OHOS)
         set(GPU_SOURCES
             source/gpu/GpuBackgroundItem.cpp
             source/gpu/GpuOverlayWidget.cpp
+            source/gpu/GpuCoverWidget.cpp
         )
         set(GPU_LIBS Qt6::Quick Qt6::QuickWidgets)
         message(STATUS "GPU background compositor: Qt Quick/QuickWidgets found")

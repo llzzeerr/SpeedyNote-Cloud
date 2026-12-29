@@ -17,6 +17,7 @@
 #ifdef SPEEDYNOTE_HAS_QUICK
 #include "GpuBackgroundItem.h"
 #include "GpuOverlayWidget.h"
+#include "GpuCoverWidget.h"
 #include <QQuickWidget>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -112,6 +113,9 @@ void DocumentViewport::syncGpuClearColor()
     if (m_gpuCanvas) {
         m_gpuCanvas->setClearColor(m_backgroundColor);
     }
+    if (m_gpuCover) {
+        m_gpuCover->update();
+    }
 #endif
 }
 
@@ -133,6 +137,10 @@ void DocumentViewport::disableGpuRendering(const QString& reason)
     }
     if (m_gpuOverlay) {
         m_gpuOverlay->hide();
+    }
+    m_gpuCoverPending.store(false, std::memory_order_relaxed);
+    if (m_gpuCover) {
+        m_gpuCover->hide();
     }
 #endif
     GpuRenderingStatus::instance().reportFallback(reason);
@@ -183,6 +191,15 @@ void DocumentViewport::initGpuBackgroundIfRequested()
     overlay->setGeometry(rect());
     m_gpuOverlay = overlay;
 
+    // One-frame fallback: QQuickWidget shows an empty (black) surface until
+    // the scene graph swaps its first frame. This opaque sibling sits on top
+    // of canvas + overlay and paints the cached frame layers with QPainter
+    // until frameSwapped; then it is deleted.
+    auto* cover = new GpuCoverWidget(this, this);
+    cover->setGeometry(rect());
+    cover->hide();
+    m_gpuCover = cover;
+
     // Runtime guard: the scene graph may fail to create a GPU context or
     // fall back to a software/null renderer on a machine where the graphics
     // driver is unavailable. In that case permanently switch this viewport
@@ -222,6 +239,28 @@ void DocumentViewport::initGpuBackgroundIfRequested()
         });
         connect(qw, &QQuickWindow::frameSwapped, this, [this]() {
             m_gpuDiagFramesSwapped.fetch_add(1, std::memory_order_relaxed);
+            if (m_gpuCoverPending.load(std::memory_order_relaxed)) {
+                QMetaObject::invokeMethod(this, [this]() {
+                    if (m_gpuShuttingDown) {
+                        return;
+                    }
+                    m_gpuCoverPending.store(false, std::memory_order_relaxed);
+                    if (m_gpuCover) {
+                        m_gpuCover->hide();
+                        m_gpuCover->deleteLater();
+                        m_gpuCover = nullptr;
+                    }
+                    // The canvas now holds a rendered frame; repaint so the
+                    // region the cover occupied is filled from the GPU.
+                    if (m_gpuCanvas) {
+                        m_gpuCanvas->update();
+                    }
+                    if (m_gpuOverlay) {
+                        m_gpuOverlay->update();
+                    }
+                    update();
+                }, Qt::QueuedConnection);
+            }
         }, Qt::DirectConnection);
         connect(qw, &QQuickWindow::sceneGraphInvalidated, this, [this]() {
             QMetaObject::invokeMethod(this, [this]() {
@@ -249,6 +288,71 @@ bool DocumentViewport::gpuBaseInUse() const
 {
     return m_gpuCanvas && m_gpuOverlay && !m_gpuFailed
         && (!m_document || !m_document->isEdgeless());
+}
+
+void DocumentViewport::paintGpuCover(QPainter& painter, const QRect& dirtyRect)
+{
+    painter.fillRect(dirtyRect, m_backgroundColor);
+    if (!m_gpuFrameLayersValid || m_gpuFrameLayers.isEmpty()) {
+        return;
+    }
+    painter.save();
+    painter.setClipRect(dirtyRect);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const QRectF clip(dirtyRect);
+    for (const GpuBackgroundLayer& layer : m_gpuFrameLayers) {
+        if (layer.rect.isEmpty() || !layer.rect.intersects(clip)) {
+            continue;
+        }
+        switch (layer.kind) {
+        case GpuBackgroundLayer::Kind::Solid:
+            painter.fillRect(layer.rect, layer.color);
+            break;
+        case GpuBackgroundLayer::Kind::Texture: {
+            QRectF src = layer.sourceRect;
+            if (!layer.image.isNull()) {
+                if (src.isEmpty()) {
+                    src = QRectF(0, 0, layer.image.width(), layer.image.height());
+                }
+                painter.drawImage(layer.rect, layer.image, src);
+            } else if (!layer.pixmap.isNull()) {
+                if (src.isEmpty()) {
+                    src = QRectF(0, 0, layer.pixmap.width(), layer.pixmap.height());
+                }
+                painter.drawPixmap(layer.rect, layer.pixmap, src);
+            }
+            break;
+        }
+        case GpuBackgroundLayer::Kind::Lines: {
+            if (layer.lineSpacing <= 0.0) {
+                break;
+            }
+            const qreal left = layer.rect.left();
+            const qreal right = layer.rect.right();
+            const qreal top = layer.rect.top();
+            const qreal bottom = layer.rect.bottom();
+            QPen pen(layer.color);
+            pen.setWidthF(1.0);
+            painter.setPen(pen);
+            if (layer.drawVerticalLines) {
+                for (qreal x = left + layer.lineStartX; x < right;
+                     x += layer.lineSpacing) {
+                    if (x >= left) {
+                        painter.drawLine(QPointF(x, top), QPointF(x, bottom));
+                    }
+                }
+            }
+            for (qreal y = top + layer.lineStartY; y < bottom;
+                 y += layer.lineSpacing) {
+                if (y >= top) {
+                    painter.drawLine(QPointF(left, y), QPointF(right, y));
+                }
+            }
+            break;
+        }
+        }
+    }
+    painter.restore();
 }
 
 DocumentViewport::GpuDiagStats DocumentViewport::gpuDiagStats() const
@@ -294,6 +398,9 @@ void DocumentViewport::syncGpuChildrenGeometry()
     }
     if (m_gpuOverlay && m_gpuOverlay->geometry() != rect()) {
         m_gpuOverlay->setGeometry(rect());
+    }
+    if (m_gpuCover && m_gpuCover->geometry() != rect()) {
+        m_gpuCover->setGeometry(rect());
     }
 #endif
 }
