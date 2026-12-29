@@ -1,0 +1,114 @@
+name: Auto Nightly
+
+# Every code push to main must produce a nightly build, without anyone
+# remembering to tag it by hand.
+#
+# The gate is the unit-test workflow: "SpeedyNote Unit Tests" runs on every
+# push to main (see test.yml), and only when it finishes green does this
+# workflow create the next `nightly-YYYYMMDD-N` tag + prerelease and dispatch
+# the five platform build workflows at that tag. A red test run therefore
+# blocks the nightly instead of shipping a regression like the frozen GPU
+# canvas.
+on:
+  workflow_run:
+    workflows:
+      - "SpeedyNote Unit Tests"
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Publish even if this commit already has a nightly tag'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: auto-nightly
+  cancel-in-progress: false
+
+jobs:
+  publish-nightly:
+    name: Tag and dispatch nightly
+    # workflow_run fires for every result and every event type; only a green
+    # push run on main may publish. Manual dispatch bypasses the event check.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve target commit and next tag
+        id: resolve
+        env:
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          set -euo pipefail
+          git fetch --tags origin
+          TARGET="${TESTED_SHA:-$(git rev-parse HEAD)}"
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+
+          existing_for_commit=$(git tag --points-at "$TARGET" | grep -E '^nightly-' || true)
+          if [ -n "$existing_for_commit" ] && [ "${FORCE:-false}" != "true" ]; then
+            echo "already=$existing_for_commit" >> "$GITHUB_OUTPUT"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Commit $TARGET already has nightly tag(s): $existing_for_commit"
+            exit 0
+          fi
+
+          day=$(date -u +%Y%m%d)
+          last=$(git tag -l "nightly-${day}-*" \
+            | sed -E "s/^nightly-${day}-([0-9]+)$/\1/" \
+            | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          next=$(( ${last:-0} + 1 ))
+          tag="nightly-${day}-${next}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "Next nightly tag: $tag -> $TARGET"
+
+      - name: Create prerelease tag
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          TARGET: ${{ steps.resolve.outputs.target }}
+        run: |
+          set -euo pipefail
+          short="${TARGET:0:7}"
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$TARGET" \
+            --prerelease \
+            --title "SpeedyNote Nightly ${TAG#nightly-}" \
+            --notes "Nightly 预览版 \`${TAG}\` · 自动发布（main@${short}）· 由自动单元测试通过后触发，包含该提交的全部改动。详见 [性能变化表](https://llzzeerr.github.io/SpeedyNote-Cloud/performance.html)。"
+
+      - name: Dispatch platform builds at the new tag
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Tags pushed with GITHUB_TOKEN do not trigger `on: push: tags`
+          # workflows (loop prevention), so dispatch each build explicitly at
+          # the tag ref; github.ref is then refs/tags/<tag>, which is what the
+          # build workflows key their release uploads and version names off.
+          for wf in build-linux.yml build-windows.yml build-darwin.yml build-ios.yml build-android.yml; do
+            echo "Dispatching $wf at $TAG"
+            gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+          done

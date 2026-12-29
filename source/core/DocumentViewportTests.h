@@ -11013,6 +11013,123 @@ public:
         return true;
     }
 
+    // End-to-end user smoke with the GPU canvas active: pen strokes must land
+    // in the document, panning must move the page background, and typing into
+    // a text box must reach the inline editor. These are exactly the three
+    // things that froze on Windows when WA_OpaquePaintEvent was set on the
+    // QQuickWidget, so they run together as a session-level guard.
+    static bool testUserSessionSmoke() {
+        printf("  testUserSessionSmoke... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        const QByteArray prevGpuEnv = qgetenv("SPEEDYNOTE_GPU");
+        const bool hadGpuEnv = !prevGpuEnv.isNull();
+        struct EnvGuard {
+            bool had;
+            QByteArray prev;
+            ~EnvGuard() {
+                if (had) qputenv("SPEEDYNOTE_GPU", prev);
+                else qunsetenv("SPEEDYNOTE_GPU");
+            }
+        } envGuard{hadGpuEnv, prevGpuEnv};
+        qputenv("SPEEDYNOTE_GPU", "1");
+
+        auto doc = Document::createNew("User smoke");
+        doc->addPage();
+        DocumentViewport viewport;
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.resize(1200, 800);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        QApplication::processEvents();
+
+        // 1) The GPU canvas must stay a passive, non-opaque layer.
+        if (viewport.m_gpuCanvas) {
+            if (viewport.m_gpuCanvas->testAttribute(Qt::WA_OpaquePaintEvent))
+                return fail("GPU canvas regained WA_OpaquePaintEvent");
+            if (!viewport.m_gpuCanvas->testAttribute(Qt::WA_TransparentForMouseEvents))
+                return fail("GPU canvas intercepts mouse events");
+            if (viewport.m_gpuCanvas->focusPolicy() != Qt::NoFocus)
+                return fail("GPU canvas steals keyboard focus");
+            if (!viewport.m_gpuCanvas->isVisible())
+                return fail("GPU canvas is not visible");
+        }
+
+        // 2) Writing with the pen must reach the document.
+        Page* page0 = doc->page(0);
+        if (!page0 || !page0->activeLayer())
+            return fail("first page has no active layer");
+        viewport.setCurrentTool(ToolType::Pen);
+        const int strokesBefore = page0->activeLayer()->strokes().size();
+        auto makeEvent = [&](PointerEvent::Type type, const QPointF& pos) {
+            PointerEvent e;
+            e.type = type;
+            e.source = PointerEvent::Stylus;
+            e.viewportPos = pos;
+            e.button = Qt::LeftButton;
+            e.pressure = 1.0;
+            e.pageHit = viewport.viewportToPage(pos);
+            return e;
+        };
+        const QPointF start = viewport.pageToViewport(0, QPointF(150, 200));
+        viewport.handlePointerEvent(makeEvent(PointerEvent::Press, start));
+        viewport.handlePointerEvent(
+            makeEvent(PointerEvent::Move, start + QPointF(40, 15)));
+        viewport.handlePointerEvent(
+            makeEvent(PointerEvent::Move, start + QPointF(80, 30)));
+        viewport.handlePointerEvent(
+            makeEvent(PointerEvent::Release, start + QPointF(80, 30)));
+        if (viewport.m_isDrawing)
+            return fail("pen stroke did not finish on release");
+        if (page0->activeLayer()->strokes().size() != strokesBefore + 1)
+            return fail("pen stroke did not reach the document");
+
+        // 3) Panning must move the page background, not just the cursor.
+        const QPointF panBefore = viewport.panOffset();
+        const QPointF pageTopLeftBefore = viewport.pageRect(0).topLeft();
+        viewport.setPanOffset(panBefore + QPointF(30, 40));
+        QApplication::processEvents();
+        const QPointF appliedDelta = viewport.panOffset() - panBefore;
+        if (qAbs(appliedDelta.x()) < 0.5 && qAbs(appliedDelta.y()) < 0.5)
+            return fail("pan offset did not change");
+        const QPointF pageDelta =
+            viewport.pageRect(0).topLeft() - pageTopLeftBefore;
+        if (qAbs(pageDelta.x() + appliedDelta.x()) > 0.5
+            || qAbs(pageDelta.y() + appliedDelta.y()) > 0.5)
+            return fail("page background did not follow pan");
+
+        // 4) Typing must reach the inline text editor and commit.
+        viewport.createTextBoxAtRect(
+            0, QRectF(120.0, 140.0,
+                      TextBoxObject::DEFAULT_CREATION_WIDTH, 1.0),
+            QPointF());
+        if (!viewport.hasActiveInlineTextEdit()
+            || !viewport.m_inlineTextBoxEditor)
+            return fail("text box did not enter inline edit mode");
+        viewport.m_inlineTextBoxEditor->editor()->insertPlainText(
+            QStringLiteral("hello smoke"));
+        viewport.commitInlineTextEdit();
+        bool typed = false;
+        for (const auto& obj : page0->objects) {
+            auto* tb = dynamic_cast<TextBoxObject*>(obj.get());
+            if (tb && tb->text.contains(QStringLiteral("hello smoke"))) {
+                typed = true;
+                break;
+            }
+        }
+        if (!typed)
+            return fail("typed text did not commit to a text box");
+
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -11103,6 +11220,7 @@ public:
         runTest(testPdfGapEditButtonToggle, "testPdfGapEditButtonToggle");
         runTest(testPdfGapDeleteButtonAndRightClick, "testPdfGapDeleteButtonAndRightClick");
         runTest(testGpuCanvasAttributes, "testGpuCanvasAttributes");
+        runTest(testUserSessionSmoke, "testUserSessionSmoke");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");
         runTest(testGpuRuntimeGuard, "testGpuRuntimeGuard");
         runTest(testEraserHoverUsesSystemCursor, "testEraserHoverUsesSystemCursor");
