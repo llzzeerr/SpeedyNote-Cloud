@@ -6911,6 +6911,7 @@ public:
         makePage(p2, Page::BackgroundType::Custom, QSizeF(816, 1056));
         p0->backgroundColor = QColor(250, 240, 230);
         p0->gridColor = QColor(120, 140, 160);
+        p1->gridColor = QColor(120, 140, 160);
 
         VectorStroke ink;
         StrokePoint a; a.pos = QPointF(400, 300);
