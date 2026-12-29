@@ -3122,7 +3122,7 @@ private:
     bool m_isDarkMode = true;  ///< Cached dark mode state (default: dark)
     bool m_pdfDarkModeEnabled = true;  ///< Invert PDF lightness when dark mode is active
     bool m_skipImageMasking = false;   ///< Bypass image-region detection (invert everything)
-    QColor m_backgroundColor = QColor(64, 64, 64);  ///< Cached background color
+    QColor m_backgroundColor = QColor(0x4d, 0x4d, 0x4d);  ///< Cached background color (matches default dark mode)
     
     // ===== v52/v53/v56: Zoom Window =====
     ZoomWindowPanel* m_zoomWindowPanel = nullptr;
@@ -5526,6 +5526,9 @@ private:
     
     // ===== GPU background layer (Layer 1) =====
     void initGpuBackgroundIfRequested();
+    /// Keep the QQuickWidget clear colour in step with the viewport backdrop so
+    /// the very first GPU frame never flashes a mismatched dark rectangle.
+    void syncGpuClearColor();
     bool gpuBaseInUse() const;
     void syncGpuChildrenGeometry();
     QVector<GpuBackgroundLayer> buildGpuBackgroundLayers(qreal dpr);

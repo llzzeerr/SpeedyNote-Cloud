@@ -105,6 +105,15 @@ bool DocumentViewport::gpuBackendEnvironmentAllowed() const
     return true;
 }
 
+void DocumentViewport::syncGpuClearColor()
+{
+#ifdef SPEEDYNOTE_HAS_QUICK
+    if (m_gpuCanvas) {
+        m_gpuCanvas->setClearColor(m_backgroundColor);
+    }
+#endif
+}
+
 void DocumentViewport::disableGpuRendering(const QString& reason)
 {
     if (m_gpuFailed) {

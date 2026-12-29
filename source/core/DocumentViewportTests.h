@@ -11009,6 +11009,16 @@ public:
             return fail("QQuickWidget must not be WA_OpaquePaintEvent");
         if (!viewport.m_gpuCanvas->testAttribute(Qt::WA_TransparentForMouseEvents))
             return fail("QQuickWidget must be transparent for mouse events");
+        // The canvas clear colour must track the viewport backdrop so the
+        // first GPU frame never flashes black before the scene graph paints.
+        viewport.setDarkMode(false);
+        QApplication::processEvents();
+        if (viewport.m_gpuCanvas->clearColor() != QColor(0xD0, 0xD0, 0xD0))
+            return fail("clear colour must match light backdrop");
+        viewport.setDarkMode(true);
+        QApplication::processEvents();
+        if (viewport.m_gpuCanvas->clearColor() != QColor(0x4d, 0x4d, 0x4d))
+            return fail("clear colour must match dark backdrop");
         printf("PASSED\n");
         return true;
     }

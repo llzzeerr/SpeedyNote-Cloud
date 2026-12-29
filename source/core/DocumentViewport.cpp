@@ -686,6 +686,10 @@ void DocumentViewport::setDarkMode(bool dark)
     // Dark mode: dark gray, Light mode: light gray
     // Unified gray colors: dark #4d4d4d (secondary), light #D0D0D0 (secondary)
     m_backgroundColor = dark ? QColor(0x4d, 0x4d, 0x4d) : QColor(0xD0, 0xD0, 0xD0);
+    // The GPU canvas paints its own clear colour before the first scene graph
+    // frame; keep it in step with the backdrop so switching theme (or the very
+    // first paint in light mode) does not flash a stale dark rectangle.
+    syncGpuClearColor();
     
     // Update palette for auto-fill background
     QPalette pal = palette();

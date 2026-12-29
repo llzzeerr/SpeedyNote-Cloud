@@ -61,15 +61,9 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuCanvas && m_gpuOverlay) {
         const bool useGpu = gpuBaseInUse();
-        if (m_gpuCanvas->isHidden() == useGpu) {
-            QElapsedTimer showTimer;
-            showTimer.start();
-            m_gpuCanvas->setVisible(useGpu);
-            m_gpuOverlay->setVisible(useGpu);
-            if (useGpu) {
-                ++m_gpuDiagFirstShowCount;
-                m_gpuDiagFirstShowNs += showTimer.nsecsElapsed();
-            }
+        if (!useGpu && !m_gpuCanvas->isHidden()) {
+            m_gpuCanvas->setVisible(false);
+            m_gpuOverlay->setVisible(false);
         }
         if (useGpu) {
             ++m_gpuDiagPaintEvents;
@@ -139,6 +133,18 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 // with paintGpuOverlay(); asking for an extra overlay update
                 // here marks the region dirty again and makes every frame
                 // ping-pong between this paintEvent and the overlay forever.
+            }
+            // Show the canvas only after the frame layers exist and the first
+            // GPU frame has been requested. Showing it before that presented
+            // an empty (dark) surface while the scene graph warmed up, which
+            // was the black flash on the first note open.
+            if (m_gpuCanvas->isHidden()) {
+                QElapsedTimer showTimer;
+                showTimer.start();
+                m_gpuCanvas->setVisible(true);
+                m_gpuOverlay->setVisible(true);
+                ++m_gpuDiagFirstShowCount;
+                m_gpuDiagFirstShowNs += showTimer.nsecsElapsed();
             }
             return;
         }
