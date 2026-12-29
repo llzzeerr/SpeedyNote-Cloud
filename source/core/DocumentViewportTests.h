@@ -70,6 +70,8 @@
 #include <QToolButton>
 #ifdef SPEEDYNOTE_HAS_QUICK
 #include <QQuickWidget>
+#include <QSGFlatColorMaterial>
+#include <QSGGeometryNode>
 #include "../gpu/GpuBackgroundItem.h"
 #endif
 #include <QtNumeric>
@@ -6881,6 +6883,151 @@ public:
     }
 
     /**
+     * @brief Blank bands also work on blank note pages (None/Grid/Lines), not
+     *        just PDF pages: insertion shifts notes below, grows the page,
+     *        resize/remove track, batch is one undo, and a real click in band
+     *        edit mode inserts on a blank page. Custom-image pages stay
+     *        unsupported because their image is stretched, not sliced.
+     */
+    static bool testBlankPageBlankBands() {
+        printf("  testBlankPageBlankBands... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        auto doc = Document::createNew("Blank page bands");
+        Page* p0 = doc->page(0);
+        Page* p1 = doc->addPage();
+        Page* p2 = doc->addPage();
+        auto makePage = [](Page* p, Page::BackgroundType type, const QSizeF& size) {
+            p->backgroundType = type;
+            p->pdfPageNumber = -1;
+            p->pdfMargins = QMarginsF();
+            p->pdfGaps.clear();
+            p->size = size;
+        };
+        makePage(p0, Page::BackgroundType::None, QSizeF(816, 1056));
+        makePage(p1, Page::BackgroundType::Grid, QSizeF(816, 1056));
+        makePage(p2, Page::BackgroundType::Custom, QSizeF(816, 1056));
+        p0->backgroundColor = QColor(250, 240, 230);
+        p0->gridColor = QColor(120, 140, 160);
+
+        VectorStroke ink;
+        StrokePoint a; a.pos = QPointF(400, 300);
+        StrokePoint b; b.pos = QPointF(400, 800);
+        ink.points << a << b;
+        ink.updateBoundingBox();
+        p0->activeLayer()->addStroke(ink);
+        auto above = std::make_unique<ImageObject>();
+        above->position = QPointF(50, 100);
+        above->size = QSizeF(50, 50);
+        p0->addObject(std::move(above));
+        auto below = std::make_unique<ImageObject>();
+        below->position = QPointF(50, 800);
+        below->size = QSizeF(50, 50);
+        p0->addObject(std::move(below));
+
+        DocumentViewport vp;
+        vp.resize(900, 1000);
+        vp.setDocument(doc.get());
+        vp.setZoomLevel(1.0);
+        vp.setPanOffset(QPointF(0, 0));
+        if (!vp.pdfGaps(0).isEmpty())
+            return fail("blank page started with bands");
+
+        // 1. Insert on a blank None page.
+        if (!vp.insertPdfGap(0, 400, 100))
+            return fail("insertPdfGap failed on blank page");
+        if (vp.pdfGaps(0).size() != 1
+            || !qFuzzyCompare(vp.pdfGaps(0)[0].y + 1.0, 401.0)
+            || !qFuzzyCompare(vp.pdfGaps(0)[0].height + 1.0, 101.0))
+            return fail("blank page band not stored");
+        if (!qFuzzyCompare(p0->size.height() + 1.0, 1157.0))
+            return fail("blank page height not grown by band");
+        if (p0->backgroundType != Page::BackgroundType::None
+            || p0->backgroundColor != QColor(250, 240, 230))
+            return fail("band insert changed the page background settings");
+        const VectorStroke s1 = p0->layer(0)->strokes().first();
+        if (!qFuzzyCompare(s1.points[0].pos.y() + 1.0, 301.0)
+            || !qFuzzyCompare(s1.points[1].pos.y() + 1.0, 901.0))
+            return fail("blank page stroke not shifted by band height");
+        if (p0->objects[0]->position.y() != 100.0
+            || p0->objects[1]->position.y() != 900.0)
+            return fail("blank page objects not shifted by band height");
+
+        // Resize and remove.
+        if (!vp.setPdfGapHeight(0, 0, 160))
+            return fail("setPdfGapHeight failed on blank page");
+        p0 = doc->page(0);
+        if (!qFuzzyCompare(p0->size.height() + 1.0, 1217.0)
+            || !qFuzzyCompare(p0->layer(0)->strokes().first().points[1].pos.y() + 1.0, 961.0))
+            return fail("blank page band resize went wrong");
+        if (!vp.removePdfGap(0, 0))
+            return fail("removePdfGap failed on blank page");
+        p0 = doc->page(0);
+        if (!p0->pdfGaps.isEmpty()
+            || !qFuzzyCompare(p0->size.height() + 1.0, 1057.0)
+            || !qFuzzyCompare(p0->layer(0)->strokes().first().points[1].pos.y() + 1.0, 801.0))
+            return fail("blank page band removal did not restore geometry");
+
+        // 2. Grid page accepts a band and keeps its grid background.
+        if (!vp.insertPdfGap(1, 400, 80))
+            return fail("insertPdfGap failed on grid page");
+        p1 = doc->page(1);
+        if (p1->backgroundType != Page::BackgroundType::Grid
+            || p1->gridColor != QColor(120, 140, 160)
+            || p1->pdfGaps.size() != 1
+            || !qFuzzyCompare(p1->size.height() + 1.0, 1137.0))
+            return fail("grid page band did not preserve grid background");
+
+        // 3. Custom image pages reject bands.
+        if (vp.insertPdfGap(2, 400, 100))
+            return fail("custom background page must reject bands");
+        if (!doc->page(2)->pdfGaps.isEmpty()
+            || !qFuzzyCompare(doc->page(2)->size.height() + 1.0, 1057.0))
+            return fail("custom background page changed on rejected band");
+
+        // 4. Batch insert hits same-size supported pages, skips Custom, one undo.
+        p1->pdfGaps.clear();
+        doc->setPageSize(1, QSizeF(816, 1056));
+        if (!vp.insertPdfGapOnPages({0, 1, 2}, 300, 60))
+            return fail("batch insert failed on blank pages");
+        if (doc->page(0)->pdfGaps.size() != 1
+            || doc->page(1)->pdfGaps.size() != 1
+            || !doc->page(2)->pdfGaps.isEmpty())
+            return fail("batch insert did not hit exactly supported same-size pages");
+        vp.undo();
+        if (!doc->page(0)->pdfGaps.isEmpty() || !doc->page(1)->pdfGaps.isEmpty())
+            return fail("one undo did not revert blank-page batch");
+
+        // 5. Serialization round-trip keeps the background type and bands.
+        if (!vp.insertPdfGap(0, 300, 60))
+            return fail("insert before serialization failed");
+        const QJsonObject json = doc->page(0)->toJson();
+        if (!json.contains("pdfGaps"))
+            return fail("blank page with band does not serialize pdfGaps");
+        auto restored = Page::fromJson(json);
+        if (!restored || restored->backgroundType != Page::BackgroundType::None
+            || restored->pdfGaps.size() != 1
+            || !qFuzzyCompare(restored->size.height() + 1.0, 1117.0))
+            return fail("blank page with band did not restore");
+
+        // 6. Real click in band-edit mode inserts on a blank page.
+        vp.removePdfGap(0, 0);
+        vp.setPdfGapEditMode(true);
+        const QPointF vpPt = vp.pageToViewport(0, QPointF(200, 300));
+        QMouseEvent press(QEvent::MouseButtonPress, vpPt, vpPt,
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&vp, &press);
+        if (vp.pdfGaps(0).size() != 1)
+            return fail("click on blank page in band-edit mode inserted nothing");
+        vp.setPdfGapEditMode(false);
+
+        printf("PASSED\n");
+        return true;
+    }
+
+    /**
      * @brief Smart text tool policy: a plain left click on an existing text
      * box edits it; right click / Ctrl+click force a new box; non-text modes
      * and clicks on empty canvas never edit.
@@ -8116,6 +8263,40 @@ public:
      * cover the platform-neutral layer list produced by the viewport and the
      * CPU fallback guards. They run headless on Linux CI without a GPU window.
      */
+    // A freshly created solid/lines QSG node must get the layer's colour:
+    // QSGFlatColorMaterial defaults to white and the slot reuse path only
+    // updates on a colour change, so leaving creation at the default meant
+    // pages that entered the view later (scroll/zoom) stayed white while only
+    // the page present when the background was set showed its colour.
+    static bool testGpuFlatColorMaterial() {
+        printf("  testGpuFlatColorMaterial... ");
+#ifdef SPEEDYNOTE_HAS_QUICK
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        QSGGeometryNode node;
+        node.setMaterial(new QSGFlatColorMaterial);
+        node.setFlag(QSGNode::OwnsMaterial, true);
+        const QColor paper(250, 240, 230);
+        GpuBackgroundItem::applyFlatColor(&node, paper);
+        auto* material = static_cast<QSGFlatColorMaterial*>(node.material());
+        if (!material || material->color() != paper)
+            return fail("new solid node did not receive the layer colour");
+        if (material->flags().testFlag(QSGMaterial::Blending))
+            return fail("opaque paper colour must not enable blending");
+        const QColor translucent(10, 20, 30, 128);
+        GpuBackgroundItem::applyFlatColor(&node, translucent);
+        if (material->color() != translucent
+            || !material->flags().testFlag(QSGMaterial::Blending))
+            return fail("translucent colour did not update colour/blending");
+#else
+        printf("SKIPPED (Qt Quick not available) ");
+#endif
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool testGpuBackgroundLayers() {
         printf("  testGpuBackgroundLayers... ");
 
@@ -8244,6 +8425,33 @@ public:
         if (layers.size() != 2
             || layers[1].kind != GpuBackgroundLayer::Kind::Solid)
             return fail("missing PDF source should leave paper only");
+
+        // Two visible pages each need their own paper-colour solid, and each
+        // must carry the page's colour. Reusing one node or leaving a fresh
+        // node at the material default white made only the page present when
+        // the colour changed show it (new pages were white after scroll/zoom).
+        auto multi = Document::createNew("GPU multi page paper");
+        Page* m0 = multi->page(0);
+        Page* m1 = multi->addPage();
+        m0->backgroundType = Page::BackgroundType::None;
+        m1->backgroundType = Page::BackgroundType::None;
+        m0->backgroundColor = QColor(250, 240, 230);
+        m1->backgroundColor = QColor(230, 245, 250);
+        DocumentViewport multiVp;
+        multiVp.resize(1200, 3000);
+        multiVp.setDocument(multi.get());
+        multiVp.setLayoutMode(LayoutMode::SingleColumn);
+        multiVp.setZoomLevel(1.0);
+        multiVp.setPanOffset(QPointF(0, 0));
+        const QVector<GpuBackgroundLayer> multiLayers =
+            multiVp.buildGpuBackgroundLayers(1.0);
+        if (multiLayers.size() != 3)
+            return fail("two visible pages should describe backdrop + two papers");
+        if (multiLayers[1].kind != GpuBackgroundLayer::Kind::Solid
+            || multiLayers[1].color != QColor(250, 240, 230)
+            || multiLayers[2].kind != GpuBackgroundLayer::Kind::Solid
+            || multiLayers[2].color != QColor(230, 245, 250))
+            return fail("paper layers do not carry each page's own colour");
 
         // Edgeless documents stay on the CPU path: only the backdrop layer.
         auto edgeless = Document::createNew("GPU edgeless",
@@ -11504,6 +11712,7 @@ public:
                 "testZoomWindowPageRegionRender");
         runTest(testPdfBannerCloudButton, "testPdfBannerCloudButton");
         runTest(testPdfWarningState, "testPdfWarningState");
+        runTest(testGpuFlatColorMaterial, "testGpuFlatColorMaterial");
         runTest(testGpuBackgroundLayers, "testGpuBackgroundLayers");
         runTest(testGpuTileContentCache, "testGpuTileContentCache");
         runTest(testGpuRenderingStatusText, "testGpuRenderingStatusText");
@@ -11548,6 +11757,7 @@ public:
         runTest(testTextPressEditsExistingBox, "testTextPressEditsExistingBox");
         runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
         runTest(testPdfBlankBands, "testPdfBlankBands");
+        runTest(testBlankPageBlankBands, "testBlankPageBlankBands");
         runTest(testPasteSelectionState, "testPasteSelectionState");
         runTest(testObjectCopyClipboardSemantics, "testObjectCopyClipboardSemantics");
         

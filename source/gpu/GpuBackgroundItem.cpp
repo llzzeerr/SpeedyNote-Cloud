@@ -93,6 +93,20 @@ GpuBackgroundItem::~GpuBackgroundItem()
     clearTextures();
 }
 
+void GpuBackgroundItem::applyFlatColor(QSGGeometryNode* node, const QColor& color)
+{
+    if (!node) {
+        return;
+    }
+    auto* material = static_cast<QSGFlatColorMaterial*>(node->material());
+    if (!material) {
+        return;
+    }
+    material->setColor(color);
+    material->setFlag(QSGMaterial::Blending, color.alpha() < 255);
+    node->markDirty(QSGNode::DirtyMaterial);
+}
+
 void GpuBackgroundItem::setViewport(DocumentViewport* viewport)
 {
     m_viewport = viewport;
@@ -248,6 +262,7 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                 geometryNode->setGeometry(geometry);
                 geometryNode->setMaterial(new QSGFlatColorMaterial);
                 geometryNode->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+                applyFlatColor(geometryNode, layer.color);
                 syncSolidGeometry(geometryNode, layer.rect);
                 slot.node = geometryNode;
             } else if (layer.kind == GpuBackgroundLayer::Kind::Lines) {
@@ -259,6 +274,7 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                 geometryNode->setGeometry(geometry);
                 geometryNode->setMaterial(new QSGFlatColorMaterial);
                 geometryNode->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+                applyFlatColor(geometryNode, layer.color);
                 slot.node = geometryNode;
             } else {
                 if (!texture) {
@@ -291,11 +307,7 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                     slot.rect = layer.rect;
                 }
                 if (slot.color != layer.color) {
-                    auto* material = static_cast<QSGFlatColorMaterial*>(
-                        geometryNode->material());
-                    material->setColor(layer.color);
-                    material->setFlag(QSGMaterial::Blending, layer.color.alpha() < 255);
-                    geometryNode->markDirty(QSGNode::DirtyMaterial);
+                    applyFlatColor(geometryNode, layer.color);
                     slot.color = layer.color;
                 }
                 break;
@@ -326,11 +338,7 @@ QSGNode* GpuBackgroundItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
                     slot.lineStartY = layer.lineStartY;
                 }
                 if (slot.color != layer.color) {
-                    auto* material = static_cast<QSGFlatColorMaterial*>(
-                        geometryNode->material());
-                    material->setColor(layer.color);
-                    material->setFlag(QSGMaterial::Blending, layer.color.alpha() < 255);
-                    geometryNode->markDirty(QSGNode::DirtyMaterial);
+                    applyFlatColor(geometryNode, layer.color);
                     slot.color = layer.color;
                 }
                 break;

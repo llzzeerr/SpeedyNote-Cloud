@@ -415,7 +415,7 @@ void DocumentViewport::mousePressEvent(QMouseEvent* event)
             return;
         }
         Page* page = m_document->page(hit.pageIndex);
-        if (!page || page->backgroundType != Page::BackgroundType::PDF) {
+        if (!page || !pageSupportsBlankBands(page)) {
             event->accept();
             return;
         }
@@ -451,8 +451,7 @@ void DocumentViewport::mousePressEvent(QMouseEvent* event)
             QList<int> targets;
             for (int i = 0; i < m_document->pageCount(); ++i) {
                 Page* p = m_document->page(i);
-                if (!p || p->backgroundType != Page::BackgroundType::PDF
-                    || p->pdfPageNumber < 0) {
+                if (!p || !pageSupportsBlankBands(p)) {
                     continue;
                 }
                 const QSizeF bs = p->pdfBaseRect().size();

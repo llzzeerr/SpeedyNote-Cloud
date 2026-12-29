@@ -723,26 +723,33 @@ public:
     /// Current PDF margins of a page (all-zero if none / non-PDF).
     QMarginsF pdfCanvasMargins(int pageIndex) const;
 
-    // ===== PDF blank bands (inserted white gaps inside a PDF page) =====
+    // ===== Blank bands (inserted white gaps inside a page) =====
 
-    /// Current blank bands of a page (empty if none / non-PDF).
+    /// True when blank bands can be inserted into this page: PDF pages backed
+    /// by a real source, plus blank note pages (None/Grid/Lines backgrounds).
+    /// Custom-image pages are excluded because their image is stretched over
+    /// the page instead of sliced.
+    static bool pageSupportsBlankBands(const Page* page);
+
+    /// Current blank bands of a page (empty if none / unsupported).
     QVector<Page::PdfGap> pdfGaps(int pageIndex) const;
 
     /**
-     * @brief Insert a blank horizontal band inside a PDF page at PDF-relative
-     *        y (logical px from the top of the PDF content).
+     * @brief Insert a blank horizontal band inside a page at content-relative
+     *        y (logical px from the top of the page content, excluding bands).
      *
-     * The PDF background below the seam, plus every stroke point and object
-     * below it, moves down by @p height; the page grows by @p height so the
-     * PDF content keeps its natural size. One undo entry (PageGapsChange).
+     * On PDF pages the background below the seam, plus every stroke point and
+     * object below it, moves down by @p height; on blank note pages only the
+     * notes move. The page grows by @p height so the content keeps its natural
+     * size. One undo entry (PageGapsChange).
      * @return True if the band was inserted.
      */
     bool insertPdfGap(int pageIndex, qreal pdfY, qreal height);
 
     /**
      * @brief Insert the same blank band on several pages as ONE undo entry
-     *        (multi-page batch, same position). Only PDF pages with the same
-     *        PDF base size as the first page are affected; y is clamped per page.
+     *        (multi-page batch, same position). Only supported pages with the
+     *        same base size as the first page are affected; y is clamped per page.
      * @return True if at least one page was changed.
      */
     bool insertPdfGapOnPages(const QList<int>& pageIndexes, qreal pdfY, qreal height);
@@ -755,7 +762,7 @@ public:
     bool removePdfGap(int pageIndex, int gapIndex);
 
     /// Interactive band editing mode (click to insert, drag to resize,
-    /// right-click to delete; Shift-click inserts on all same-size PDF pages).
+    /// the x handle deletes; Shift-click inserts on all same-size pages).
     void setPdfGapEditMode(bool enabled);
     bool pdfGapEditMode() const { return m_pdfGapEditMode; }
 

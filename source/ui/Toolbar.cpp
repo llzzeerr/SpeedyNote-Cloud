@@ -179,19 +179,20 @@ void Toolbar::setupUi()
     m_toolGroup->addButton(m_textExpandable->toolButton());
     mainLayout->addWidget(m_textExpandable);
 
-    // --- PDF Blank Band (non-exclusive toggle, independent of ToolType) ---
-    // One click from the main toolbar enters band-editing mode: click a PDF
-    // page to insert a white band, drag its edge to resize, click the × on a
-    // band to remove it. No need to open the page management panel first.
+    // --- Blank Band (non-exclusive toggle, independent of ToolType) ---
+    // One click from the main toolbar enters band-editing mode: click a page
+    // (PDF or blank note page) to insert a white band, drag its edge to resize,
+    // click the × on a band to remove it. No need to open the page management
+    // panel first.
     m_pdfGapButton = new ToggleButton(this);
     m_pdfGapButton->setIcon(QIcon(pdfGapPixmap(false)));
     m_pdfGapButton->setIconSize(QSize(24, 24));
     m_pdfGapButton->setToolTip(tr(
-        "PDF Blank Band Tool\n"
-        "Click a PDF page to insert a white gap\n"
+        "Blank Band Tool\n"
+        "Click a page (PDF or blank) to insert a white gap\n"
         "Drag a band edge to change its height\n"
         "Click the × on a band to remove it\n"
-        "Shift-click to insert on all same-size PDF pages"));
+        "Shift-click to insert on all same-size pages"));
     mainLayout->addWidget(m_pdfGapButton);
 
     m_page1Widgets = {

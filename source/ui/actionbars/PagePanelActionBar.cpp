@@ -87,18 +87,19 @@ void PagePanelActionBar::setupUI()
     m_pdfMarginsButton->setToolTip(tr("Set the blank writing margins around this PDF page"));
     addButton(m_pdfMarginsButton);
 
-    // PDF blank bands: click on a PDF page to insert a white gap, drag a band
-    // to change its height, click the × handle to remove it (Shift-click applies
-    // to all PDF pages with the same layout). Right-click never deletes.
+    // Blank bands: click on a page (PDF or blank note page) to insert a white
+    // gap, drag a band to change its height, click the × handle to remove it
+    // (Shift-click applies to all pages with the same layout). Right-click
+    // never deletes.
     m_pdfGapsButton = new ActionBarButton(this);
     m_pdfGapsButton->setIconName("addtab");
     m_pdfGapsButton->setCheckable(true);
     m_pdfGapsButton->setToolTip(tr(
-        "Insert blank bands in PDF pages:\n"
-        "Click a PDF page to insert a white gap\n"
+        "Insert blank bands in pages (PDF or blank):\n"
+        "Click a page to insert a white gap\n"
         "Drag a band to change its height\n"
         "Click the × on a band to remove it\n"
-        "Shift-click to insert on all same-size PDF pages"));
+        "Shift-click to insert on all same-size pages"));
     addButton(m_pdfGapsButton);
     
     // Delete Page button (with undo support)

@@ -93,12 +93,21 @@ void shiftPdfPageContentBelow(Page* page, qreal boundaryPageY, qreal delta)
 
 } // namespace
 
+bool DocumentViewport::pageSupportsBlankBands(const Page* page)
+{
+    if (!page) return false;
+    if (page->backgroundType == Page::BackgroundType::Custom) return false;
+    if (page->backgroundType == Page::BackgroundType::PDF) {
+        return page->pdfPageNumber >= 0;
+    }
+    return true;
+}
+
 QVector<Page::PdfGap> DocumentViewport::pdfGaps(int pageIndex) const
 {
     if (!m_document) return {};
     const Page* p = m_document->page(pageIndex);
-    return (p && p->backgroundType == Page::BackgroundType::PDF)
-        ? p->pdfGaps : QVector<Page::PdfGap>();
+    return pageSupportsBlankBands(p) ? p->pdfGaps : QVector<Page::PdfGap>();
 }
 
 bool DocumentViewport::insertPdfGap(int pageIndex, qreal pdfY, qreal height)
@@ -124,8 +133,7 @@ bool DocumentViewport::insertPdfGapOnPages(const QList<int>& pageIndexes,
         seen.insert(idx);
         if (idx < 0 || idx >= m_document->pageCount()) continue;
         Page* page = m_document->page(idx);
-        if (!page || page->backgroundType != Page::BackgroundType::PDF
-            || page->pdfPageNumber < 0) {
+        if (!page || !pageSupportsBlankBands(page)) {
             continue;
         }
         const QSizeF baseSize = page->pdfBaseRect().size();
@@ -178,7 +186,7 @@ bool DocumentViewport::applyPdfGapHeightRaw(int pageIndex, int gapIndex, qreal n
 {
     if (!m_document || m_document->isEdgeless()) return false;
     Page* page = m_document->page(pageIndex);
-    if (!page || page->backgroundType != Page::BackgroundType::PDF) return false;
+    if (!page || !pageSupportsBlankBands(page)) return false;
     if (gapIndex < 0 || gapIndex >= page->pdfGaps.size()) return false;
     if (!std::isfinite(newHeight)) return false;
     const qreal clamped = qBound<qreal>(1.0, newHeight, 4096.0);
@@ -218,7 +226,7 @@ bool DocumentViewport::setPdfGapHeight(int pageIndex, int gapIndex, qreal height
 {
     if (!m_document || m_document->isEdgeless()) return false;
     Page* page = m_document->page(pageIndex);
-    if (!page || page->backgroundType != Page::BackgroundType::PDF
+    if (!page || !pageSupportsBlankBands(page)
         || gapIndex < 0 || gapIndex >= page->pdfGaps.size()) {
         return false;
     }
@@ -235,7 +243,7 @@ bool DocumentViewport::removePdfGap(int pageIndex, int gapIndex)
 {
     if (!m_document || m_document->isEdgeless()) return false;
     Page* page = m_document->page(pageIndex);
-    if (!page || page->backgroundType != Page::BackgroundType::PDF
+    if (!page || !pageSupportsBlankBands(page)
         || gapIndex < 0 || gapIndex >= page->pdfGaps.size()) {
         return false;
     }
@@ -314,7 +322,7 @@ int DocumentViewport::pdfGapAtPagePoint(int pageIndex, const QPointF& pagePoint)
 {
     if (!m_document) return -1;
     const Page* page = m_document->page(pageIndex);
-    if (!page || page->backgroundType != Page::BackgroundType::PDF) return -1;
+    if (!page || !pageSupportsBlankBands(page)) return -1;
     if (pagePoint.x() < 0.0 || pagePoint.x() > page->size.width()) return -1;
     qreal bandTop = page->pdfMargins.top();
     qreal prevY = 0.0;
@@ -335,7 +343,7 @@ QRectF DocumentViewport::pdfGapDeleteButtonRect(int pageIndex, int gapIndex) con
 {
     if (!m_document) return QRectF();
     const Page* page = m_document->page(pageIndex);
-    if (!page || page->backgroundType != Page::BackgroundType::PDF
+    if (!page || !pageSupportsBlankBands(page)
         || gapIndex < 0 || gapIndex >= page->pdfGaps.size()) {
         return QRectF();
     }
@@ -367,7 +375,7 @@ void DocumentViewport::drawPdfGapEditOverlay(QPainter& painter)
     const QVector<int> visible = visiblePages();
     for (int pageIdx : visible) {
         Page* page = m_document->page(pageIdx);
-        if (!page || page->backgroundType != Page::BackgroundType::PDF
+        if (!page || !pageSupportsBlankBands(page)
             || page->pdfGaps.isEmpty()) {
             continue;
         }

@@ -20,6 +20,7 @@
 #include <atomic>
 
 class DocumentViewport;
+class QSGGeometryNode;
 class QSGNode;
 class QSGTexture;
 
@@ -32,6 +33,13 @@ public:
     ~GpuBackgroundItem() override;
 
     void setViewport(DocumentViewport* viewport);
+
+    /// Write a layer's flat colour into a solid/lines geometry node's material.
+    /// New nodes start from QSGFlatColorMaterial's default white, so creation
+    /// has to apply the colour as well - otherwise the slot bookkeeping marks
+    /// the colour in sync while the material stays white, and pages that enter
+    /// the viewport later (scroll/zoom) never get their paper colour.
+    static void applyFlatColor(QSGGeometryNode* node, const QColor& color);
 
     // Benchmark diagnostics: how often the scene graph actually runs our
     // paint-node update (i.e. how many frames Qt Quick decided to render) and
