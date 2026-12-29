@@ -10986,6 +10986,11 @@ public:
             printf("FAILED: %s\n", message);
             return false;
         };
+        // Force the GPU canvas on for this one check so offscreen CI exercises
+        // it too, then restore the environment for subsequent tests.
+        const QByteArray prevGpuEnv = qgetenv("SPEEDYNOTE_GPU");
+        const bool hadGpuEnv = !prevGpuEnv.isNull();
+        qputenv("SPEEDYNOTE_GPU", "1");
         auto doc = Document::createNew("GPU canvas attrs");
         DocumentViewport viewport;
         viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -10994,8 +10999,10 @@ public:
         QApplication::processEvents();
         viewport.setDocument(doc.get());
         QApplication::processEvents();
-        if (!viewport.gpuBaseInUse()) {
-            printf("SKIPPED (GPU unavailable)\n");
+        if (hadGpuEnv) qputenv("SPEEDYNOTE_GPU", prevGpuEnv);
+        else qunsetenv("SPEEDYNOTE_GPU");
+        if (!viewport.m_gpuCanvas) {
+            printf("SKIPPED (GPU canvas unavailable)\n");
             return true;
         }
         if (viewport.m_gpuCanvas->testAttribute(Qt::WA_OpaquePaintEvent))
