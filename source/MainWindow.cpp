@@ -3815,13 +3815,18 @@ void MainWindow::setupPagePanelActionBar()
     connect(m_pagePanelActionBar, &PagePanelActionBar::addPdfMarginsClicked,
             this, &MainWindow::setPdfCanvasMargins);
 
-    // PDF blank-band editing mode: click inserts, drag resizes, right-click deletes.
-    connect(m_pagePanelActionBar, &PagePanelActionBar::pdfGapsEditToggled,
-            this, [this](bool enabled) {
+    // PDF blank-band editing mode: available both from the main toolbar and
+    // from the page panel. Both toggles only drive the viewport; the viewport's
+    // pdfGapEditModeChanged signal syncs the two buttons back.
+    auto setPdfGapEditModeForCurrent = [this](bool enabled) {
         if (DocumentViewport* vp = currentViewport()) {
             vp->setPdfGapEditMode(enabled);
         }
-    });
+    };
+    connect(m_pagePanelActionBar, &PagePanelActionBar::pdfGapsEditToggled,
+            this, setPdfGapEditModeForCurrent);
+    connect(m_toolbar, &Toolbar::pdfGapEditToggled,
+            this, setPdfGapEditModeForCurrent);
     
     // Delete Page (first click): Store index, wait for confirmation
     // BUG-PG-002 FIX: Defer deletion until 5-second timer expires

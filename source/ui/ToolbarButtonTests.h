@@ -440,6 +440,39 @@ private slots:
         QCOMPARE(selectedCount(), 1);
         QVERIFY(buttons.at(2)->isSelected());
     }
+
+    // PDF blank-band editing must be reachable directly from the main toolbar,
+    // and the toggle must be silently syncable from the active viewport.
+    void testPdfGapToolbarToggle() {
+        Toolbar toolbar;
+        ToggleButton* gapButton = nullptr;
+        for (ToggleButton* btn : toolbar.findChildren<ToggleButton*>()) {
+            if (btn->toolTip().contains(QStringLiteral("PDF Blank Band Tool"))) {
+                gapButton = btn;
+                break;
+            }
+        }
+        QVERIFY(gapButton != nullptr);
+        QVERIFY(!gapButton->isChecked());
+
+        QSignalSpy spy(&toolbar, &Toolbar::pdfGapEditToggled);
+        gapButton->click();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().first().toBool(), true);
+        QVERIFY(gapButton->isChecked());
+
+        gapButton->click();
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.at(1).first().toBool(), false);
+        QVERIFY(!gapButton->isChecked());
+
+        toolbar.setPdfGapEditChecked(true);
+        QVERIFY(gapButton->isChecked());
+        QCOMPARE(spy.count(), 2);
+        toolbar.setPdfGapEditChecked(false);
+        QVERIFY(!gapButton->isChecked());
+        QCOMPARE(spy.count(), 2);
+    }
 };
 
 /**

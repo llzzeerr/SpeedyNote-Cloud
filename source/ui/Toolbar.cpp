@@ -45,6 +45,31 @@ QPixmap zoomWindowPixmap(bool active)
     p.end();
     return pix;
 }
+
+// PDF blank-band tool: a page outline with the editable white band across it.
+QPixmap pdfGapPixmap(bool active)
+{
+    QPixmap pix(24, 24);
+    pix.fill(Qt::transparent);
+    QPainter p(&pix);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QColor ink = active ? QColor(0x30, 0x76, 0xe0)
+                              : QColor(0x7f, 0x87, 0x94, 190);
+    p.setPen(QPen(ink, 1.5));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(QRectF(3, 2.5, 18, 19), 1.5, 1.5);
+    // Text lines above and below the band
+    p.setPen(QPen(ink, 1.1));
+    p.drawLine(QPointF(6, 6.5), QPointF(18, 6.5));
+    p.drawLine(QPointF(6, 9.5), QPointF(15, 9.5));
+    p.drawLine(QPointF(6, 17.5), QPointF(18, 17.5));
+    // The blank band itself
+    p.setPen(QPen(ink, 1.2));
+    p.setBrush(QColor(ink.red(), ink.green(), ink.blue(), active ? 90 : 35));
+    p.drawRect(QRectF(4, 11.5, 16, 4.5));
+    p.end();
+    return pix;
+}
 } // namespace
 
 Toolbar::Toolbar(QWidget *parent)
@@ -154,10 +179,26 @@ void Toolbar::setupUi()
     m_toolGroup->addButton(m_textExpandable->toolButton());
     mainLayout->addWidget(m_textExpandable);
 
+    // --- PDF Blank Band (non-exclusive toggle, independent of ToolType) ---
+    // One click from the main toolbar enters band-editing mode: click a PDF
+    // page to insert a white band, drag its edge to resize, click the × on a
+    // band to remove it. No need to open the page management panel first.
+    m_pdfGapButton = new ToggleButton(this);
+    m_pdfGapButton->setIcon(QIcon(pdfGapPixmap(false)));
+    m_pdfGapButton->setIconSize(QSize(24, 24));
+    m_pdfGapButton->setToolTip(tr(
+        "PDF Blank Band Tool\n"
+        "Click a PDF page to insert a white gap\n"
+        "Drag a band edge to change its height\n"
+        "Click the × on a band to remove it\n"
+        "Shift-click to insert on all same-size PDF pages"));
+    mainLayout->addWidget(m_pdfGapButton);
+
     m_page1Widgets = {
         m_penExpandable, m_markerExpandable, m_eraserExpandable,
         m_straightLineButton, m_lassoExpandable, m_objectImageButton,
-        m_objectLinkButton, m_objectTextButton, m_textExpandable
+        m_objectLinkButton, m_objectTextButton, m_textExpandable,
+        m_pdfGapButton
     };
 
     // --- OCR (not in tool group, hover-to-expand) ---
@@ -315,6 +356,11 @@ void Toolbar::connectSignals()
             [this](bool enabled) {
         refreshZoomWindowButton(enabled);
         emit zoomWindowToggled(enabled);
+    });
+    connect(m_pdfGapButton, &ToggleButton::toggled, this,
+            [this](bool enabled) {
+        refreshPdfGapButton(enabled);
+        emit pdfGapEditToggled(enabled);
     });
 
     connect(m_straightLineButton, &ToggleButton::toggled,
@@ -501,6 +547,28 @@ void Toolbar::setZoomWindowChecked(bool checked)
     refreshZoomWindowButton(checked);
 }
 
+void Toolbar::refreshPdfGapButton(bool active)
+{
+    if (!m_pdfGapButton) return;
+    m_pdfGapButton->setDown(false);
+    m_pdfGapButton->setAttribute(Qt::WA_UnderMouse, false);
+    m_pdfGapButton->setIcon(QIcon(pdfGapPixmap(active)));
+    m_pdfGapButton->setIconSize(QSize(24, 24));
+    if (QStyle* st = m_pdfGapButton->style()) {
+        st->unpolish(m_pdfGapButton);
+        st->polish(m_pdfGapButton);
+    }
+    m_pdfGapButton->update();
+}
+
+void Toolbar::setPdfGapEditChecked(bool checked)
+{
+    if (!m_pdfGapButton) return;
+    const QSignalBlocker blocker(m_pdfGapButton);
+    m_pdfGapButton->setChecked(checked);
+    refreshPdfGapButton(checked);
+}
+
 void Toolbar::updateTheme(bool darkMode)
 {
     m_darkMode = darkMode;
@@ -540,6 +608,10 @@ void Toolbar::updateTheme(bool darkMode)
     if (m_zoomWindowButton) {
         m_zoomWindowButton->setDarkMode(darkMode);
         refreshZoomWindowButton(m_zoomWindowButton->isChecked());
+    }
+    if (m_pdfGapButton) {
+        m_pdfGapButton->setDarkMode(darkMode);
+        refreshPdfGapButton(m_pdfGapButton->isChecked());
     }
     m_undoButton->setDarkMode(darkMode);
     m_redoButton->setDarkMode(darkMode);

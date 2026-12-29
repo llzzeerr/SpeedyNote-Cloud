@@ -307,6 +307,7 @@ void DocumentViewport::setPdfGapEditMode(bool enabled)
         setCursor(Qt::CrossCursor);
     }
     update();
+    emit pdfGapEditModeChanged(enabled);
 }
 
 int DocumentViewport::pdfGapAtPagePoint(int pageIndex, const QPointF& pagePoint) const

@@ -1265,6 +1265,10 @@ void MainWindow::connectViewportScrollSignals(DocumentViewport* viewport) {
         disconnect(m_pdfBannerReserveConn);
         m_pdfBannerReserveConn = {};
     }
+    if (m_pdfGapEditModeConn) {
+        disconnect(m_pdfGapEditModeConn);
+        m_pdfGapEditModeConn = {};
+    }
     // OCR: Disconnect strokesChanged connection
     if (m_strokesChangedConn) {
         disconnect(m_strokesChangedConn);
@@ -1311,6 +1315,19 @@ void MainWindow::connectViewportScrollSignals(DocumentViewport* viewport) {
         if (m_toolbar) m_toolbar->setZoomWindowChecked(visible);
     });
     if (m_toolbar) m_toolbar->setZoomWindowChecked(viewport->isZoomWindowVisible());
+
+    // PDF blank-band editing has two entry points (main toolbar and page
+    // panel). The viewport is the single source of truth: sync both toggles
+    // whenever the mode changes, including when switching tools exits it.
+    m_pdfGapEditModeConn = connect(viewport,
+            &DocumentViewport::pdfGapEditModeChanged, this,
+            [this](bool enabled) {
+        if (m_toolbar) m_toolbar->setPdfGapEditChecked(enabled);
+        if (m_pagePanelActionBar)
+            m_pagePanelActionBar->setPdfGapEditChecked(enabled);
+    });
+    if (m_toolbar)
+        m_toolbar->setPdfGapEditChecked(viewport->pdfGapEditMode());
 
     // v52: optional "revert to the previous tool after this eraser pass".
     // Only armed by the Pencil double-tap path; manual eraser selection keeps

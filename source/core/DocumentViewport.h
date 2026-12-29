@@ -2771,6 +2771,14 @@ signals:
      * @brief Emitted when the lasso selection mode changes.
      */
     void lassoModeChanged(LassoMode mode);
+
+    /**
+     * @brief Emitted when PDF blank-band editing mode turns on or off.
+     *
+     * Both the main toolbar and the page panel expose this mode; the viewport
+     * is the single source of truth so the two toggles never drift apart.
+     */
+    void pdfGapEditModeChanged(bool enabled);
     
     /**
      * @brief Emitted when the pan offset changes.

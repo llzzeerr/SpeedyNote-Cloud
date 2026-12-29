@@ -23,11 +23,12 @@ class OcrSubToolbar;
  * Toolbar - Tab-specific tool selection and actions with inline subtoolbars.
  *
  * Layout (center-aligned):
- * [Pen(+presets)][Marker(+presets)][Eraser(+presets)][Lasso][Image][Link][ObjectText][Highlighter(+presets)][OCR(+controls)]  gap  [Undo][Redo] [Touch]
+ * [Pen(+presets)][Marker(+presets)][Eraser(+presets)][StraightLine][Lasso][Image][Link][ObjectText][Highlighter(+presets)][BlankBand]  gap  [OCR(+controls)][Pan][Laser][ZoomWindow]  gap  [Undo][Redo] [Touch]
  *
  * When a tool is selected its ExpandableToolButton expands to reveal
  * inline preset buttons (colors, thicknesses, toggles).
- * The OCR button is independent and coexists with the active tool's subtoolbar.
+ * The OCR button and the PDF Blank Band toggle are independent and coexist
+ * with the active tool's subtoolbar.
  */
 class Toolbar : public QWidget {
     Q_OBJECT
@@ -46,6 +47,7 @@ public:
     void setUndoEnabled(bool enabled);
     void setRedoEnabled(bool enabled);
     void setStraightLineMode(bool enabled);
+    void setPdfGapEditChecked(bool checked);
 
     // Per-tab state management keyed by unique tab IDs (from TabManager)
     void onTabChanged(int newTabId, int oldTabId);
@@ -76,6 +78,7 @@ signals:
     void toolSelected(ToolType tool);
     void objectInsertModeSelected(ViewportTool::ObjectInsertMode mode);
     void straightLineToggled(bool enabled);
+    void pdfGapEditToggled(bool enabled);
     void undoClicked();
     void redoClicked();
     void touchGestureModeChanged(int mode);
@@ -132,6 +135,9 @@ private:
     /// clearly as on/off after closing the Zoom Window.
     void refreshZoomWindowButton(bool active);
 
+    /// Same active/inactive icon treatment for the PDF Blank Band toggle.
+    void refreshPdfGapButton(bool active);
+
     // Expandable tool buttons (own subtoolbar content)
     ExpandableToolButton *m_penExpandable;
     ExpandableToolButton *m_markerExpandable;
@@ -151,6 +157,7 @@ private:
     ToolButton *m_panButton;
     ToolButton *m_laserButton;  ///< Presentation laser (temporary ink)
     ToggleButton *m_zoomWindowButton = nullptr;  ///< v52: magnified bottom writing window
+    ToggleButton *m_pdfGapButton = nullptr;      ///< PDF in-page blank-band editing
 
     // Non-exclusive toggle
     ToggleButton *m_straightLineButton;
