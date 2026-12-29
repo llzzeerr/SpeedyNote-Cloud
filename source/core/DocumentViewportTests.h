@@ -25,6 +25,7 @@
 #include "../ui/panels/TextBoxFormatBar.h"
 #include "../ui/panels/LaserOverlay.h"
 #include "../ui/panels/ZoomWindowPanel.h"
+#include "../ui/actionbars/PagePanelActionBar.h"
 #include "../ui/widgets/ActionBarButton.h"
 #include "../ui/widgets/ColorPresetButton.h"
 #include "../ui/widgets/LinkSlotButton.h"
@@ -10884,6 +10885,43 @@ public:
         return true;
     }
 
+    static bool testPdfGapEditButtonToggle() {
+        printf("  testPdfGapEditButtonToggle... ");
+        PagePanelActionBar bar;
+        ActionBarButton* gapButton = nullptr;
+        for (ActionBarButton* b : bar.findChildren<ActionBarButton*>()) {
+            if (b->toolTip().contains(QStringLiteral("Insert blank bands"))) {
+                gapButton = b;
+                break;
+            }
+        }
+        if (!gapButton) return fail("blank-band button not found");
+
+        QVector<bool> toggles;
+        QObject::connect(&bar, &PagePanelActionBar::pdfGapsEditToggled,
+                         &bar, [&toggles](bool enabled) { toggles.append(enabled); });
+        auto clickButton = [&]() {
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(2, 2),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(2, 2),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(gapButton, &press);
+            QApplication::sendEvent(gapButton, &release);
+        };
+
+        clickButton();
+        if (toggles.size() != 1 || !toggles[0] || !gapButton->isChecked())
+            return fail("first click did not turn on blank-band editing");
+        clickButton();
+        if (toggles.size() != 2 || toggles[1] || gapButton->isChecked())
+            return fail("second click did not turn off blank-band editing");
+        bar.setPdfGapEditChecked(true);
+        if (!gapButton->isChecked() || toggles.size() != 2)
+            return fail("setPdfGapEditChecked did not sync silently");
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -10971,6 +11009,7 @@ public:
         runTest(testGpuRenderingStatusText, "testGpuRenderingStatusText");
         runTest(testGpuTilePatchKeepsSceneLayers, "testGpuTilePatchKeepsSceneLayers");
         runTest(testPartialEraserKeepsGpuSceneLayers, "testPartialEraserKeepsGpuSceneLayers");
+        runTest(testPdfGapEditButtonToggle, "testPdfGapEditButtonToggle");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");
         runTest(testGpuRuntimeGuard, "testGpuRuntimeGuard");
         runTest(testEraserHoverUsesSystemCursor, "testEraserHoverUsesSystemCursor");

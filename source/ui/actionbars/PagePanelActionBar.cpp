@@ -156,6 +156,11 @@ void PagePanelActionBar::setupConnections()
             this, &PagePanelActionBar::addPdfMarginsClicked);
 
     connect(m_pdfGapsButton, &ActionBarButton::clicked, this, [this]() {
+        // ActionBarButton is a plain QWidget and does not flip its own checked
+        // state on click (unlike QAbstractButton); each checkable button's
+        // owner owns the toggle. Without this, the signal always reports false
+        // and clicking a PDF page never inserts a blank band.
+        m_pdfGapsButton->setChecked(!m_pdfGapsButton->isChecked());
         emit pdfGapsEditToggled(m_pdfGapsButton->isChecked());
     });
     
