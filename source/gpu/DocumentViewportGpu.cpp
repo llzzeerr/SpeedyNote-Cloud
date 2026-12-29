@@ -107,6 +107,7 @@ bool DocumentViewport::gpuBackendEnvironmentAllowed() const
 
 void DocumentViewport::syncGpuClearColor()
 {
+    m_gpuClearColor = m_backgroundColor;
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuCanvas) {
         m_gpuCanvas->setClearColor(m_backgroundColor);
@@ -167,7 +168,8 @@ void DocumentViewport::initGpuBackgroundIfRequested()
     // froze the GPU background and made pen/typing input unresponsive.
     canvas->setFocusPolicy(Qt::NoFocus);
     canvas->setResizeMode(QQuickWidget::SizeRootObjectToView);
-    canvas->setClearColor(m_backgroundColor);
+    m_gpuClearColor = m_backgroundColor;
+    canvas->setClearColor(m_gpuClearColor);
 
     auto* item = new GpuBackgroundItem;
     item->setViewport(this);

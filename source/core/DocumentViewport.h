@@ -5530,6 +5530,9 @@ private:
     /// the very first GPU frame never flashes a mismatched dark rectangle.
     void syncGpuClearColor();
     bool gpuBaseInUse() const;
+    /// Clear colour currently handed to the GPU canvas (kept in step with the
+    /// viewport backdrop; exposed so tests can verify theme sync).
+    QColor gpuClearColor() const { return m_gpuClearColor; }
     void syncGpuChildrenGeometry();
     QVector<GpuBackgroundLayer> buildGpuBackgroundLayers(qreal dpr);
     /// Cached layer list handed to the scene graph so an update does not
@@ -5621,6 +5624,7 @@ private:
     void markGpuAwareSegDirty(const UndoAction::StrokeSegment& seg);
 
     QQuickWidget* m_gpuCanvas = nullptr;
+    QColor m_gpuClearColor = QColor(0x4d, 0x4d, 0x4d);
     GpuBackgroundItem* m_gpuItem = nullptr;
     GpuOverlayWidget* m_gpuOverlay = nullptr;
     bool m_gpuOverlayPass = false;
