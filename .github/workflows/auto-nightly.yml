@@ -35,6 +35,8 @@ concurrency:
 jobs:
   publish-nightly:
     name: Tag and dispatch nightly
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
     # workflow_run fires for every result and every event type; only a green
     # push run on main may publish. Manual dispatch bypasses the event check.
     if: >
@@ -112,3 +114,36 @@ jobs:
             echo "Dispatching $wf at $TAG"
             gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$TAG"
           done
+
+  # Builds dispatched with GITHUB_TOKEN do not emit workflow_run events, so
+  # publish-latest-json.yml never hears about them and the website keeps
+  # pointing at the previous nightly (its cron is heavily throttled too).
+  # Wait for the five platform runs to finish, then dispatch the manifest
+  # refresh explicitly.
+  refresh-manifest:
+    name: Refresh download manifest after builds
+    needs: publish-nightly
+    if: needs.publish-nightly.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Wait for platform builds then refresh manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.publish-nightly.outputs.tag }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 270 * 60 ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            runs=$(gh run list --repo "$GITHUB_REPOSITORY" --branch "$TAG" \
+              --limit 30 --json name,status --jq '.[] | "\(.name)\t\(.status)"')
+            pending=$(printf '%s\n' "$runs" | grep -c $'\tin_progress\|\tqueued' || true)
+            echo "--- $(date -u +%H:%M:%S) pending=$pending"
+            printf '%s\n' "$runs" | sed 's/^/    /'
+            if [ "$(printf '%s\n' "$runs" | grep -c . || true)" -ge 5 ] && [ "$pending" -eq 0 ]; then
+              break
+            fi
+            sleep 60
+          done
+          gh workflow run publish-latest-json.yml --repo "$GITHUB_REPOSITORY" --ref main
+          echo "Dispatched download manifest refresh for $TAG"
