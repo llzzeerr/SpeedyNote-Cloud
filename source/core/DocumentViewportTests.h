@@ -10887,6 +10887,10 @@ public:
 
     static bool testPdfGapEditButtonToggle() {
         printf("  testPdfGapEditButtonToggle... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
         PagePanelActionBar bar;
         ActionBarButton* gapButton = nullptr;
         for (ActionBarButton* b : bar.findChildren<ActionBarButton*>()) {
