@@ -11091,17 +11091,20 @@ public:
             return fail("pen stroke did not reach the document");
 
         // 3) Panning must move the page background, not just the cursor.
+        // pageRect() is document-space; the on-screen position comes from
+        // pageToViewport(), which is what the GPU tiles and the painter share.
         const QPointF panBefore = viewport.panOffset();
-        const QPointF pageTopLeftBefore = viewport.pageRect(0).topLeft();
+        const QPointF pageViewportBefore = viewport.pageToViewport(0, QPointF(0, 0));
         viewport.setPanOffset(panBefore + QPointF(30, 40));
         QApplication::processEvents();
         const QPointF appliedDelta = viewport.panOffset() - panBefore;
         if (qAbs(appliedDelta.x()) < 0.5 && qAbs(appliedDelta.y()) < 0.5)
             return fail("pan offset did not change");
         const QPointF pageDelta =
-            viewport.pageRect(0).topLeft() - pageTopLeftBefore;
-        if (qAbs(pageDelta.x() + appliedDelta.x()) > 0.5
-            || qAbs(pageDelta.y() + appliedDelta.y()) > 0.5)
+            viewport.pageToViewport(0, QPointF(0, 0)) - pageViewportBefore;
+        const qreal zoom = viewport.zoomLevel();
+        if (qAbs(pageDelta.x() + appliedDelta.x() * zoom) > 0.5
+            || qAbs(pageDelta.y() + appliedDelta.y() * zoom) > 0.5)
             return fail("page background did not follow pan");
 
         // 4) Typing must reach the inline text editor and commit.
