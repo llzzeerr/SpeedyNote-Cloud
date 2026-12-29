@@ -10980,10 +10980,10 @@ public:
     // WA_OpaquePaintEvent on QQuickWidget froze the GPU background and broke
     // pen/typing input on Windows. Guard the attributes that keep the canvas
     // compositing and forwarding events correctly.
-    // The QQuickWidget shows an empty black surface until its first frame is
-    // swapped. GpuCoverWidget masks that window by painting the cached frame
-    // layers with QPainter; its very first pass must be the themed backdrop,
-    // never black.
+    // The QQuickWidget shows an empty black surface until it renders its first
+    // frame. The transparent overlay masks that window by painting the cached
+    // frame layers itself (paintGpuCover); its very first pass must be the
+    // themed backdrop, never black.
     static bool testGpuCoverFallbackPaintsBackdrop() {
         printf("  testGpuCoverFallbackPaintsBackdrop... ");
         auto fail = [](const char* message) {
@@ -11046,8 +11046,19 @@ public:
             return fail("QQuickWidget must not be WA_OpaquePaintEvent");
         if (!viewport.m_gpuCanvas->testAttribute(Qt::WA_TransparentForMouseEvents))
             return fail("QQuickWidget must be transparent for mouse events");
-        if (!viewport.m_gpuCover)
-            return fail("GPU cover widget must exist to mask the first black frame");
+        // The first-frame fallback must never be an opaque sibling sitting on
+        // top of the canvas/overlay: the previous GpuCoverWidget was never
+        // dismissed on QQuickWidget (whose frameSwapped never fires), so it
+        // hid live ink and froze the canvas - dragging and writing died.
+        for (QWidget* child : viewport.findChildren<QWidget*>(QString(),
+                                                             Qt::FindDirectChildrenOnly)) {
+            if (!child || !child->isVisible())
+                continue;
+            if (child->testAttribute(Qt::WA_OpaquePaintEvent)
+                && child->geometry().contains(viewport.rect())) {
+                return fail("an opaque child covers the GPU canvas");
+            }
+        }
         // The canvas clear colour must track the viewport backdrop so the
         // first GPU frame never flashes black before the scene graph paints.
         viewport.setDarkMode(false);
@@ -11058,6 +11069,66 @@ public:
         QApplication::processEvents();
         if (viewport.gpuClearColor() != QColor(0x4d, 0x4d, 0x4d))
             return fail("clear colour must match dark backdrop");
+        printf("PASSED\n");
+        return true;
+    }
+
+    // While the canvas has not produced a frame the overlay has to paint the
+    // backdrop and cached layers by itself (otherwise the empty black canvas
+    // shows), and it has to go back to transparent once the frame is there so
+    // the canvas is visible. Painting the fallback on the overlay instead of a
+    // separate opaque widget is what keeps live ink and dragging alive.
+    static bool testGpuOverlayFirstFrameFallback() {
+        printf("  testGpuOverlayFirstFrameFallback... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        const QByteArray prevGpuEnv = qgetenv("SPEEDYNOTE_GPU");
+        const bool hadGpuEnv = !prevGpuEnv.isNull();
+        qputenv("SPEEDYNOTE_GPU", "1");
+        auto doc = Document::createNew("GPU overlay fallback");
+        doc->addPage();
+        DocumentViewport viewport;
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.resize(2400, 1800);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        viewport.setDarkMode(false);
+        QApplication::processEvents();
+        if (hadGpuEnv) qputenv("SPEEDYNOTE_GPU", prevGpuEnv);
+        else qunsetenv("SPEEDYNOTE_GPU");
+        if (!viewport.m_gpuCanvas || viewport.m_gpuFailed) {
+            printf("SKIPPED (GPU canvas unavailable)\n");
+            return true;
+        }
+
+        auto renderOverlay = [&viewport](bool pending) {
+            QImage image(2400, 1800, QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::magenta);
+            viewport.m_gpuCoverPending.store(pending,
+                                             std::memory_order_relaxed);
+            QPainter painter(&image);
+            viewport.paintGpuOverlay(painter, QRect(0, 0, 2400, 1800),
+                                     QRegion(QRect(0, 0, 2400, 1800)));
+            painter.end();
+            return image;
+        };
+
+        // Pending: the overlay itself covers the empty canvas with the backdrop
+        // (corner sits outside every page, so it is pure backdrop).
+        const QImage pending = renderOverlay(true);
+        if (pending.pixelColor(2, 2) != QColor(0xD0, 0xD0, 0xD0))
+            return fail("overlay must paint the backdrop while the first GPU frame is pending");
+        // Frame available: the overlay has to stay transparent there so the
+        // canvas is what the user sees.
+        const QImage ready = renderOverlay(false);
+        if (ready.pixelColor(2, 2) != QColor(Qt::magenta))
+            return fail("overlay must stay transparent once the canvas has a frame");
         printf("PASSED\n");
         return true;
     }
@@ -11155,6 +11226,70 @@ public:
         if (qAbs(pageDelta.x() + appliedDelta.x() * zoom) > 0.5
             || qAbs(pageDelta.y() + appliedDelta.y() * zoom) > 0.5)
             return fail("page background did not follow pan");
+
+        // 3a) The same pen stroke and pan, but through real mouse events
+        // instead of direct pointer calls: mousePressEvent drops a press that
+        // lands on a child widget (or that Qt marks synthesized), so this is
+        // the path that decides whether dragging works in the running app.
+        const QPointF pageOriginNow = viewport.pageToViewport(0, QPointF(0, 0));
+        const QRectF visiblePage =
+            QRectF(pageOriginNow,
+                   QSizeF(page0->size.width() * zoom,
+                          page0->size.height() * zoom))
+                .intersected(QRectF(viewport.rect()));
+        if (visiblePage.width() < 60 || visiblePage.height() < 60)
+            return fail("the page is not visible enough to drag on");
+        const QPointF penStart = visiblePage.center();
+
+        viewport.setCurrentTool(ToolType::Pen);
+        const int mouseStrokesBefore = page0->activeLayer()->strokes().size();
+        {
+            QMouseEvent press(QEvent::MouseButtonPress, penStart, penStart,
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&viewport, &press);
+            const QPointF penMid = penStart + QPointF(24, 12);
+            QMouseEvent move1(QEvent::MouseMove, penMid, penMid,
+                              Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&viewport, &move1);
+            const QPointF penEnd = penStart + QPointF(48, 24);
+            QMouseEvent move2(QEvent::MouseMove, penEnd, penEnd,
+                              Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&viewport, &move2);
+            QMouseEvent release(QEvent::MouseButtonRelease, penEnd, penEnd,
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&viewport, &release);
+        }
+        QApplication::processEvents();
+        if (viewport.m_isDrawing)
+            return fail("a real mouse stroke did not finish on release");
+        if (page0->activeLayer()->strokes().size() != mouseStrokesBefore + 1)
+            return fail("a real mouse drag with the pen tool did not draw");
+
+        // 3b) Hand tool: a real left-button drag has to move the page. The
+        // cursor already turns into a closed hand at press, so only the pan
+        // offset proves the drag really reached the canvas.
+        viewport.setCurrentTool(ToolType::Pan);
+        const QPointF panAnchor = visiblePage.center();
+        const QPointF panStartOffset = viewport.panOffset();
+        {
+            QMouseEvent press(QEvent::MouseButtonPress, panAnchor, panAnchor,
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&viewport, &press);
+            for (int step = 1; step <= 3; ++step) {
+                const QPointF p = panAnchor - QPointF(0, step * 20.0);
+                QMouseEvent move(QEvent::MouseMove, p, p,
+                                 Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(&viewport, &move);
+            }
+            const QPointF p = panAnchor - QPointF(0, 60.0);
+            QMouseEvent release(QEvent::MouseButtonRelease, p, p,
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&viewport, &release);
+        }
+        QApplication::processEvents();
+        const QPointF panDragged = viewport.panOffset() - panStartOffset;
+        if (panDragged.y() < 30.0)
+            return fail("a real mouse drag with the pan tool did not move the page");
 
         // 4) Typing must reach the inline text editor and commit.
         viewport.createTextBoxAtRect(
@@ -11272,6 +11407,7 @@ public:
         runTest(testPdfGapEditButtonToggle, "testPdfGapEditButtonToggle");
         runTest(testPdfGapDeleteButtonAndRightClick, "testPdfGapDeleteButtonAndRightClick");
         runTest(testGpuCoverFallbackPaintsBackdrop, "testGpuCoverFallbackPaintsBackdrop");
+        runTest(testGpuOverlayFirstFrameFallback, "testGpuOverlayFirstFrameFallback");
         runTest(testGpuCanvasAttributes, "testGpuCanvasAttributes");
         runTest(testUserSessionSmoke, "testUserSessionSmoke");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");

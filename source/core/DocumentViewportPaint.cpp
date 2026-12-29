@@ -25,7 +25,6 @@
 #ifdef SPEEDYNOTE_HAS_QUICK
 #include "../gpu/GpuBackgroundItem.h"
 #include "../gpu/GpuOverlayWidget.h"
-#include "../gpu/GpuCoverWidget.h"
 #include <QQuickWidget>
 #endif
 #ifdef Q_OS_IOS
@@ -55,6 +54,7 @@
 #include "PageTransferMime.h"
 
 #include <QTextDocument>
+#include <QTimer>
 
 
 void DocumentViewport::paintEvent(QPaintEvent* event)
@@ -66,9 +66,6 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
             m_gpuCanvas->setVisible(false);
             m_gpuOverlay->setVisible(false);
             m_gpuCoverPending.store(false, std::memory_order_relaxed);
-            if (m_gpuCover) {
-                m_gpuCover->hide();
-            }
         }
         if (useGpu) {
             ++m_gpuDiagPaintEvents;
@@ -115,9 +112,6 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 }
                 m_gpuCanvas->update();
                 m_gpuOverlay->update();
-                if (m_gpuCover && m_gpuCover->isVisible()) {
-                    m_gpuCover->update();
-                }
             } else if (layersPatchedInPlace) {
                 // Same layer list, new pixels for the patched tile layers:
                 // publish the new signature so gpuSceneLayers() serves the
@@ -151,14 +145,27 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 showTimer.start();
                 m_gpuCanvas->setVisible(true);
                 m_gpuOverlay->setVisible(true);
-                // Until the scene graph swaps its first frame the canvas
-                // presents an empty (black) surface. Cover it with the cached
-                // frame layers painted by QPainter; the cover is deleted from
-                // the first frameSwapped handler.
-                if (m_gpuCover && !m_gpuCoverPending.exchange(true)) {
-                    m_gpuCover->setGeometry(rect());
-                    m_gpuCover->show();
-                    m_gpuCover->raise();
+                // Until the canvas renders its first frame it presents an
+                // empty (black) surface. The overlay above it paints the same
+                // backdrop + cached frame layers while m_gpuCoverPending is
+                // set, so the fallback needs no extra widget on top of the
+                // stack (an opaque sibling there hid live ink and froze the
+                // canvas). The flag is cleared by the first rendered frame in
+                // DocumentViewportGpu.cpp; this timer is only a safety net so
+                // a scene graph that never renders cannot pin it forever.
+                if (!m_gpuCoverPending.exchange(true)) {
+                    QTimer::singleShot(500, this, [this]() {
+                        if (!m_gpuCoverPending.exchange(false)) {
+                            return;
+                        }
+                        if (m_gpuCanvas) {
+                            m_gpuCanvas->update();
+                        }
+                        if (m_gpuOverlay) {
+                            m_gpuOverlay->update();
+                        }
+                        update();
+                    });
                 }
                 ++m_gpuDiagFirstShowCount;
                 m_gpuDiagFirstShowNs += showTimer.nsecsElapsed();
@@ -178,6 +185,13 @@ void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect
         return;
     }
     ++m_gpuDiagOverlayPaints;
+    // First-frame fallback: the canvas is shown so it starts rendering, but it
+    // has nothing to present yet. Paint the backdrop and the cached frame
+    // layers here, underneath the overlay content, instead of showing the
+    // empty canvas. Live ink keeps drawing on top of it every frame.
+    if (m_gpuCoverPending.load(std::memory_order_relaxed)) {
+        paintGpuCover(painter, dirtyRect);
+    }
     // paintScene() will skip static strokes/objects when the GPU tiles are
     // available; m_gpuContentRenderUsable is kept up to date by paintEvent()
     // so this pass never has to rebuild/re-walk the tile layer list.

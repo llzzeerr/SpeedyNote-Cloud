@@ -17,7 +17,6 @@
 #ifdef SPEEDYNOTE_HAS_QUICK
 #include "GpuBackgroundItem.h"
 #include "GpuOverlayWidget.h"
-#include "GpuCoverWidget.h"
 #include <QQuickWidget>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -113,8 +112,8 @@ void DocumentViewport::syncGpuClearColor()
     if (m_gpuCanvas) {
         m_gpuCanvas->setClearColor(m_backgroundColor);
     }
-    if (m_gpuCover) {
-        m_gpuCover->update();
+    if (m_gpuOverlay) {
+        m_gpuOverlay->update();
     }
 #endif
 }
@@ -139,9 +138,6 @@ void DocumentViewport::disableGpuRendering(const QString& reason)
         m_gpuOverlay->hide();
     }
     m_gpuCoverPending.store(false, std::memory_order_relaxed);
-    if (m_gpuCover) {
-        m_gpuCover->hide();
-    }
 #endif
     GpuRenderingStatus::instance().reportFallback(reason);
     update();
@@ -191,14 +187,13 @@ void DocumentViewport::initGpuBackgroundIfRequested()
     overlay->setGeometry(rect());
     m_gpuOverlay = overlay;
 
-    // One-frame fallback: QQuickWidget shows an empty (black) surface until
-    // the scene graph swaps its first frame. This opaque sibling sits on top
-    // of canvas + overlay and paints the cached frame layers with QPainter
-    // until frameSwapped; then it is deleted.
-    auto* cover = new GpuCoverWidget(this, this);
-    cover->setGeometry(rect());
-    cover->hide();
-    m_gpuCover = cover;
+    // One-frame fallback: the QQuickWidget shows an empty (black) surface until
+    // the scene graph renders its first frame. While m_gpuCoverPending is set,
+    // the transparent overlay above the canvas paints the cached frame layers
+    // itself (see paintGpuOverlay), so the fallback is composited in the same
+    // paint pass as the live ink and needs no extra widget on top. An opaque
+    // cover widget is what froze the canvas once it outlived its purpose.
+    m_gpuCoverPending.store(false, std::memory_order_relaxed);
 
     // Runtime guard: the scene graph may fail to create a GPU context or
     // fall back to a software/null renderer on a machine where the graphics
@@ -237,31 +232,42 @@ void DocumentViewport::initGpuBackgroundIfRequested()
                     ? QStringLiteral("scene graph error") : message);
             }, Qt::QueuedConnection);
         });
-        connect(qw, &QQuickWindow::frameSwapped, this, [this]() {
-            m_gpuDiagFramesSwapped.fetch_add(1, std::memory_order_relaxed);
-            if (m_gpuCoverPending.load(std::memory_order_relaxed)) {
-                QMetaObject::invokeMethod(this, [this]() {
-                    if (m_gpuShuttingDown) {
-                        return;
-                    }
-                    m_gpuCoverPending.store(false, std::memory_order_relaxed);
-                    if (m_gpuCover) {
-                        m_gpuCover->hide();
-                        m_gpuCover->deleteLater();
-                        m_gpuCover = nullptr;
-                    }
-                    // The canvas now holds a rendered frame; repaint so the
-                    // region the cover occupied is filled from the GPU.
-                    if (m_gpuCanvas) {
-                        m_gpuCanvas->update();
-                    }
-                    if (m_gpuOverlay) {
-                        m_gpuOverlay->update();
-                    }
-                    update();
-                }, Qt::QueuedConnection);
+        // The first rendered frame is the moment the CPU fallback can step
+        // aside. QQuickWidget renders through QQuickRenderControl, whose
+        // endFrame() emits afterFrameEnd; it never swaps a swapchain, so its
+        // frameSwapped is not emitted at all. Hooking only frameSwapped left
+        // the fallback active forever, covering the transparent overlay (so
+        // live ink vanished) and freezing the canvas. Listen to both.
+        auto frameRendered = [this](bool swapped) {
+            if (swapped) {
+                m_gpuDiagFramesSwapped.fetch_add(1, std::memory_order_relaxed);
             }
+            if (!m_gpuCoverPending.load(std::memory_order_relaxed)) {
+                return;
+            }
+            QMetaObject::invokeMethod(this, [this]() {
+                if (m_gpuShuttingDown || !m_gpuCoverPending.exchange(false)) {
+                    return;
+                }
+                // The canvas now holds a rendered frame; repaint both layers so
+                // the overlay drops its fallback and the canvas shows through.
+                if (m_gpuCanvas) {
+                    m_gpuCanvas->update();
+                }
+                if (m_gpuOverlay) {
+                    m_gpuOverlay->update();
+                }
+                update();
+            }, Qt::QueuedConnection);
+        };
+        connect(qw, &QQuickWindow::frameSwapped, this, [frameRendered]() {
+            frameRendered(true);
         }, Qt::DirectConnection);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        connect(qw, &QQuickWindow::afterFrameEnd, this, [frameRendered]() {
+            frameRendered(false);
+        }, Qt::DirectConnection);
+#endif
         connect(qw, &QQuickWindow::sceneGraphInvalidated, this, [this]() {
             QMetaObject::invokeMethod(this, [this]() {
                 if (m_gpuShuttingDown || m_gpuFailed || !m_gpuCanvas
@@ -292,6 +298,9 @@ bool DocumentViewport::gpuBaseInUse() const
 
 void DocumentViewport::paintGpuCover(QPainter& painter, const QRect& dirtyRect)
 {
+    // First-frame fallback painted by the overlay (see paintGpuOverlay) while
+    // the canvas is shown but has not produced a frame yet: backdrop first,
+    // then the cached frame layers, so the empty canvas never flashes.
     painter.fillRect(dirtyRect, m_backgroundColor);
     if (!m_gpuFrameLayersValid || m_gpuFrameLayers.isEmpty()) {
         return;
@@ -398,9 +407,6 @@ void DocumentViewport::syncGpuChildrenGeometry()
     }
     if (m_gpuOverlay && m_gpuOverlay->geometry() != rect()) {
         m_gpuOverlay->setGeometry(rect());
-    }
-    if (m_gpuCover && m_gpuCover->geometry() != rect()) {
-        m_gpuCover->setGeometry(rect());
     }
 #endif
 }
