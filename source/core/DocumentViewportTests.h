@@ -68,6 +68,9 @@
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QToolButton>
+#ifdef SPEEDYNOTE_HAS_QUICK
+#include <QQuickWidget>
+#endif
 #include <QtNumeric>
 #include <QtMath>
 #include <cstdio>
