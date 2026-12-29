@@ -107,7 +107,7 @@ jobs:
           BIN=build-tests/speedynote
           "$BIN" --test-viewport-unit | tee /tmp/viewport-tests.log
           "$BIN" --test-buttons | tee /tmp/button-tests.log
-          grep -E 'testPencilTapLogic|testLaserTabletPointerEvent|testZoomWindowLogic|testZoomWindowPaintNoReentry|testZoomWindowPageRegionRender|testZoomGestureDpiBudget|testPdfBannerCloudButton|testPdfWarningState|testGpuBackgroundLayers|testGpuTileContentCache|testGpuRuntimeGuard|=== Results' /tmp/viewport-tests.log
+          grep -E 'testPencilTapLogic|testLaserTabletPointerEvent|testZoomWindowLogic|testZoomWindowPaintNoReentry|testZoomWindowPageRegionRender|testZoomGestureDpiBudget|testPdfBannerCloudButton|testPdfWarningState|testGpuBackgroundLayers|testGpuTileContentCache|testGpuRuntimeGuard|testGpuCanvasAttributes|=== Results' /tmp/viewport-tests.log
           grep -E 'testPdfGapToolbarToggle|Totals:' /tmp/button-tests.log
 
       # In-process WebDAV test server; covers the on-demand cloud PDF restore

@@ -153,11 +153,9 @@ void DocumentViewport::initGpuBackgroundIfRequested()
     auto* canvas = new QQuickWidget(this);
     canvas->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     canvas->setAttribute(Qt::WA_NoSystemBackground, true);
-    // The first GPU layer is an opaque solid covering the viewport. Telling
-    // Qt that avoids erasing the widget's backing store to the palette
-    // background before a partial repaint, which showed up as a one-frame
-    // flash right when the pen touched down.
-    canvas->setAttribute(Qt::WA_OpaquePaintEvent, true);
+    // Do NOT set WA_OpaquePaintEvent on QQuickWidget: it breaks Qt Quick's
+    // offscreen compositing and event forwarding on some platforms, which
+    // froze the GPU background and made pen/typing input unresponsive.
     canvas->setFocusPolicy(Qt::NoFocus);
     canvas->setResizeMode(QQuickWidget::SizeRootObjectToView);
     canvas->setClearColor(m_backgroundColor);

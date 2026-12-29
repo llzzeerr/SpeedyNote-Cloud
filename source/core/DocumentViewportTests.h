@@ -10974,6 +10974,35 @@ public:
         return true;
     }
 
+    // WA_OpaquePaintEvent on QQuickWidget froze the GPU background and broke
+    // pen/typing input on Windows. Guard the attributes that keep the canvas
+    // compositing and forwarding events correctly.
+    static bool testGpuCanvasAttributes() {
+        printf("  testGpuCanvasAttributes... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        auto doc = Document::createNew("GPU canvas attrs");
+        DocumentViewport viewport;
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.resize(800, 600);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        QApplication::processEvents();
+        if (!viewport.gpuBaseInUse()) {
+            printf("SKIPPED (GPU unavailable)\n");
+            return true;
+        }
+        if (viewport.m_gpuCanvas->testAttribute(Qt::WA_OpaquePaintEvent))
+            return fail("QQuickWidget must not be WA_OpaquePaintEvent");
+        if (!viewport.m_gpuCanvas->testAttribute(Qt::WA_TransparentForMouseEvents))
+            return fail("QQuickWidget must be transparent for mouse events");
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -11063,6 +11092,7 @@ public:
         runTest(testPartialEraserKeepsGpuSceneLayers, "testPartialEraserKeepsGpuSceneLayers");
         runTest(testPdfGapEditButtonToggle, "testPdfGapEditButtonToggle");
         runTest(testPdfGapDeleteButtonAndRightClick, "testPdfGapDeleteButtonAndRightClick");
+        runTest(testGpuCanvasAttributes, "testGpuCanvasAttributes");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");
         runTest(testGpuRuntimeGuard, "testGpuRuntimeGuard");
         runTest(testEraserHoverUsesSystemCursor, "testEraserHoverUsesSystemCursor");
