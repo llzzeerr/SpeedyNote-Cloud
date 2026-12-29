@@ -3087,6 +3087,7 @@ protected:
 #endif
     void leaveEvent(QEvent* event) override;        ///< Track pointer leaving viewport
     bool event(QEvent* event) override;  ///< Forwards touch events to handler
+    bool eventFilter(QObject* watched, QEvent* event) override;  ///< Drops the pen-up overlay handoff once the canvas has presented it
 
     // Plan D2: cross-document page-transfer drop target.
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -5562,6 +5563,13 @@ private:
     /// Paint the backdrop and cached GPU frame layers with QPainter (the
     /// overlay calls this while the canvas has not presented a frame yet).
     void paintGpuCover(QPainter& painter, const QRect& dirtyRect);
+    /// Paint finished strokes the GPU canvas has not shown yet. The overlay
+    /// keeps them above the (still old) canvas frame until the render thread
+    /// syncs the patched tiles, which removes the one-frame blink at pen-up.
+    void paintGpuHandoffStrokes(QPainter& painter, const QRect& dirtyRect);
+    /// Remember a committed stroke that the overlay has to keep painting until
+    /// the canvas has synced a frame after this call.
+    void addGpuHandoffStroke(const VectorStroke& stroke, int pageIndex);
     // Layer 2/3: static page content (ink/text/objects) is cached as
     // document-space tiles, rasterised on demand by the CPU and composited
     // by the GPU. Panning/scrolling only move existing tile textures; edits
@@ -5581,6 +5589,13 @@ private:
                     const QRegion& dirtyRegion, bool overlayOnly,
                     bool allowFastPaths);
 
+    struct GpuHandoffStroke {
+        VectorStroke stroke;
+        int pageIndex = -1;
+        /// Value of GpuBackgroundItem::sceneSyncCount() that must be reached
+        /// before the canvas frame contains this stroke.
+        quint64 minimumSync = 0;
+    };
     struct GpuTileEntry {
         QImage image;
         QString textureKey;
@@ -5634,6 +5649,10 @@ private:
     /// frame: the overlay paints the cached frame layers underneath its own
     /// content during that window instead of letting an empty canvas show.
     std::atomic<bool> m_gpuCoverPending{false};
+    /// Finished strokes still painted by the overlay until the canvas has
+    /// actually synced a frame containing them (see addGpuHandoffStroke).
+    QVector<GpuHandoffStroke> m_gpuHandoffStrokes;
+    bool m_gpuHandoffTimerArmed = false;
     bool m_gpuOverlayPass = false;
     bool m_gpuContentOnlyPass = false;
     bool m_gpuSkipStaticContent = false;

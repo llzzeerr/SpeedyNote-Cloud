@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>审计 02 · Zoom Window 显示 / 取消延迟</title>
+<style>
+  :root {
+    --bg: #eef1f5; --paper: #ffffff; --ink: #16202e; --muted: #5c6b7f; --line: #dfe5ee;
+    --brand: #1d4ed8; --brand-soft: #eef3ff; --ok: #0b7a53; --ok-soft: #ebf8f2;
+    --warn: #9a5b00; --warn-soft: #fff6e6; --danger: #b42318; --danger-soft: #fdeceb;
+    --code-bg: #0d1626; --code-ink: #d7e2f3;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  }
+  .wrap { max-width: 1060px; margin: 0 auto; padding: 28px 20px 80px; }
+  .hero {
+    background: linear-gradient(135deg, #221036 0%, #341a57 56%, #4a2581 100%);
+    color: #f3edff; border-radius: 18px; padding: 30px 32px 26px;
+    box-shadow: 0 10px 30px rgba(37, 17, 67, .18);
+  }
+  .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: #cbb4f5; margin: 0 0 10px; }
+  .hero h1 { margin: 0 0 8px; font-size: 27px; line-height: 1.35; letter-spacing: .01em; }
+  .hero p { margin: 0; color: #d9cef0; font-size: 14px; max-width: 820px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .chip {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.16); color: #ece4fb; white-space: nowrap;
+  }
+  .chip b { font-weight: 600; color: #fff; }
+  .toc { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin: 18px 0 22px; }
+  .toc a {
+    display: block; text-decoration: none; color: var(--ink); background: var(--paper);
+    border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-size: 13px;
+  }
+  .toc a:hover { border-color: #cbb9ec; background: #faf7ff; }
+  .toc a span { color: #5b2ea6; font-weight: 700; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  section.card {
+    background: var(--paper); border: 1px solid var(--line); border-radius: 16px;
+    padding: 24px 26px; margin: 16px 0; box-shadow: 0 2px 10px rgba(20, 40, 70, .04);
+  }
+  h2 { font-size: 20px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  h2 .num {
+    display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+    background: #f1ebfd; color: #5b2ea6; font-size: 13px; font-weight: 700; flex: none;
+  }
+  h3 { font-size: 16px; margin: 22px 0 8px; }
+  h4 { font-size: 14px; margin: 16px 0 6px; color: #283548; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  strong { font-weight: 650; }
+  code { font-family: var(--mono); font-size: .9em; background: #f3f1f9; border: 1px solid #e5e0f1; border-radius: 5px; padding: 1px 5px; color: #2a2140; }
+  pre {
+    background: var(--code-bg); color: var(--code-ink); border-radius: 12px; padding: 14px 16px;
+    overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; margin: 10px 0 14px;
+    border: 1px solid #1b2940;
+  }
+  pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; }
+  pre .c { color: #8197b8; }
+  pre .g { color: #7ee2a8; }
+  pre .r { color: #ff9d94; }
+  pre .y { color: #ffd479; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0 16px; font-size: 13px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f6f8fb; font-weight: 650; color: #2b3a50; }
+  td code { white-space: nowrap; font-size: 12px; }
+  .table-scroll { overflow-x: auto; border-radius: 10px; }
+  .callout { border-radius: 12px; padding: 13px 16px; margin: 12px 0; border: 1px solid var(--line); background: #f8fafc; }
+  .callout .label { font-weight: 700; font-size: 12px; letter-spacing: .06em; display: block; margin-bottom: 4px; }
+  .callout.info { background: var(--brand-soft); border-color: #d4e1fb; }
+  .callout.info .label { color: var(--brand); }
+  .callout.ok { background: var(--ok-soft); border-color: #c7ead9; }
+  .callout.ok .label { color: var(--ok); }
+  .callout.warn { background: var(--warn-soft); border-color: #f3dfb7; }
+  .callout.warn .label { color: var(--warn); }
+  .callout.danger { background: var(--danger-soft); border-color: #f4cdc8; }
+  .callout.danger .label { color: var(--danger); }
+  .pill { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; }
+  .pill.rec { background: #f1ebfd; color: #5b2ea6; border-color: #d8c6f5; }
+  .pill.hi { background: var(--danger-soft); color: var(--danger); border-color: #f0c5bf; }
+  .pill.mid { background: var(--warn-soft); color: var(--warn); border-color: #eed6a8; }
+  .pill.lo { background: var(--ok-soft); color: var(--ok); border-color: #bfe5d4; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .mini { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: #fbfcfe; }
+  .mini h4 { margin-top: 0; }
+  .flow { background: #fbfcfe; border: 1px solid var(--line); border-radius: 12px; padding: 14px; overflow-x: auto; }
+  .flow svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+  .bar { height: 10px; border-radius: 999px; background: #edf0f5; overflow: hidden; margin: 4px 0 2px; }
+  .bar > i { display: block; height: 100%; border-radius: 999px; }
+  .footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 28px; line-height: 1.8; }
+  .small { font-size: 12.5px; color: var(--muted); }
+  @media (max-width: 700px) {
+    .hero { padding: 22px 18px; }
+    .hero h1 { font-size: 22px; }
+    section.card { padding: 18px 14px; }
+  }
+  @media print {
+    body { background: #fff; }
+    .wrap { max-width: none; padding: 0; }
+    section.card { box-shadow: none; break-inside: avoid; }
+    .hero { box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">SpeedyNote · 审计报告 02 / 03</p>
+    <h1>Zoom Window 显示 / 取消延迟</h1>
+    <p>点击工具栏 Zoom Window 按钮后要“等一会”才出现；显示后再点图标要“等一会”才能完全取消。是 bug 还是性能问题？把点击后的调用链、同步操作与每一帧的重绘成本拆开看。</p>
+    <div class="chips">
+      <span class="chip">代码基线 <b>66a69b5</b>（v59 / nightly-20261227-4）</span>
+      <span class="chip">分支 <b>feat/ui-font-and-text-modes</b></span>
+      <span class="chip">审计日期 <b>2026-12-27</b></span>
+      <span class="chip">状态 <b>仅审计，未改代码</b></span>
+    </div>
+  </header>
+
+  <nav class="toc">
+    <a href="#s1"><span>01</span>结论摘要</a>
+    <a href="#s2"><span>02</span>切换调用链（没有人为延时）</a>
+    <a href="#s3"><span>03</span>显示路径的成本</a>
+    <a href="#s4"><span>04</span>隐藏路径的成本</a>
+    <a href="#s5"><span>05</span>为什么体感是“等一会”</a>
+    <a href="#s6"><span>06</span>测量方案</a>
+    <a href="#s7"><span>07</span>候选修复方案</a>
+    <a href="#s8"><span>08</span>需要你拍板</a>
+  </nav>
+
+  <div class="callout info">
+    <span class="label">结论摘要</span>
+    <strong>代码里没有 <code>setTimeout</code>/动画/单次定时器之类的延迟，</strong>切换是在按钮点击的同一轮事件处理里同步完成的（<code>show()</code>/<code>hide()</code> 立即调用）。你感觉到的“等一会”来自：<strong>切换本身会触发高成本的同步渲染，而 Qt 必须在这些渲染完成后才能把新画面刷到屏幕上</strong>。当前每一帧的成本由两块组成：① 视口 <code>DocumentViewport::paintEvent</code> 的整页重绘；② 底部面板 <code>ZoomWindowPanel::paintEvent</code> 每次都调用 <code>renderPageRegionImage()</code> <strong>无缓存地重新光栅化放大区域</strong>。隐藏时还多一次 <code>QSettings</code> 同步保存和再一次整页重绘。这是性能设计问题（重绘粒度太大 + 没有缓存），不是逻辑 bug；在 iPad、笔记密集或 PDF 页较重时会放大到明显可感知。
+  </div>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s1">
+    <h2><span class="num">01</span>结论摘要</h2>
+    <ul>
+      <li><strong>不是人为延时。</strong>按钮是普通 <code>ToggleButton</code>；<code>toggled</code> 直接连到 MainWindow → <code>DocumentViewport::setZoomWindowVisible()</code>，没有延迟定时器、动画或异步等待。</li>
+      <li><strong>显示时：</strong>除了少量同步工作（多次 QSettings 读取、状态同步、<code>show()</code>、带几何设置触发 resizeEvent），真正占时间的是下一帧绘制：视口整页 <code>renderPage</code> + 面板的 <code>renderPageRegionImage</code>（新建 DPR 放大 QImage、以 Direct 层重描区域里全部笔画/对象、还要叠一遍激光）。</li>
+      <li><strong>隐藏时：</strong><code>saveZoomWindowGeometry()</code> 做同步设置写入，<code>hide()</code> 后视口又以无参 <code>update()</code> 触发一次整页重绘，画面要等这一帧结束才真正看不到面板。</li>
+      <li><strong>叠加因素：</strong>工具栏图标刷新（<code>refreshZoomWindowButton</code> 重新生成图标并 unpolish/polish，次要）；激光激活时每次 <code>repaintNeeded</code> 还会同时 <code>update()</code> 视口和面板（见报告 03），切换前后如果激光在动/淡出，体验更慢。</li>
+      <li><strong>判断：</strong>逻辑没有 bug；属于“切换操作触发了昂贵且不必要的渲染”。修复方向明确（缓存面板帧、切换只刷新 Zoom Box 区域、保存设置去抖），先测量确认各项占比再动手。</li>
+    </ul>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s2">
+    <h2><span class="num">02</span>切换调用链：没有人为延时</h2>
+
+    <h3>2.1 按钮 → 视口</h3>
+    <pre><code><span class="c">// source/ui/Toolbar.cpp</span>
+207  m_zoomWindowButton = new ToggleButton(this);          <span class="c">// 普通 QPushButton 子类，checkable</span>
+313  connect(m_zoomWindowButton, &amp;ToggleButton::toggled, this,
+314          [this](bool enabled) {
+315      refreshZoomWindowButton(enabled);                <span class="c">// 生成图标 + unpolish/polish（次要）</span>
+316      emit zoomWindowToggled(enabled);                 <span class="c">// 直接同步发射</span>
+317  });
+
+<span class="c">// source/MainWindow.cpp</span>
+1249 connect(m_toolbar, &amp;Toolbar::zoomWindowToggled, this, [this](bool enabled) {
+1250     if (DocumentViewport* vp = currentViewport())
+1251         vp-&gt;setZoomWindowVisible(enabled);           <span class="c">// 同步进入</span>
+1252 });</code></pre>
+
+    <p><code>DocumentViewport::setZoomWindowVisible(bool)</code>（<code>source/core/DocumentViewport.cpp</code> 约 11223–11302 行）没有定时器、没有动画、没有 <code>QCoreApplication::processEvents</code>。它同步完成状态变更后调用 <code>show()</code>/<code>hide()</code>，并在末尾 <code>update()</code> 整个视口。真正触发画图的定时器（如 <code>m_noticeTimer</code>）只用于面板提示条，与开关无关；<code>m_touchCooldownActive</code> 只影响视口触摸事件 300ms，也不拦截工具栏按钮。</p>
+
+    <h3>2.2 完整顺序（显示 / 隐藏）</h3>
+    <div class="flow">
+      <svg viewBox="0 0 980 258" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="点击按钮到画面刷新的时序">
+        <defs>
+          <marker id="a2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,0 L8,4 L0,8 z" fill="#7b8da6"/>
+          </marker>
+          <style>
+            .t { font: 12.5px -apple-system, "PingFang SC", sans-serif; fill: #1d2b3e; }
+            .ts { font: 11px -apple-system, "PingFang SC", sans-serif; fill: #62728a; }
+            .tb { font: 600 12.5px -apple-system, "PingFang SC", sans-serif; fill: #1d2b3e; }
+            .box { rx: 9; ry: 9; stroke-width: 1.2; }
+            .ln { stroke: #7b8da6; stroke-width: 1.3; fill: none; marker-end: url(#a2); }
+            .cost { fill: #fdeceb; stroke: #f0c5bf; }
+            .cheap { fill: #eef3ff; stroke: #b7cbf3; }
+            .paint { fill: #fff6e6; stroke: #eed6a8; }
+            .hide { fill: #f1ebfd; stroke: #d8c6f5; }
+          </style>
+        </defs>
+
+        <!-- row 1: click & handler -->
+        <rect x="8" y="14" width="142" height="46" class="box cheap"/>
+        <text x="79" y="33" text-anchor="middle" class="tb">点击按钮</text>
+        <text x="79" y="49" text-anchor="middle" class="ts">ToggleButton toggled</text>
+
+        <rect x="188" y="14" width="168" height="46" class="box cheap"/>
+        <text x="272" y="33" text-anchor="middle" class="tb">MainWindow 连接</text>
+        <text x="272" y="49" text-anchor="middle" class="ts">→ setZoomWindowVisible</text>
+
+        <rect x="394" y="14" width="212" height="46" class="box cheap"/>
+        <text x="500" y="31" text-anchor="middle" class="tb">同步准备</text>
+        <text x="500" y="47" text-anchor="middle" class="ts">读/写 QSettings、状态、show/hide</text>
+
+        <rect x="644" y="14" width="154" height="46" class="box paint"/>
+        <text x="721" y="33" text-anchor="middle" class="tb">末尾 update()</text>
+        <text x="721" y="49" text-anchor="middle" class="ts">无矩形参数 → 全视口</text>
+
+        <rect x="830" y="14" width="142" height="46" class="box cheap"/>
+        <text x="901" y="33" text-anchor="middle" class="tb">工具栏图标刷新</text>
+        <text x="901" y="49" text-anchor="middle" class="ts">refreshZoomWindowButton</text>
+
+        <!-- row 2: GUI thread paint -->
+        <rect x="8" y="112" width="330" height="58" class="box cost"/>
+        <text x="173" y="134" text-anchor="middle" class="tb">下一帧：DocumentViewport::paintEvent</text>
+        <text x="173" y="151" text-anchor="middle" class="ts">整视口 fillRect + 每页 renderPage（全部笔画/对象/文字）</text>
+
+        <rect x="372" y="112" width="340" height="58" class="box cost"/>
+        <text x="542" y="134" text-anchor="middle" class="tb">ZoomWindowPanel::paintEvent</text>
+        <text x="542" y="151" text-anchor="middle" class="ts">renderPageRegionImage() 无缓存重建 + 重栅格化 + 叠激光</text>
+
+        <rect x="746" y="112" width="226" height="58" class="box paint"/>
+        <text x="859" y="134" text-anchor="middle" class="tb">backing store flush 合成</text>
+        <text x="859" y="151" text-anchor="middle" class="ts">此后面板才真正出现在屏幕上</text>
+
+        <!-- row 3: hide extra -->
+        <rect x="8" y="204" width="330" height="42" class="box hide"/>
+        <text x="173" y="224" text-anchor="middle" class="tb">隐藏时：saveZoomWindowGeometry()</text>
+        <text x="173" y="239" text-anchor="middle" class="ts">QSettings 写盘（同步）</text>
+
+        <rect x="372" y="204" width="340" height="42" class="box hide"/>
+        <text x="542" y="224" text-anchor="middle" class="tb">hide() → 暴露区域失效</text>
+        <text x="542" y="239" text-anchor="middle" class="ts">再触发一次整页重绘后才“完全取消”</text>
+
+        <path class="ln" d="M150,37 L188,37"/>
+        <path class="ln" d="M356,37 L394,37"/>
+        <path class="ln" d="M606,37 L644,37"/>
+        <path class="ln" d="M798,37 L830,37"/>
+        <path class="ln" d="M78,60 C78,92 120,92 160,112"/>
+        <path class="ln" d="M721,60 C721,88 620,90 560,112"/>
+        <path class="ln" d="M712,141 L746,141"/>
+        <path class="ln" d="M173,170 L173,204"/>
+        <path class="ln" d="M338,225 L372,225"/>
+      </svg>
+    </div>
+    <p class="small">红色框 = 高成本绘制；紫色框 = 仅隐藏路径多出来的同步工作。所有步骤在 Qt GUI 线程串行执行。</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s3">
+    <h2><span class="num">03</span>显示路径的成本</h2>
+
+    <h3>3.1 同步准备工作（量不大，但不是零）</h3>
+    <ul>
+      <li><strong>首次创建面板：</strong><code>new ZoomWindowPanel(this, this)</code>，构造时调用 <code>loadAutoAdvance()</code>、<code>loadPanelFraction()</code>（<code>ZoomWindowPanel.cpp</code> 约 45–46 行），各创建一个 <code>QSettings("SpeedyNote", "App")</code> 并读取。</li>
+      <li><strong>每次显示都会重新读取：</strong><code>setZoomWindowVisible(true)</code> 里会调用 <code>ZoomWindowPanel::loadDefaultWidthFraction()</code>、<code>loadDefaultHeightFraction()</code>（初始化 box 时）、<code>loadBoxFractions()</code>、<code>loadAutoAdvance()</code>、<code>loadPanelFraction()</code>——约 5 次 QSettings 读取（每次都是独立对象）。</li>
+      <li><strong>状态同步：</strong><code>syncZoomWindowState()</code> → <code>ZoomWindowPanel::setState()</code> → <code>update()</code>；随后 <code>show()</code>、<code>raise()</code>、<code>layoutZoomWindowPanel()</code>（<code>setGeometry</code> 在尺寸变化时触发 <code>resizeEvent</code> → 再一次 <code>update()</code>）；<code>emit zoomWindowVisibilityChanged(true)</code> → <code>MainWindow</code> → <code>Toolbar::setZoomWindowChecked(true)</code> → <code>refreshZoomWindowButton(true)</code>（重建 <code>QIcon</code>、<code>unpolish/polish</code>）；最后 <code>update()</code> 视口。</li>
+    </ul>
+
+    <h3>3.2 真正的大头：下一帧的两块重绘</h3>
+    <h4>① DocumentViewport::paintEvent —— 整页重绘（<code>DocumentViewport.cpp</code> 约 3345–3730 行）</h4>
+    <pre><code>QRect dirtyRect = event-&gt;rect();
+bool isPartialUpdate = (dirtyRect.width() &lt; width() / 2
+                     || dirtyRect.height() &lt; height() / 2);
+...
+if (!m_document) { ... }
+if (m_document-&gt;isEdgeless()) { renderEdgelessMode(painter, dirtyRect); return; }
+for (int pageIdx : visible) {
+    ...
+    renderPage(painter, page, pageIdx);   <span class="c">// 每页：PDF 缓存 blit + 所有 vector 层 + 对象 + 文字</span>
+}</code></pre>
+    <p><code>setZoomWindowVisible()</code> 末尾是无参 <code>update()</code>，<code>dirtyRect</code> = 整个视口 → <code>isPartialUpdate=false</code> → <code>fillRect(rect())</code> + 所有可见页完整 <code>renderPage()</code>。在注释密集的页面上，源码里的性能备注明确写着：</p>
+    <pre><code><span class="c">// DocumentViewport.cpp 约 22760–22780 行（renderPage 内对 Direct 层的说明）</span>
+<span class="c">// ... every text box would re-rasterise its QTextDocument at the new scale</span>
+<span class="c">// - 15-45 ms per frame on an annotation-dense page.</span></code></pre>
+    <p>这还只是普通视口绘制。每次切换都要付一次；页面越重（PDF 大、笔画/文字对象多）越慢。</p>
+
+    <h4>② ZoomWindowPanel::paintEvent —— 每次重绘都重建放大区域（<code>ZoomWindowPanel.cpp</code> 283–320 行）</h4>
+    <pre><code>void ZoomWindowPanel::paintEvent(QPaintEvent* event) {
+    ...
+    if (m_viewport &amp;&amp; ZoomWindowLogic::isValid(m_state) &amp;&amp; r.width() &gt;= 1.0 &amp;&amp; r.height() &gt;= 1.0) {
+        const qreal dpr = qMax(1.0, devicePixelRatioF());
+        const QSize px(qMax(1, qRound(r.width() * dpr)),
+                       qMax(1, qRound(r.height() * dpr)));
+        const QImage canvas = m_viewport-&gt;renderPageRegionImage(
+            m_state.pageIndex, m_state.box, px);   <span class="c">// ← 每次 paint 都重建</span>
+        ...
+        painter.drawImage(r, canvas);
+    }
+    ...
+}</code></pre>
+    <p><code>renderPageRegionImage()</code>（<code>DocumentViewport.cpp</code> 22935–22989 行）：</p>
+    <pre><code>QImage image(pxSize, QImage::Format_RGB32);   <span class="c">// 新分配</span>
+image.fill(paperColorForPage(page));
+QPainter painter(&amp;image);
+painter.setRenderHint(QPainter::Antialiasing, true);
+painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+...
+m_regionRenderActive = true;
+m_regionRenderRect = pageRect;
+renderPage(painter, page, pageIndex);         <span class="c">// 区域渲染：Direct 层重描笔画/对象</span>
+...
+if (m_laserOverlay &amp;&amp; m_laserOverlay-&gt;hasBeams()) {
+    m_laserOverlay-&gt;paintBeamsMapped(painter, [...], ...);   <span class="c">// 再叠一遍激光</span>
+}
+return image;</code></pre>
+    <ul>
+      <li>没有缓存：<strong>任何</strong>一次面板 <code>update()</code> 都会重新分配一个按 DPR 放大的 RGB32 图、重新 <code>renderPage()</code>（在 <code>m_regionRenderActive=true</code> 时 <code>VectorLayer</code> 走 <code>RenderTier::Direct</code>，重栅格化区域内所有笔画；对象/文字也会重画；PDF 背景从缓存缩放 blit），再叠一次全部激光。</li>
+      <li><code>pxSize</code> 由 <code>renderedBox(winSize, state) × dpr</code> 决定：面板默认高度占视口的 50%，放大框在面板内容区内按比例铺满（letterbox），在 2× DPR 的 iPad 上是一张百万像素级以上的位图；每次重算都要重新光栅化。</li>
+      <li>触发条件包括：<code>show()</code>、<code>setState()</code>、<code>setAdvanceHighlighted()</code>、<code>resizeEvent</code>、以及激光每次移动（<code>DocumentViewport.cpp</code> 11199–11210 的 <code>m_zoomWindowPanel-&gt;update()</code>，见报告 03）。</li>
+    </ul>
+
+    <h3>3.3 显示延迟的组成（估算，量级需实测）</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>阶段</th><th>位置</th><th>是否每点一次都发生</th><th>量级（iPad，估算）</th></tr></thead>
+        <tbody>
+          <tr><td>同步状态处理（构面板 / 读设置 / show / layout / 工具栏刷新）</td><td><code>setZoomWindowVisible(true)</code></td><td>是</td><td>约数 ms–数十 ms（首次含构造略多）<span class="pill mid">待实测</span></td></tr>
+          <tr><td>视口整页重绘</td><td><code>DocumentViewport::paintEvent</code> → <code>renderPage</code></td><td>是（无参 <code>update()</code>）</td><td>空白页低；注释密集页源码自注 15–45 ms；重 PDF 更高 <span class="pill hi">主要</span></td></tr>
+          <tr><td>面板放大图重建</td><td><code>ZoomWindowPanel::paintEvent</code> → <code>renderPageRegionImage</code></td><td>是（无缓存）</td><td>百万像素级图像分配 + Direct 重描；量级数十 ms 起 <span class="pill hi">主要</span></td></tr>
+          <tr><td>合成 / flush</td><td>Qt backing store → 屏幕</td><td>是</td><td>视面积与设备而定，数 ms 起</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>因为全部发生在 GUI 线程，<strong>点击的处理已经完成，但屏幕要等这两块绘制都做完才变化</strong>；看起来就是“点了以后等一会才显示”。</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s4">
+    <h2><span class="num">04</span>隐藏路径的成本</h2>
+    <pre><code><span class="c">// DocumentViewport.cpp 约 11279–11302 行</span>
+} else if (m_zoomWindowPanel) {
+    cancelZoomWindowTouchGesture();
+    m_panelTouchZone.clear();
+    ...
+    if (m_zoomWindowPanel-&gt;isVisible())
+        saveZoomWindowGeometry();                <span class="c">// ← 同步保存</span>
+    m_zoomWindowPanel-&gt;hide();
+    m_zoomWindowPanel-&gt;setAdvanceHighlighted(false);
+    ...
+    emit zoomWindowVisibilityChanged(false);     <span class="c">// → 工具栏按钮同步刷新</span>
+}
+update();                                        <span class="c">// ← 再次整视口重绘</span></code></pre>
+    <ul>
+      <li><code>saveZoomWindowGeometry()</code>（约 11517–11525 行）→ <code>ZoomWindowPanel::saveBoxFractions()</code> + <code>savePanelFraction()</code>：每次各创建一个临时 <code>QSettings</code>，写入 <code>zoomWindow/boxFractions</code>、<code>zoomWindow/panelFraction</code>；临时对象析构时执行同步回写（macOS/iOS 上 plist 写盘），发生在点击响应路径中，量级 1–20 ms 待实测。</li>
+      <li><code>hide()</code> 让面板从子控件树消失，但它覆盖的区域要从底层重新画出来；父控件（视口）以无参 <code>update()</code> 触发整页重绘（同 3.2 ①），<strong>合成完成后你才看到它“完全取消”</strong>。</li>
+      <li><code>hideEvent</code> 里的 <code>cancelTouchGesture()</code>、<code>m_touchZone.clear()</code> 只是小状态清理。</li>
+      <li><code>zoomWindowVisibilityChanged(false)</code> → <code>MainWindow</code> → <code>Toolbar::setZoomWindowChecked(false)</code> → <code>refreshZoomWindowButton</code>（重建图标、<code>unpolish/polish</code>、按钮 <code>update()</code>）——小头。</li>
+    </ul>
+    <p>也就是说“再点一次图标要等一会才能完全取消”和显示路径同源：<strong>隐藏后仍要重画整页视口</strong>，只不过没有了面板本身的区域重建。若此时屏幕上有激光笔画（移动中或淡出中），<code>LaserOverlay::repaintNeeded</code> 会额外让视口和面板各 <code>update()</code> 一次（报告 03），每帧成本会叠加，切换会更慢。</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s5">
+    <h2><span class="num">05</span>为什么体感是“等一会”而不是卡死</h2>
+    <ul>
+      <li><strong>Qt 是单线程 GUI + 重绘合并：</strong><code>show()</code>/<code>hide()</code>/<code>update()</code> 只是排入绘制事件；UI 线程做完当前的 <code>paintEvent</code>（视口 + 面板）并 flush backing store 后，屏幕上才出现变化。点击后的“等一会”就是这几帧的绘制时间。</li>
+      <li><strong>点击到显示期间的“空窗”：</strong>切换发生的瞬间没有动画或占位，面板要等首帧绘制完才出现；隐藏时面板在逻辑上已 <code>hide()</code>，但暴露区域的重绘要等整页 paint 完成才更新，所以视觉上像是延迟消失。iOS 上还叠加 CoreAnimation/Qt backing store 的提交节奏。</li>
+      <li><strong>负载相关：</strong>空白页可能只有几十毫秒（体感“还行”）；有大量笔记/文字/大 PDF、DPR=2、且激光存在时，单帧可能上百毫秒，体感就是明显“等一会”。</li>
+      <li><strong>不是触摸冷却或按钮 bug：</strong>300ms 冷却只出现在 <code>DocumentViewport::event()</code> 的触摸路径（<code>m_touchCooldownActive</code>），工具栏按钮不在其中；<code>ToggleButton</code> 的 <code>toggled</code> 是即时的（v57 还专门修过单击发射）。</li>
+    </ul>
+    <div class="callout warn">
+      <span class="label">判断</span>
+      在没有设备实测数据前，从代码能确定的是：<strong>切换没有任何人为延迟；它每次都会触发「视口整页重绘 + 面板无缓存区域重建」（隐藏时是整页重绘 + QSettings 写盘）</strong>。要量化到底哪一步占大头，需要按下一节的打点测量。若实测发现远大于预期（例如超过 500ms 仍无法解释），再排查 QSettings 写盘、DPR 大小、面板首次构造等因素。
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s6">
+    <h2><span class="num">06</span>测量方案（先量化再改）</h2>
+    <p>按项目铁律不做本地编译；打点也走 CI 构建（Debug 或临时加 <code>qDebug</code> 的 Nightly），在 iPad 上复测。建议在以下位置包 <code>QElapsedTimer</code> 并记录：</p>
+    <ol>
+      <li><code>DocumentViewport::setZoomWindowVisible()</code> 入口到 <code>update()</code> 返回（同步段）。</li>
+      <li><code>DocumentViewport::paintEvent()</code>：整帧耗时、<code>renderPage</code> 累计、是否 <code>isPartialUpdate</code>。</li>
+      <li><code>ZoomWindowPanel::paintEvent()</code>：整帧耗时、<code>renderPageRegionImage()</code> 耗时与 <code>pxSize</code>（<code>w×h@dpr</code>）、<code>paintBeamsMapped</code> 耗时。</li>
+      <li><code>saveZoomWindowGeometry()</code> 前后（QSettings 写盘耗时）。</li>
+      <li>从点击回调到下一帧 <code>paintEvent</code> 结束的墙钟时间（可用 <code>QElapsedTimer</code> 记点击时刻，paint 结束时打日志）；也可用 Instruments Time Profiler 辅助看主线程调用栈。</li>
+    </ol>
+    <p><strong>场景矩阵：</strong>空白页 / 笔记密集页 / 多页 PDF（有缓存与无缓存）/ 激光激活中（长轨迹或淡出中）/ 面板默认 50% 高度。<strong>目标验收值：</strong>切换从点击到可见 ≤ 1–2 帧（约 16–33 ms），且切换不再触发整页重绘。</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s7">
+    <h2><span class="num">07</span>候选修复方案</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>方案</th><th>做什么</th><th>收益</th><th>风险 / 成本</th><th>建议</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>A. 缓存面板帧</strong></td>
+            <td><code>ZoomWindowPanel</code> 维护 <code>QImage m_cachedFrame</code> + 缓存 key（page index、box、输出像素尺寸/DPR、文档内容修订号、纸张颜色/主题、zoomLevel、当前未提交笔画状态）；只有 key 变化或文档修改后才调 <code>renderPageRegionImage()</code>；平时 <code>paintEvent</code> 直接 blit 缓存。激光不进入缓存，改为在缓存上单独叠画（每次只叠激光或局部重绘）。</td>
+            <td>显示/隐藏后首帧无需重建放大图；第二次打开几乎 O(1)；隐藏后重新显示即时。顺带消除激光每帧触发的区域重建（报告 03）。</td>
+            <td>缓存失效逻辑必须有测试：笔画提交/擦除/撤销、页面切换/重排、纸张颜色、主题、缩放、box 拖动/缩放、面板尺寸/DPR、未提交笔画。<span class="pill lo">低-中</span></td>
+            <td><span class="pill rec">推荐先做</span></td>
+          </tr>
+          <tr>
+            <td><strong>B. 切换时只刷新 Zoom Box 区域</strong></td>
+            <td><code>setZoomWindowVisible()</code> 末尾不再无参 <code>update()</code>，改为只 <code>update()</code> Zoom Box 在视口的包围矩形（显示/隐藏前后两帧的并集，加边距）；面板 <code>show()</code> 前用缓存帧预填充。</td>
+            <td>切换不再触发整页 <code>renderPage</code>；局部更新走 <code>isPartialUpdate</code> 路径，绘制被裁剪到 box 附近。</td>
+            <td>需确认局部重绘路径下 <code>renderPage</code> 的绘制代价（PDF blit 被裁剪很快；vector 层是否有裁剪优化需测）。还要覆盖 box 边框/handle/激光等叠加元素的刷新区域。<span class="pill mid">中</span></td>
+            <td><span class="pill rec">推荐与 A 一起</span></td>
+          </tr>
+          <tr>
+            <td><strong>C. 保存设置移出点击路径</strong></td>
+            <td>隐藏时不再每次都 <code>saveZoomWindowGeometry()</code>；改为在 box/panel 实际改变提交时保存，或去抖 / <code>QTimer::singleShot(0)</code> 延后、<code>Qt::QueuedConnection</code>，避免在 hide 同步写盘。</td>
+            <td>去掉一次同步 plist/ini 写入；逻辑更清晰（hide 不是数据变化事件）。</td>
+            <td>低风险；需确认关闭 App 前未保存的最坏情况（可在盒拖动结束/关闭时已保存）。<span class="pill lo">低</span></td>
+            <td><span class="pill rec">推荐</span></td>
+          </tr>
+          <tr>
+            <td><strong>D. 首帧占位</strong></td>
+            <td>若无缓存，<code>show()</code> 后先只画面板框架/上次帧，区域渲染放到下一轮/worker。</td>
+            <td>点击后面板立刻可见。</td>
+            <td>需要处理线程安全或至少一帧的降级显示；有 A 之后基本不需要。<span class="pill mid">中</span></td>
+            <td>可选</td>
+          </tr>
+          <tr>
+            <td><strong>E. 渲染分层 / 预合成（长期）</strong></td>
+            <td>与报告 03 统一考虑：文档视口和缩略/放大层各自缓存，激光/选区等临时层独立；切换只是显示/隐藏已渲染层。</td>
+            <td>彻底消除切换与激光的文档重绘。</td>
+            <td>架构改动大，需要回归全部绘制路径（PDF/墨迹/对象/文字/手势快照）。<span class="pill hi">高</span></td>
+            <td>二期评估</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s8">
+    <h2><span class="num">08</span>推荐与需要你拍板</h2>
+    <p><strong>推荐组合：A + B + C</strong>（先做缓存和局部刷新，再移走设置写盘），同时补上测量打点；预计能直接把切换延迟从“数十到数百 ms”降到“一两帧内”，并解决激光每帧触发的面板重建。若你的目标是对齐 GoodNotes 的整体流畅度，再把 E（与激光报告中的 GPU/分层方案）作为第二轮。</p>
+    <h3>需要你决定</h3>
+    <ol>
+      <li>是否接受<strong>先加测量打点</strong>（一个临时诊断提交，Nightly 上收集 iPad 实测数据），再按实测占比落实 A/B/C？或者直接按 A+B+C 开工，测量作为验收的一部分？</li>
+      <li><strong>面板缓存的失效策略</strong>：首版是否可以在“正在写字（未提交笔画）”期间不缓存、其他时刻缓存？对“撤销 / 擦除 / 切页 / 改主题 / 缩放 / 拖 box”这些失效触发点你是否都希望覆盖（我建议全盖）。</li>
+      <li><strong>是否允许切换时只刷新 Zoom Box 局部区域（B）</strong>：这会改变 <code>setZoomWindowVisible()</code> 的刷新范围，需要依赖 partial paint 路径的正确性（已有测试与代码注释支持），但属于渲染行为改动，需你确认。</li>
+      <li>是否与报告 03（激光）一起排期：A 的激光分离与激光增量绘制有共用部分，一起做收益最大。</li>
+    </ol>
+    <p class="small">本报告不含代码改动。确认方案后我再修改代码、通过 GitHub Actions 构建并发布新 Nightly 供你在 iPad 上复测。</p>
+  </section>
+
+  <div class="footer">
+    SpeedyNote Cloud · 审计报告 02 / 03 · 审计基线 <code>66a69b5</code>（v59 / nightly-20261227-4）· 2026-12-27<br>
+    行号与片段以当前 HEAD 为准；估算值已标注，应以设备实测为准。
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>审计 04 · macOS 构建流水线速度（arm64 vs x86_64）</title>
+<style>
+  :root{
+    --bg:#0f1216; --panel:#161b22; --panel2:#1c232c; --border:#2d3642;
+    --text:#e6edf3; --muted:#9aa7b4; --dim:#6e7d8c;
+    --accent:#58a6ff; --good:#3fb950; --warn:#d29922; --bad:#f85149;
+    --purple:#bc8cff; --teal:#39c5cf; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1180px;margin:0 auto;padding:36px 26px 80px}
+  header{border-bottom:1px solid var(--border);padding-bottom:22px;margin-bottom:26px}
+  .kicker{color:var(--accent);font-size:12px;letter-spacing:.14em;text-transform:uppercase;font-weight:700}
+  h1{font-size:29px;line-height:1.3;margin:8px 0 10px;font-weight:800}
+  .sub{color:var(--muted);font-size:14px;max-width:920px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+  .tag{display:inline-block;background:var(--panel2);border:1px solid var(--border);
+    border-radius:999px;padding:3px 11px;font-size:12px;color:var(--muted)}
+  .tag b{color:var(--text);font-weight:600}
+  h2{font-size:20px;margin:38px 0 12px;display:flex;align-items:center;gap:10px}
+  h2 .num{display:inline-flex;align-items:center;justify-content:center;width:27px;height:27px;
+    border-radius:8px;background:rgba(88,166,255,.14);color:var(--accent);font-size:13px;font-weight:700;flex:0 0 auto}
+  h3{font-size:16px;margin:22px 0 8px}
+  p{margin:8px 0}
+  a{color:var(--accent)}
+  code{font-family:var(--mono);font-size:.88em;background:rgba(110,118,129,.18);
+    padding:1px 6px;border-radius:6px;color:#d2e7ff;word-break:break-word}
+  pre{background:#0b0f14;border:1px solid var(--border);border-radius:10px;padding:14px 16px;
+    overflow:auto;font:12.5px/1.55 var(--mono);color:#c9d6e3;margin:10px 0}
+  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:15px 16px}
+  .card .k{font-size:12px;color:var(--muted);margin-bottom:6px}
+  .card .v{font-size:24px;font-weight:800;letter-spacing:-.02em}
+  .card .n{font-size:12px;color:var(--dim);margin-top:4px}
+  .card.bad .v{color:var(--bad)} .card.good .v{color:var(--good)} .card.warn .v{color:var(--warn)}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px}
+  th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:#cdd9e5;font-weight:600;white-space:nowrap}
+  td.num{text-align:right;font-variant-numeric:tabular-nums;font-family:var(--mono);white-space:nowrap}
+  tr:nth-child(even) td{background:rgba(255,255,255,.015)}
+  .bar-row{display:grid;grid-template-columns:210px 1fr 92px;gap:10px;align-items:center;margin:7px 0;font-size:13px}
+  .bar-label{color:#c9d6e3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bar-track{height:18px;background:#0b0f14;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+  .bar-fill{height:100%;border-radius:5px;background:linear-gradient(90deg,#2f81f7,#58a6ff)}
+  .bar-fill.arm{background:linear-gradient(90deg,#238636,#3fb950)}
+  .bar-fill.bad{background:linear-gradient(90deg,#a5302c,#f85149)}
+  .bar-fill.warn{background:linear-gradient(90deg,#9e6a03,#d29922)}
+  .bar-val{text-align:right;font-family:var(--mono);font-size:12px;color:var(--muted)}
+  .legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin:8px 0 4px}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px 18px;margin:12px 0}
+  .finding{border-left:3px solid var(--accent);padding:2px 0 2px 14px;margin:16px 0}
+  .finding.bad{border-left-color:var(--bad)}
+  .finding.warn{border-left-color:var(--warn)}
+  .finding.good{border-left-color:var(--good)}
+  .finding h4{margin:0 0 6px;font-size:15px}
+  .finding .id{font-family:var(--mono);font-size:11.5px;color:var(--dim);margin-right:6px}
+  .ev{background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:9px 12px;
+    font:12px/1.55 var(--mono);color:#aebdcc;margin-top:8px;white-space:pre-wrap;word-break:break-word}
+  .pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;margin-right:6px}
+  .p-bad{background:rgba(248,81,73,.15);color:#ff8b84}
+  .p-warn{background:rgba(210,153,34,.15);color:#e3b341}
+  .p-good{background:rgba(63,185,80,.15);color:#56d364}
+  .p-info{background:rgba(88,166,255,.15);color:#79c0ff}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .three{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  .small{font-size:12.5px;color:var(--muted)}
+  ul{margin:8px 0 8px 20px;padding:0}
+  li{margin:5px 0}
+  .callout{border:1px solid rgba(88,166,255,.35);background:rgba(88,166,255,.07);
+    border-radius:10px;padding:13px 16px;margin:14px 0}
+  .callout.good{border-color:rgba(63,185,80,.4);background:rgba(63,185,80,.07)}
+  .callout.warn{border-color:rgba(210,153,34,.4);background:rgba(210,153,34,.07)}
+  footer{margin-top:46px;padding-top:16px;border-top:1px solid var(--border);
+    color:var(--dim);font-size:12px}
+  @media(max-width:860px){
+    .cards{grid-template-columns:repeat(2,1fr)}
+    .two,.three{grid-template-columns:1fr}
+    .bar-row{grid-template-columns:140px 1fr 78px}
+    pre{font-size:11.5px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="kicker">SpeedyNote Build Audit · 04</div>
+  <h1>macOS 构建流水线速度审计：为何 Apple Silicon 远快于 Intel</h1>
+  <div class="sub">
+    基于 <code>nightly-20261227-5</code>（commit <code>1045cd7</code>，workflow run <code>52060271338</code>）的真实 GitHub Actions 日志、
+    逐步耗时和 Actions 缓存清单。目的：把“Intel 慢”拆到每个阶段、每个问题，并给出可选的改法与预期收益。
+  </div>
+  <div class="meta">
+    <span class="tag">数据时间 <b>2026-12-27 13:56 GMT+8</b></span>
+    <span class="tag">arm64 runner <b>macos-latest（Apple Silicon，Xcode 26.6）</b></span>
+    <span class="tag">x86_64 runner <b>macos-15-intel（Xcode 16.4）</b></span>
+    <span class="tag">审计对象 <b>.github/workflows/build-darwin.yml</b></span>
+  </div>
+</header>
+
+<div class="cards">
+  <div class="card good">
+    <div class="k">arm64 总耗时</div>
+    <div class="v">4m 09s</div>
+    <div class="n">249 s · 3 并发编译 · 缓存命中</div>
+  </div>
+  <div class="card bad">
+    <div class="k">x86_64 总耗时</div>
+    <div class="v">20m 49s</div>
+    <div class="n">1249 s · 4 并发编译 · 大量缓存未命中</div>
+  </div>
+  <div class="card bad">
+    <div class="k">差距</div>
+    <div class="v">5.0×</div>
+    <div class="n">x86_64 多花 16m 40s</div>
+  </div>
+  <div class="card warn">
+    <div class="k">最大单项浪费</div>
+    <div class="v">729s</div>
+    <div class="n">MuPDF 重编 429s + ccache 安装超时 300s</div>
+  </div>
+</div>
+
+<h2><span class="num">1</span> 结论速览</h2>
+<div class="panel">
+  <p style="margin-top:0">
+    <strong>硬件差距确实存在，但只解释了约 1/3。</strong> 这次 x86_64 比 arm64 慢 1000 秒，其中约 <strong>789 秒</strong>来自
+    “缓存没命中 + ccache 安装失败”这类工程问题，而不是 Intel CPU 本身：
+  </p>
+  <ul>
+    <li><b>429s</b>：x86_64 的 MuPDF 缓存未命中，从源码重新编译；arm64 缓存命中直接跳过。</li>
+    <li><b>300s</b>：x86_64 上 <code>ccache-action</code> 试图用 Homebrew 从源码装 ccache，5 分钟超时失败，随后整段构建无 ccache。</li>
+    <li><b>约 60s</b>：x86_64 的 Qt 安装缓存未命中（26s → 86s）。</li>
+    <li><b>352s vs 117s</b>：应用编译阶段，arm64 有 ccache（74/141 命中，52.5%），x86_64 没有；再叠加 Apple Silicon 单核性能优势。</li>
+  </ul>
+  <p>
+    <strong>根因不是某一个配置写错，而是两个 runner 的 Xcode 版本不同（26.6 vs 16.4），所有缓存 key 都带 Xcode/宿主版本；
+    而缓存又只在 tag 的隔离作用域里保存，没有在默认分支 <code>main</code> 预热。</strong>
+    证据是 Actions 缓存清单：arm64 命中的 Qt / MuPDF / ccache 全在 <code>refs/heads/main</code> 下；
+    x86_64 之前每晚保存的缓存挂在 <code>refs/heads/refs/tags/nightly-*</code> 下，下一个 tag 根本读不到。
+  </p>
+</div>
+
+<h2><span class="num">2</span> 阶段耗时对照（来自 run 52060271338 逐 step 时间戳）</h2>
+<table>
+  <thead>
+    <tr><th>阶段</th><th>arm64</th><th>x86_64</th><th>差值</th><th>说明</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Set up + Checkout</td><td class="num">8 s</td><td class="num">9 s</td><td class="num">+1 s</td><td>基本一致</td></tr>
+    <tr><td>Install Qt 6.9.3</td><td class="num">26 s</td><td class="num">86 s</td><td class="num">+60 s</td><td>arm 命中缓存；x86 下载安装并回存缓存</td></tr>
+    <tr><td>验证 Qt 布局 / 记录工具链</td><td class="num">3 s</td><td class="num">3 s</td><td class="num">0</td><td>一致</td></tr>
+    <tr><td>Setup ccache</td><td class="num">17 s</td><td class="num">300 s</td><td class="num">+283 s</td><td>x86 Homebrew 编译依赖超时失败</td></tr>
+    <tr><td>Use ccache / Prepare cross</td><td class="num">0 s</td><td class="num">1 s</td><td class="num">+1 s</td><td>arm 有 ccache；x86 没有</td></tr>
+    <tr><td>Restore MuPDF cache</td><td class="num">3 s</td><td class="num">2 s</td><td class="num">-1 s</td><td>restore 步骤本身都很快</td></tr>
+    <tr><td>Build MuPDF</td><td class="num">跳过</td><td class="num">429 s</td><td class="num">+429 s</td><td>x86 未命中，源码编译 403s + 校验</td></tr>
+    <tr><td>Build SpeedyNote（含打包 DMG）</td><td class="num">156 s</td><td class="num">386 s</td><td class="num">+230 s</td><td>编译 117s vs 352s；打包约 24–32s</td></tr>
+    <tr><td>验证 / 上传 / 收尾</td><td class="num">36 s</td><td class="num">33 s</td><td class="num">-3 s</td><td>基本一致</td></tr>
+    <tr><td><b>合计</b></td><td class="num"><b>249 s</b></td><td class="num"><b>1249 s</b></td><td class="num"><b>+1000 s</b></td><td><b>4m09s vs 20m49s</b></td></tr>
+  </tbody>
+</table>
+
+<h3>关键阶段时长直观对比</h3>
+<div class="legend">
+  <span><i class="dot" style="background:#3fb950"></i>arm64</span>
+  <span><i class="dot" style="background:#f85149"></i>x86_64</span>
+</div>
+<div class="panel" style="padding:14px 16px">
+  <div class="bar-row"><div class="bar-label">Install Qt</div><div class="bar-track"><div class="bar-fill arm" style="width:7.0%"></div></div><div class="bar-val">26 s</div></div>
+  <div class="bar-row"><div class="bar-label"></div><div class="bar-track"><div class="bar-fill bad" style="width:20.8%"></div></div><div class="bar-val">86 s</div></div>
+  <div class="bar-row"><div class="bar-label">Setup ccache</div><div class="bar-track"><div class="bar-fill arm" style="width:4.7%"></div></div><div class="bar-val">17 s</div></div>
+  <div class="bar-row"><div class="bar-label"></div><div class="bar-track"><div class="bar-fill bad" style="width:72.6%"></div></div><div class="bar-val">300 s（超时）</div></div>
+  <div class="bar-row"><div class="bar-label">Build MuPDF</div><div class="bar-track"><div class="bar-fill arm" style="width:1%"></div></div><div class="bar-val">跳过</div></div>
+  <div class="bar-row"><div class="bar-label"></div><div class="bar-track"><div class="bar-fill bad" style="width:100%"></div></div><div class="bar-val">429 s</div></div>
+  <div class="bar-row"><div class="bar-label">Build SpeedyNote</div><div class="bar-track"><div class="bar-fill arm" style="width:37.7%"></div></div><div class="bar-val">156 s</div></div>
+  <div class="bar-row"><div class="bar-label"></div><div class="bar-track"><div class="bar-fill bad" style="width:89.9%"></div></div><div class="bar-val">386 s</div></div>
+  <div class="bar-row"><div class="bar-label">其余步骤合计</div><div class="bar-track"><div class="bar-fill arm" style="width:13.0%"></div></div><div class="bar-val">50 s</div></div>
+  <div class="bar-row"><div class="bar-label"></div><div class="bar-track"><div class="bar-fill bad" style="width:20.2%"></div></div><div class="bar-val">87 s</div></div>
+</div>
+<p class="small">条形长度按 429s = 100% 归一化；每个阶段第一行 arm64、第二行 x86_64。</p>
+
+<h2><span class="num">3</span> 逐问题审计（含证据与改法）</h2>
+
+<div class="finding bad">
+  <h4><span class="id">P1</span> 缓存作用域问题：tag 运行保存的缓存，下一个 tag 读不到</h4>
+  <div class="evidence ev">Actions 缓存 API（节选）：
+macos-mupdf-1.24.10-arm64-min12-xcode26.6-...        ref=refs/heads/main
+qt-macos-6.9.3-arm64-mac-25.6.0-...                  ref=refs/heads/main
+ccache-macos-arm64-xcode26.6-2026-12-12T17:32:25...  ref=refs/heads/main
+macos-mupdf-1.24.10-x86_64-min12-xcode16.4-...       ref=refs/heads/refs/tags/nightly-20261227-5
+qt-macos-6.9.3-x86_64-mac-24.6.0-...                 ref=refs/heads/refs/tags/nightly-20261227-5
+
+x86_64 日志：
+Cache not found for input keys: macos-mupdf-1.24.10-x86_64-min12-xcode16.4-...
+
+arm64 日志：
+Cache restored from key: macos-mupdf-1.24.10-arm64-min12-xcode26.6-...
+Cache restored successfully (Qt, 320 MB)
+Cache restored from cache key "ccache-macos-arm64-xcode26.6-2026-12-12T17:32:25.423Z"</div>
+  <p><strong>影响：</strong> x86_64 的 Qt / MuPDF / ccache 每次 nightly 都相当于冷启动；arm64 则能从 <code>main</code> 的历史缓存命中。
+  注意 arm64 命中的 ccache 是 12 月 12 日的旧 key，说明 tag 上保存的新缓存不会回写 <code>main</code>，命中率只会越来越旧。</p>
+  <p><strong>改法：</strong></p>
+  <ul>
+    <li><b>（必做，低风险）在 <code>main</code> 上预热缓存</b>：新增/手动触发一次 <code>workflow_dispatch --ref main</code>，把 x86_64 的 Qt、MuPDF（以及修好后的 ccache）存到默认分支；每次升级 Xcode / Qt / MuPDF / 脚本后再预热一次。</li>
+    <li>可再加一个仅 <code>main</code> 的 <code>push.paths</code> 触发（只监听 workflow、<code>macos/build-mupdf.sh</code>、<code>compile-mac.sh</code>、<code>CMakeLists.txt</code>），或每周 <code>schedule</code> 刷新 arm64 的 ccache。</li>
+    <li><b>（顺手优化）避免在 tag 上回存无用缓存</b>：拆成 <code>actions/cache/restore</code> + <code>actions/cache/save</code>，仅当 <code>github.ref == 'refs/heads/main'</code> 时保存；否则每个 tag 会重复存 335MB Qt + 35MB MuPDF + 25MB ccache，且永远用不上。</li>
+  </ul>
+</div>
+
+<div class="finding bad">
+  <h4><span class="id">P2</span> x86_64 的 ccache 安装超时 300 秒，最后完全没用上</h4>
+  <div class="evidence ev">05:05:48  Installing dependencies for ccache: automake, libyaml, ca-certificates,
+          openssl@4, pkgconf, libssh2, cmake, llhttp, libgit2, lz4, xz, zstd,
+          readline, sqlite, python@3.15, z3, llvm, rust, ruby, asciidoctor, ...
+05:06:30  Upgrading ccache dependency: libyaml (0.2.5 -> 0.2.7)   [built 40 s]
+05:07:22  openssl@4: make
+05:09:48  ##[error]The action 'Setup ccache' has timed out after 5 minutes.
+05:09:49  ccache unavailable; building without a compiler cache</div>
+  <p><strong>原因：</strong> Homebrew 已在 2026-09 停止为 Intel 提供瓶装包；<code>ccache-action</code> 的 <code>install: detect</code> 触发 <code>brew install ccache</code>，
+  Homebrew 于是从源码编译 openssl、llvm、rust、ruby 等 30 个依赖，5 分钟超时后被放弃。</p>
+  <p><strong>改法：</strong></p>
+  <ul>
+    <li><b>方案 A（立刻可做，零风险）：x86_64 直接跳过 ccache-action</b>：给 <code>Setup ccache</code> 加 <code>if: matrix.arch == 'arm64'</code>（<code>Use ccache</code> 步骤保持探测也无害）。
+      立刻省掉 300 秒，x86_64 编译保持现状。</li>
+    <li><b>方案 B（想进一步省编译时间，中等工作量）：</b>在 <code>main</code> 上一次性构建或放置一份可用的 Intel ccache 二进制并缓存（例如放宽超时到 20 分钟完成一次安装后把 <code>/usr/local/bin/ccache</code> 及其依赖打进 <code>actions/cache</code>，后续恢复），
+      之后 x86_64 编译可走 ccache；按 arm64 的 52% 命中率估算，352s 有望降到 ~200s。需先在 <code>main</code> 验证二进制可运行。</li>
+    <li>不要把“超时失败但 continue-on-error”当成正常缓存路径；它每次白烧 5 分钟。</li>
+  </ul>
+</div>
+
+<div class="finding bad">
+  <h4><span class="id">P3</span> x86_64 的 MuPDF 每次都从源码重编（429 秒）</h4>
+  <div class="evidence ev">x86_64：Build MuPDF (skipped on cache hit)  step=success 429s
+        05:10:17 → 05:16:56 实际编译 403s（warnings + 大量 C 文件）
+        Cache not found for input keys: macos-mupdf-1.24.10-x86_64-min12-xcode16.4-...
+arm64： Restore MuPDF cache 3s → Build MuPDF 步骤 0s（跳过）</div>
+  <p><strong>原因：</strong> 缓存 key 含 <code>xcode16.4</code>，x86_64 在 <code>main</code> 没有对应缓存，只能重编。
+  arm64 的 <code>main</code> 缓存存在（33MB），所以每次 3 秒恢复。</p>
+  <p><strong>改法：</strong></p>
+  <ul>
+    <li>按 P1 在 <code>main</code> 预热 x86_64 的 MuPDF 缓存；之后每次 x86_64 构建约省 <strong>426 秒</strong>。</li>
+    <li>缓存 key 保留 <code>xcode${xcode}</code> 是正确的（SDK 变化会影响静态库），不要为了跨 Xcode 共用而删掉；通过 main 预热让 key 命中即可。</li>
+    <li>顺手修正步骤命名：<code>Build MuPDF (skipped on cache hit)</code> 在 miss 时实际会执行，容易在日志里造成误读，建议改为 <code>Build MuPDF (if cache miss)</code>。</li>
+  </ul>
+</div>
+
+<div class="finding warn">
+  <h4><span class="id">P4</span> x86_64 的 Qt 缓存未命中（86s vs 26s）</h4>
+  <div class="evidence ev">arm64： Cache hit for: qt-macos-6.9.3-arm64-mac-25.6.0-desktop-clang_64-...
+        Cache restored successfully  26s
+
+x86_64：Downloading qtbase/qtdeclarative/qtsvg/qttools/qttranslations ...
+        Finished installation  43.7s
+        Automatic cache saved with key "qt-macos-6.9.3-x86_64-mac-24.6.0-desktop-clang_64-..."  85s total</div>
+  <p><strong>原因：</strong> <code>install-qt-action</code> 的缓存 key 自动拼入了 arch 和宿主标记（<code>mac-25.6.0</code> vs <code>mac-24.6.0</code>，与 runner 的 Xcode 对应），
+  arm64 在 <code>main</code> 有命中，x86_64 没有并在 tag 上回存。虽然 Qt 归档本身是 universal 的，但 key 不同无法共用。</p>
+  <p><strong>改法：</strong></p>
+  <ul>
+    <li>在 <code>main</code> 预热一次 x86_64（86s → 约 26s，省约 60 秒/次）。</li>
+    <li>若想进一步统一，可研究给两个 arch 使用同一个固定缓存 key 的预下载 Qt 缓存（需绕过 action 自动生成的 key 后缀，收益约 20–30 秒，优先级低）。</li>
+  </ul>
+</div>
+
+<div class="finding warn">
+  <h4><span class="id">P5</span> 两个 runner 的 Xcode 版本本身不同（26.6 vs 16.4），这是所有缓存分裂的源头</h4>
+  <div class="evidence ev">arm64 : Xcode 26.6, macosx SDK 26.5   (macos-latest)
+x86_64: Xcode 16.4, macosx SDK 15.5   (macos-15-intel)</div>
+  <p><strong>影响：</strong> MuPDF 和 ccache 的 key 都包含 Xcode 版本，Qt action 的 key 又受宿主版本影响；即使 rule 写对，两边缓存天然不共享。
+  Intel 机器可能无法安装 Xcode 26（macOS 15 Intel 平台支持上限不同），因此不要试图强行统一版本。</p>
+  <p><strong>改法：</strong> 接受“每个架构各自维护一套 <code>main</code> 缓存”的策略；文档记录各 runner 当前的 Xcode 版本，升级工具链时同步重新预热两边缓存。</p>
+</div>
+
+<div class="finding">
+  <h4><span class="id">P6</span> 编译本身的速度差：Apple Silicon + ccache vs Intel 无 ccache</h4>
+  <div class="evidence ev">arm64 : Compiling with 3 parallel jobs (hw.ncpu=3)
+        05:04:11 → 05:06:09  编译 117s；ccache Hits 74/141 (52.48%)
+x86_64: Compiling with 4 parallel jobs (hw.ncpu=4)
+        05:17:09 → 05:23:01  编译 352s；无 ccache</div>
+  <p><strong>分析：</strong> 即使给 x86_64 补上 ccache，这台 Intel runner 的绝对编译速度仍会慢于 Apple Silicon；
+  但 ccache 的 52% 命中率可直接省掉约一半翻译单元。另外 <code>compile-mac.sh</code> 每次 <code>rm -rf build</code>，所以没有增量编译，ccache 是唯一的复用层。</p>
+  <p><strong>改法：</strong></p>
+  <ul>
+    <li>先按 P2 方案 B 让 x86_64 有 ccache（若只想省事，P2 方案 A 跳过即可，先接受 352s）。</li>
+    <li>保持每台 runner 跑满 <code>hw.ncpu</code>（已做），不必要上更高并行度。</li>
+    <li>可评估使用 Ninja 生成器（减少递归 make 开销），但收益通常只有几秒到十几秒，优先级低。</li>
+  </ul>
+</div>
+
+<div class="finding warn">
+  <h4><span class="id">P7</span> 若把 x86_64 也迁到 Apple Silicon，要付出 runner 排队成本</h4>
+  <div class="evidence ev">本次 iPadOS job（macos-latest）：
+  attempt 1: queued → 15m 被 cancelled
+  attempt 2: queued → 15m 被 cancelled
+  attempt 3: 成功
+同一时间段 macOS arm64 job 能拿到 runner 并 4 分钟完成</div>
+  <p><strong>分析：</strong> 脚本其实已经支持交叉编译：<code>compile-mac.sh</code> 接受 <code>SPEEDYNOTE_TARGET_ARCH</code>，
+  <code>macos/build-mupdf.sh</code> 注释明确写了 “lets CI cross-compile (x86_64 on an Apple Silicon runner)”，workflow 里也有 Rosetta 准备步骤。
+  但 macos-latest 队列很紧张；如果两个架构都挤 Apple Silicon，可能反而把总 wall time 拉长甚至被取消。</p>
+  <p><strong>改法（作为中期选项，非首推）：</strong> 在 Intel 缓存问题修好后单独评估：用一个 macos-latest job 顺序/并行交叉编出 x86_64，
+  保留 <code>SPEEDYNOTE_TARGET_ARCH=x86_64</code> 与 Rosetta，并验证部署目标/架构校验；若 arm 队列稳定且总耗时小于 8 分钟再切换。</p>
+</div>
+
+<div class="finding good">
+  <h4><span class="id">P8</span> 打包 / 验证 / 上传阶段已比较健康，不是瓶颈</h4>
+  <div class="evidence ev">macdeployqt + DMG：arm ~32s，x86 ~24s
+Verify deployment target / codesign：arm 2s，x86 2s
+Upload artifact + Release：arm 22s，x86 20s</div>
+  <p>这些阶段合计只有约 1 分钟且两边接近，无需优先动。唯一小项：tag 上仍会上传一份 workflow artifact 再上传一份 Release 资产，
+  若想省几秒可评估合并，但收益很小，不建议现在增加复杂度。</p>
+</div>
+
+<h2><span class="num">4</span> 修改方案与预期效果</h2>
+<table>
+  <thead>
+    <tr><th>方案</th><th>具体改法</th><th>预计 x86_64 总耗时</th><th>预计 arm64 总耗时</th><th>工作量 / 风险</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><b>A. 先止血</b><br><span class="small">（推荐第一阶段）</span></td>
+      <td>x86_64 跳过 <code>ccache-action</code>（加 <code>if: matrix.arch == 'arm64'</code>）；在 <code>main</code> 预热 Qt + MuPDF 缓存</td>
+      <td class="num">~7m 43s<br><span class="small">1249−300−429−60 ≈ 460s</span></td>
+      <td class="num">~4m 09s</td>
+      <td><span class="pill p-good">低风险</span> 改动小，只需一次 main 预热运行</td>
+    </tr>
+    <tr>
+      <td><b>B. 修复 Intel ccache</b><br><span class="small">（可选第二阶段）</span></td>
+      <td>在 main 上准备/缓存预编译的 Intel ccache 二进制，恢复缓存到 x86_64 job，让编译走 ccache</td>
+      <td class="num">~5m 10s<br><span class="small">编译 ~352s → ~200s</span></td>
+      <td class="num">~4m 09s</td>
+      <td><span class="pill p-warn">中工作量</span> 需验证二进制及依赖完整性</td>
+    </tr>
+    <tr>
+      <td><b>C. 交叉编译 x86_64</b><br><span class="small">（中期评估）</span></td>
+      <td>x86_64 改在 macos-latest 上用 <code>SPEEDYNOTE_TARGET_ARCH=x86_64</code> + Rosetta 构建（脚本已支持）</td>
+      <td class="num">~5–6m<br><span class="small">取决于 arm 队列</span></td>
+      <td class="num">~4m 09s</td>
+      <td><span class="pill p-warn">中风险</span> macOS runner 排队可能 15 分钟+</td>
+    </tr>
+    <tr>
+      <td><b>D. arm64 缓存保鲜</b><br><span class="small">（顺带优化）</span></td>
+      <td>在 main 上定期刷新 ccache（当前命中的是 12-12 的旧 key）；tag 上不回存缓存</td>
+      <td class="num">—</td>
+      <td class="num">~3m 30s–4m 00s</td>
+      <td><span class="pill p-good">低风险</span> 提升 arm 命中率并减少无用缓存</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout good">
+  <strong>推荐先做 A（+ D 的“tag 不回存”）</strong>：不改变 runner 策略，不增加 Apple Silicon 队列压力，
+  只靠“预热 main 缓存 + 跳过必然超时的 Intel ccache 安装”，就能把 x86_64 从 <b>20m49s</b> 压到约 <b>7m43s</b>（减少约 13 分钟，约 63%）。
+  之后是否做 B / C 可根据新数据再决定。
+</div>
+
+<h3>建议的配置改法示意（仅示意，尚未修改代码）</h3>
+<pre># 1) x86_64 跳过 ccache 安装（P2 方案 A）
+- name: Setup ccache
+  if: matrix.arch == 'arm64'
+  uses: hendrikmuhs/ccache-action@v1
+  ...
+
+# 2) 缓存只在默认分支保存（避免 tag 重复存 400MB 且不可复用）
+- name: Restore MuPDF cache
+  id: cache-mupdf
+  uses: actions/cache/restore@v4
+  with:
+    path: macos/mupdf-build
+    key: macos-mupdf-${{ env.MUPDF_VERSION }}-${{ matrix.arch }}-min12-xcode${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('macos/build-mupdf.sh') }}
+
+- name: Save MuPDF cache (main only)
+  if: steps.cache-mupdf.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+  uses: actions/cache/save@v4
+  with:
+    path: macos/mupdf-build
+    key: ${{ steps.cache-mupdf.outputs.cache-primary-key }}
+
+# 3) 预热 main 缓存（每次 Xcode/Qt/MuPDF/脚本变更后执行一次）
+#   gh workflow run build-darwin.yml -R llzzeerr/SpeedyNote-Cloud --ref main
+# 或增加 main 分支 path 触发（不发布 Release，因为已有 startsWith(github.ref,'refs/tags/') 守卫）
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-darwin.yml'
+      - 'macos/build-mupdf.sh'
+      - 'compile-mac.sh'
+      - 'CMakeLists.txt'</pre>
+
+<h2><span class="num">5</span> 如果决定修改，建议的验证步骤</h2>
+<div class="panel">
+  <ol style="margin:0 0 0 20px;padding:0">
+    <li>先在 <code>main</code> 跑一次预热（workflow_dispatch），确认 x86_64 的 Qt / MuPDF 缓存已写入 <code>refs/heads/main</code>。</li>
+    <li>打一个 nightly tag，只观察 step 时间（不要求立刻改完所有优化）；预期 x86_64：Qt ~26s、ccache 步骤 0s（跳过）、MuPDF 跳过、总耗时 ~8 分钟内。</li>
+    <li>若要做 B：单独验证 Intel ccache 二进制在当前 <code>macos-15-intel</code> 镜像上能运行并产生命中统计，再决定是否保留。</li>
+    <li>所有改动先只跑 Linux/Windows 快速单测或直接靠 macOS 构建日志验证，仍然遵守“本地零编译”约定。</li>
+  </ol>
+</div>
+
+<footer>
+  审计报告 04 · 数据来源：GitHub Actions run 52060271338 job 160971443752 (arm64) / 160971444080 (x86_64) 完整日志与 step 时间戳、
+  Actions caches API、仓库内 <code>.github/workflows/build-darwin.yml</code>、<code>compile-mac.sh</code>、<code>macos/build-mupdf.sh</code>。
+  本报告只做审计与方案建议，尚未修改任何构建配置。
+</footer>
+
+</div>
+</body>
+</html>

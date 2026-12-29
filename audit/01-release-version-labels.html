@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>审计 01 · Release 产物版本标识缺失</title>
+<style>
+  :root {
+    --bg: #eef1f5;
+    --paper: #ffffff;
+    --ink: #16202e;
+    --muted: #5c6b7f;
+    --line: #dfe5ee;
+    --brand: #1d4ed8;
+    --brand-soft: #eef3ff;
+    --ok: #0b7a53;
+    --ok-soft: #ebf8f2;
+    --warn: #9a5b00;
+    --warn-soft: #fff6e6;
+    --danger: #b42318;
+    --danger-soft: #fdeceb;
+    --code-bg: #0d1626;
+    --code-ink: #d7e2f3;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  }
+  .wrap { max-width: 1060px; margin: 0 auto; padding: 28px 20px 80px; }
+  .hero {
+    background: linear-gradient(135deg, #0b1a33 0%, #122c55 58%, #1b3f74 100%);
+    color: #eef4ff;
+    border-radius: 18px;
+    padding: 30px 32px 26px;
+    box-shadow: 0 10px 30px rgba(13, 34, 67, .18);
+  }
+  .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: #9fc0f5; margin: 0 0 10px; }
+  .hero h1 { margin: 0 0 8px; font-size: 27px; line-height: 1.35; letter-spacing: .01em; }
+  .hero p { margin: 0; color: #c8d8f2; font-size: 14px; max-width: 820px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .chip {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.16); color: #dce8fb;
+    white-space: nowrap;
+  }
+  .chip b { font-weight: 600; color: #fff; }
+  .toc {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px; margin: 18px 0 22px;
+  }
+  .toc a {
+    display: block; text-decoration: none; color: var(--ink); background: var(--paper);
+    border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-size: 13px;
+  }
+  .toc a:hover { border-color: #b9c9e8; background: #f7faff; }
+  .toc a span { color: var(--brand); font-weight: 700; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  section.card {
+    background: var(--paper); border: 1px solid var(--line); border-radius: 16px;
+    padding: 24px 26px; margin: 16px 0; box-shadow: 0 2px 10px rgba(20, 40, 70, .04);
+  }
+  h2 { font-size: 20px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  h2 .num {
+    display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+    background: var(--brand-soft); color: var(--brand); font-size: 13px; font-weight: 700; flex: none;
+  }
+  h3 { font-size: 16px; margin: 22px 0 8px; }
+  h4 { font-size: 14px; margin: 16px 0 6px; color: #283548; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  strong { font-weight: 650; }
+  code { font-family: var(--mono); font-size: .9em; background: #f1f4f9; border: 1px solid #e1e7f0; border-radius: 5px; padding: 1px 5px; color: #1d2c44; }
+  pre {
+    background: var(--code-bg); color: var(--code-ink); border-radius: 12px; padding: 14px 16px;
+    overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; margin: 10px 0 14px;
+    border: 1px solid #1b2940;
+  }
+  pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; }
+  pre .c { color: #8197b8; }
+  pre .g { color: #7ee2a8; }
+  pre .r { color: #ff9d94; }
+  pre .y { color: #ffd479; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0 16px; font-size: 13px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f6f8fb; font-weight: 650; color: #2b3a50; white-space: nowrap; }
+  td code { white-space: nowrap; font-size: 12px; }
+  .table-scroll { overflow-x: auto; border-radius: 10px; }
+  .callout { border-radius: 12px; padding: 13px 16px; margin: 12px 0; border: 1px solid var(--line); background: #f8fafc; }
+  .callout .label { font-weight: 700; font-size: 12px; letter-spacing: .06em; display: block; margin-bottom: 4px; }
+  .callout.info { background: var(--brand-soft); border-color: #d4e1fb; }
+  .callout.info .label { color: var(--brand); }
+  .callout.ok { background: var(--ok-soft); border-color: #c7ead9; }
+  .callout.ok .label { color: var(--ok); }
+  .callout.warn { background: var(--warn-soft); border-color: #f3dfb7; }
+  .callout.warn .label { color: var(--warn); }
+  .callout.danger { background: var(--danger-soft); border-color: #f4cdc8; }
+  .callout.danger .label { color: var(--danger); }
+  .pill { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; }
+  .pill.no { background: var(--danger-soft); color: var(--danger); border-color: #f0c5bf; }
+  .pill.yes { background: var(--ok-soft); color: var(--ok); border-color: #bfe5d4; }
+  .pill.mid { background: var(--warn-soft); color: var(--warn); border-color: #eed6a8; }
+  .pill.rec { background: var(--brand-soft); color: var(--brand); border-color: #c8d8f8; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .mini { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: #fbfcfe; }
+  .mini h4 { margin-top: 0; }
+  .kv { display: grid; grid-template-columns: 128px 1fr; gap: 4px 12px; font-size: 13.5px; margin: 8px 0; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; }
+  .flow { background: #fbfcfe; border: 1px solid var(--line); border-radius: 12px; padding: 14px; overflow-x: auto; }
+  .flow svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+  .footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 28px; line-height: 1.8; }
+  .small { font-size: 12.5px; color: var(--muted); }
+  .mt0 { margin-top: 0; }
+  .nowrap { white-space: nowrap; }
+  @media (max-width: 700px) {
+    .hero { padding: 22px 18px; }
+    .hero h1 { font-size: 22px; }
+    section.card { padding: 18px 14px; }
+    .kv { grid-template-columns: 100px 1fr; }
+  }
+  @media print {
+    body { background: #fff; }
+    .wrap { max-width: none; padding: 0; }
+    section.card { box-shadow: none; break-inside: avoid; }
+    .hero { box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">SpeedyNote · 审计报告 01 / 03</p>
+    <h1>Release 产物版本标识缺失</h1>
+    <p>为什么 Nightly 的 IPA、APK、DEB、RPM、EXE、DMG 文件名里都只有 1.6.3，看不到 nightly 通道与构建号；下载、安装、包管理器和应用内各自能看到什么，以及可选修复方案。</p>
+    <div class="chips">
+      <span class="chip">代码基线 <b>66a69b5</b>（v59 / nightly-20261227-4）</span>
+      <span class="chip">分支 <b>feat/ui-font-and-text-modes</b></span>
+      <span class="chip">审计日期 <b>2026-12-27</b></span>
+      <span class="chip">状态 <b>仅审计，未改代码</b></span>
+    </div>
+  </header>
+
+  <nav class="toc">
+    <a href="#s1"><span>01</span>结论与现状</a>
+    <a href="#s2"><span>02</span>根因与证据链</a>
+    <a href="#s3"><span>03</span>包内版本与安装后可见性</a>
+    <a href="#s4"><span>04</span>应用内 / CLI / 网页</a>
+    <a href="#s5"><span>05</span>候选方案对比</a>
+    <a href="#s6"><span>06</span>推荐与验证</a>
+    <a href="#s7"><span>07</span>需要你拍板</a>
+  </nav>
+
+  <div class="callout info">
+    <span class="label">先看这里</span>
+    <strong>这不是 IPA 单独的问题，而是 5 个发布工作流共有的命名规则只识别 stable tag。</strong>
+    Nightly tag（如 <code>nightly-20261227-4</code>）不以 <code>v1.6.3</code> 开头，所有平台重命名步骤里的 <code>SUFFIX</code> 都为空，随后 <code>exit 0</code> 直接跳过重命名，于是全部 11 个 Nightly 资产只保留了基础版本号 <code>1.6.3</code>。Stable 资产有 <code>-v54</code>，仅仅因为 stable tag 形如 <code>v1.6.3-v54</code>。
+  </div>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s1">
+    <h2><span class="num">01</span>结论与现状</h2>
+
+    <h3>1.1 Nightly #4 与 Stable v54 的资产名对照</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>平台 / 产物</th>
+            <th>Nightly #4 现状（<code>nightly-20261227-4</code>）</th>
+            <th>Stable 对照（<code>v1.6.3-v54</code>）</th>
+            <th>含构建标识？</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>iPadOS · IPA</td><td><code>SpeedyNote_1.6.3.ipa</code></td><td><code>SpeedyNote_1.6.3-v54.ipa</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>iPadOS · DEB</td><td><code>SpeedyNote_1.6.3_iphoneos-arm64.deb</code></td><td><code>SpeedyNote_1.6.3-v54_iphoneos-arm64.deb</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>macOS · arm64 DMG</td><td><code>SpeedyNote_v1.6.3_macOS_arm64.dmg</code></td><td><code>SpeedyNote_v1.6.3-v54_macOS_arm64.dmg</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>macOS · x86_64 DMG</td><td><code>SpeedyNote_v1.6.3_macOS_x86_64.dmg</code></td><td><code>SpeedyNote_v1.6.3-v54_macOS_x86_64.dmg</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>Android · arm64 APK</td><td><code>SpeedyNote-1.6.3-arm64.apk</code></td><td><code>SpeedyNote-1.6.3-v54-arm64.apk</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>Android · arm32 APK</td><td><code>SpeedyNote-1.6.3-arm32.apk</code></td><td><code>SpeedyNote-1.6.3-v54-arm32.apk</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>Linux · amd64 DEB</td><td><code>speedynote_1.6.3-1_amd64.deb</code></td><td><code>speedynote_1.6.3-v54-1_amd64.deb</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>Linux · arm64 DEB</td><td><code>speedynote_1.6.3-1_arm64.deb</code></td><td><code>speedynote_1.6.3-v54-1_arm64.deb</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>Linux · x86_64 RPM</td><td><code>speedynote-1.6.3-1.fc45.x86_64.rpm</code></td><td><code>speedynote-1.6.3-v54-1.fc45.x86_64.rpm</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>Windows · amd64 EXE</td><td><code>SpeedyNoteInstaller_1.6.3_amd64.exe</code></td><td><code>SpeedyNoteInstaller_1.6.3-v54_amd64.exe</code></td><td><span class="pill no">否</span></td></tr>
+          <tr><td>Windows · arm64 EXE</td><td><code>SpeedyNoteInstaller_1.6.3_arm64.exe</code></td><td><code>SpeedyNoteInstaller_1.6.3-v54_arm64.exe</code></td><td><span class="pill no">否</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small">对照数据来自当前两个 release 的 manifest（<code>docs/nightly.json</code>、<code>docs/latest.json</code>）与 release 资产列表。Nightly #4 共 11 个资产，11 个全部缺少 nightly 构建标识。</p>
+
+    <h3>1.2 用户下载后实际“看到”的版本</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>观察位置</th><th>Nightly 当前显示</th><th>Stable 当前显示</th><th>能否区分？</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>浏览器保存的文件名 / Release 资产名</td><td><code>SpeedyNote_1.6.3.ipa</code></td><td><code>SpeedyNote_1.6.3-v54.ipa</code></td><td><span class="pill no">Nightly 不能</span></td></tr>
+          <tr><td>GitHub Release 页面 tag</td><td><code>nightly-20261227-4</code></td><td><code>v1.6.3-v54</code></td><td><span class="pill yes">能</span></td></tr>
+          <tr><td>项目网页卡片（版本 tag 行）</td><td><code>nightly-20261227-4</code></td><td><code>v1.6.3-v54</code></td><td><span class="pill yes">能</span></td></tr>
+          <tr><td>Sideloadly / SideStore / TrollStore 显示的包版本</td><td>1.6.3</td><td>1.6.3</td><td><span class="pill no">不能（Info.plist 只有 1.6.3）</span></td></tr>
+          <tr><td>iPad 应用内“关于”</td><td><code>Version 1.6.3nightly-20261227-4</code>（拼接缺陷）</td><td><code>Version 1.6.3-v54</code></td><td><span class="pill mid">勉强能，但 nightly 少了分隔符</span></td></tr>
+          <tr><td>Sileo（iPadOS DEB）</td><td>1.6.3</td><td>1.6.3</td><td><span class="pill no">不能</span></td></tr>
+          <tr><td>CLI <code>--version</code></td><td><code>SpeedyNote 1.6.3</code></td><td><code>SpeedyNote 1.6.3</code></td><td><span class="pill no">不能</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s2">
+    <h2><span class="num">02</span>根因与证据链</h2>
+
+    <h3>2.1 所有平台共用的后缀判断只认 stable tag</h3>
+    <p>以 iOS 工作流为例（<code>.github/workflows/build-ios.yml</code> 第 316–330 行左右）：</p>
+    <pre><code><span class="c"># 所有平台重命名步骤的同一结构</span>
+VERSION="${{ steps.version.outputs.version }}"          <span class="c"># 来自 CMakeLists 的 1.6.3</span>
+SUFFIX=""
+<span class="y">if [[ "${GITHUB_REF_NAME}" == v${VERSION}* ]]; then</span>   <span class="c"># 只有 v1.6.3* 才进来</span>
+  SUFFIX="${GITHUB_REF_NAME#v${VERSION}}"
+fi
+<span class="r">[[ -n "$SUFFIX" ]] || exit 0</span>                     <span class="c"># nightly-* → SUFFIX 为空 → 直接跳过</span>
+for f in ios/dist/SpeedyNote_*.ipa ios/dist/SpeedyNote_*.deb; do
+  mv "$f" "${f/${VERSION}/${VERSION}${SUFFIX}}"
+done</code></pre>
+
+    <div class="flow">
+      <svg viewBox="0 0 960 176" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Nightly 与 stable tag 在重命名步骤中的不同走向">
+        <defs>
+          <marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,0 L8,4 L0,8 z" fill="#7b8da6"/>
+          </marker>
+          <style>
+            .t { font: 13px -apple-system, "PingFang SC", sans-serif; fill: #1d2b3e; }
+            .ts { font: 11.5px -apple-system, "PingFang SC", sans-serif; fill: #62728a; }
+            .tb { font: 600 13px -apple-system, "PingFang SC", sans-serif; fill: #1d2b3e; }
+            .box { rx: 10; ry: 10; stroke-width: 1.2; }
+            .line { stroke: #7b8da6; stroke-width: 1.4; fill: none; marker-end: url(#ar); }
+          </style>
+        </defs>
+        <rect x="8" y="20" width="150" height="52" class="box" fill="#eef3ff" stroke="#b7cbf3"/>
+        <text x="83" y="42" text-anchor="middle" class="tb">nightly-20261227-4</text>
+        <text x="83" y="59" text-anchor="middle" class="ts">tag（Nightly）</text>
+
+        <rect x="8" y="104" width="150" height="52" class="box" fill="#ebf8f2" stroke="#b9e4d0"/>
+        <text x="83" y="126" text-anchor="middle" class="tb">v1.6.3-v54</text>
+        <text x="83" y="143" text-anchor="middle" class="ts">tag（Stable）</text>
+
+        <rect x="238" y="20" width="206" height="52" class="box" fill="#fff6e6" stroke="#eed6a8"/>
+        <text x="341" y="42" text-anchor="middle" class="t">== v1.6.3* ？</text>
+        <text x="341" y="59" text-anchor="middle" class="t" fill="#b42318">不匹配（否）</text>
+
+        <rect x="238" y="104" width="206" height="52" class="box" fill="#ebf8f2" stroke="#b9e4d0"/>
+        <text x="341" y="126" text-anchor="middle" class="t">== v1.6.3* ？</text>
+        <text x="341" y="143" text-anchor="middle" class="t" fill="#0b7a53">匹配（是）</text>
+
+        <rect x="524" y="20" width="188" height="52" class="box" fill="#fdeceb" stroke="#f0c5bf"/>
+        <text x="618" y="42" text-anchor="middle" class="t">SUFFIX = ""</text>
+        <text x="618" y="59" text-anchor="middle" class="t" fill="#b42318">[[ -n ]] || exit 0</text>
+
+        <rect x="524" y="104" width="188" height="52" class="box" fill="#ebf8f2" stroke="#b9e4d0"/>
+        <text x="618" y="126" text-anchor="middle" class="t">SUFFIX = "-v54"</text>
+        <text x="618" y="143" text-anchor="middle" class="t" fill="#0b7a53">继续 rename</text>
+
+        <rect x="780" y="20" width="170" height="52" class="box" fill="#fdeceb" stroke="#f0c5bf"/>
+        <text x="865" y="42" text-anchor="middle" class="tb">保留原文件名</text>
+        <text x="865" y="59" text-anchor="middle" class="ts">SpeedyNote_1.6.3.ipa</text>
+
+        <rect x="780" y="104" width="170" height="52" class="box" fill="#ebf8f2" stroke="#b9e4d0"/>
+        <text x="865" y="126" text-anchor="middle" class="tb">追加后缀</text>
+        <text x="865" y="143" text-anchor="middle" class="ts">SpeedyNote_1.6.3-v54.ipa</text>
+
+        <path class="line" d="M158,46 L238,46"/>
+        <path class="line" d="M158,130 L238,130"/>
+        <path class="line" d="M444,46 L524,46"/>
+        <path class="line" d="M444,130 L524,130"/>
+        <path class="line" d="M712,46 L780,46"/>
+        <path class="line" d="M712,130 L780,130"/>
+      </svg>
+    </div>
+
+    <p>同样的判断在多处重复出现，每一处都只认 <code>v${VERSION}*</code>：</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>工作流</th><th>判断条件位置</th><th>影响产物</th></tr></thead>
+        <tbody>
+          <tr><td><code>.github/workflows/build-ios.yml</code></td><td>第 322 行（重命名步骤 316 起）</td><td>IPA、iPhoneOS DEB</td></tr>
+          <tr><td><code>.github/workflows/build-darwin.yml</code></td><td>第 390 行（重命名步骤 383 起）</td><td>macOS arm64 / x86_64 DMG</td></tr>
+          <tr><td><code>.github/workflows/build-android.yml</code></td><td>第 137 行（打包前计算，183 行命名）</td><td>APK</td></tr>
+          <tr><td><code>.github/workflows/build-linux.yml</code></td><td>第 245、450、528 行（DEB amd64、DEB arm64、RPM 三处）</td><td>Linux DEB / RPM</td></tr>
+          <tr><td><code>.github/workflows/build-windows.yml</code></td><td>第 299、597 行（<code>StartsWith("v$version")</code>，amd64 / arm64 两处）</td><td>Windows 安装器 EXE</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2.2 基础版本号 1.6.3 的唯一来源</h3>
+    <p><code>CMakeLists.txt</code> 第 4 行：</p>
+    <pre><code>project(SpeedyNote VERSION 1.6.3 LANGUAGES C CXX)</code></pre>
+    <p>所有打包脚本和 workflow 都从这一行提取 <code>VERSION=1.6.3</code>，与 git tag / 分支 / 构建号无关。所以只要后缀步骤没有生效，所有产物都会是 <code>1.6.3</code>。这也解释了用户感觉“只有原先主分支的 1.6.3”。</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s3">
+    <h2><span class="num">03</span>包内版本与安装后可见性（不只是文件名）</h2>
+
+    <p>就算把文件名改对了，<strong>包内部记录的版本字段</strong>目前也都是 <code>1.6.3</code>。下表是逐平台核对结果：</p>
+
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>平台</th><th>位置 / 生成方式</th><th>Nightly 实际值</th><th>后果</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>iPadOS IPA</td>
+            <td><code>ios/Info.plist</code>：<code>CFBundleShortVersionString</code> 与 <code>CFBundleVersion</code> 用 <code>$(MARKETING_VERSION)</code> / <code>$(CURRENT_PROJECT_VERSION)</code>；<code>CMakeLists.txt</code> 1293–1298 行把两者都设为 <code>1.6.3</code></td>
+            <td>1.6.3 / 1.6.3</td>
+            <td>Sideloadly / SideStore / TrollStore 显示 1.6.3；设备“设置”里的应用版本也是 1.6.3；无法分辨 stable / nightly / 哪次构建</td>
+          </tr>
+          <tr>
+            <td>iPadOS DEB</td>
+            <td><code>ios/build-deb.sh</code> 第 102 行 <code>Version: ${VERSION}</code>（VERSION 取自 CMakeLists）</td>
+            <td>1.6.3</td>
+            <td>Sileo / dpkg 认为与任何其他 1.6.3 包相同版本；同名版本覆盖行为不确定</td>
+          </tr>
+          <tr>
+            <td>macOS DMG / App</td>
+            <td><code>compile-mac.sh</code> 第 458–461 行：<code>CFBundleVersion</code> 与 <code>CFBundleShortVersionString</code> 都写 <code>${version}</code>（= 1.6.3）</td>
+            <td>1.6.3 / 1.6.3</td>
+            <td>Finder“显示简介”和系统报告只显示 1.6.3；仅 DMG 文件名（stable 时）有 -v54</td>
+          </tr>
+          <tr>
+            <td>Android APK</td>
+            <td><code>android/app-resources/AndroidManifest.xml.in</code> 第 5 行 <code>versionName="@PROJECT_VERSION@"</code>；CMakeLists 1253–1254 行 <code>versionCode = 1×1000000 + 6×10000 + 3×100 + offset</code></td>
+            <td>versionName=1.6.3；versionCode 1,060,304（nightly 尾号 4）</td>
+            <td>安装器/系统设置显示 1.6.3；versionCode 虽然能区分（内部），但用户看不到</td>
+          </tr>
+          <tr>
+            <td>Linux DEB</td>
+            <td><code>build-package.sh</code> 第 717 行 <code>Version: $PKGVER-$PKGREL</code>（PKGVER 取自 CMakeLists）</td>
+            <td>1.6.3-1</td>
+            <td>dpkg / apt 看到的版本恒为 1.6.3-1；stable 的 <code>-v54</code> 也只改文件名、未改包内 Version</td>
+          </tr>
+          <tr>
+            <td>Linux RPM</td>
+            <td><code>build-package.sh</code> 第 866 行 <code>Version: $PKGVER</code></td>
+            <td>1.6.3</td>
+            <td>rpm 查询到的 Version 恒为 1.6.3；包管理器无法分辨通道/构建</td>
+          </tr>
+          <tr>
+            <td>Windows EXE</td>
+            <td><code>packaging.iss.in</code> 第 3 行 <code>MyAppVersion "@PROJECT_VERSION@"</code>，第 8 行 <code>AppVersion</code>；<code>app_icon.rc.in</code> 第 10–30 行 <code>FILEVERSION/PRODUCTVERSION 1.6.3.0</code></td>
+            <td>AppVersion / 文件版本 1.6.3</td>
+            <td>“应用和功能”里显示 1.6.3；文件属性“详细信息”里 Product version 1.6.3.0</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <span class="label">已有不一致</span>
+      Stable 的 <code>-v54</code> 目前只存在于<strong>文件名</strong>：连 stable 的 DEB/DEB-iOS/APK/EXE 包内版本也仍是 <code>1.6.3</code>。所以“包内版本带构建标签”并不是 Nightly 专属修复，而是整个发布链本来就缺失的一层；Nightly 只是暴露得最明显。
+    </div>
+
+    <h3>3.1 Android versionCode 的现状（供参照）</h3>
+    <p><code>build-android.yml</code> 已从 tag 末尾数字推导 <code>VERSION_CODE_OFFSET</code>：<code>nightly-20261227-4</code> → offset 4 → versionCode 1,060,304；<code>v1.6.3-v54</code> → offset 54 → versionCode 1,060,354。也就是说 Android 的包管理器层面能区分构建（虽然规则只在 tag 末尾是数字且可能跨版本碰撞），但 <code>versionName</code> 没带构造标识，用户界面仍然只显示 1.6.3。</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s4">
+    <h2><span class="num">04</span>应用内 / CLI / 网页能看到什么</h2>
+
+    <h3>4.1 <code>APP_BUILD</code>：目前唯一能区分构建的机制，但有一个拼接缺陷</h3>
+    <p>各发布 workflow 顶层都设置了：</p>
+    <pre><code><span class="c"># .github/workflows/build-*.yml 第 15–17 行附近</span>
+SPEEDYNOTE_BUILD_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}</code></pre>
+    <p>CMake 端（<code>CMakeLists.txt</code> 第 1433–1449 行）：</p>
+    <pre><code>string(REGEX REPLACE "^v?${PROJECT_VERSION}" "" SPEEDYNOTE_BUILD_NAME
+                     "${SPEEDYNOTE_BUILD_NAME}")
+target_compile_definitions(speedynote PRIVATE
+    APP_VERSION="${PROJECT_VERSION}"
+    APP_BUILD="${SPEEDYNOTE_BUILD_NAME}"
+)</code></pre>
+    <p>推导结果：</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>输入 tag</th><th><code>APP_VERSION</code></th><th><code>APP_BUILD</code></th><th>About 实际渲染（<code>tr("Version %1%2")</code>）</th></tr></thead>
+        <tbody>
+          <tr><td><code>v1.6.3-v54</code></td><td>1.6.3</td><td><code>-v54</code></td><td><code>Version 1.6.3-v54</code> <span class="pill yes">正常</span></td></tr>
+          <tr><td><code>nightly-20261227-4</code></td><td>1.6.3</td><td><code>nightly-20261227-4</code>（未匹配 <code>^v?1.6.3</code>，原样保留）</td><td><code>Version 1.6.3nightly-20261227-4</code> <span class="pill no">粘连，少分隔符</span></td></tr>
+          <tr><td>分支直接构建（非 tag）</td><td>1.6.3</td><td>空</td><td><code>Version 1.6.3</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>使用位置：<code>ControlPanelDialog.cpp</code> 第 2002–2004 行（控制面板 → 关于，各平台通用）与 <code>source/macos/AboutDialog.cpp</code> 第 58–60 行（macOS 独立关于窗口）。因此 iPad 应用内 About 现在能看到 Nightly 的 tag，但显示为 <code>1.6.3nightly-...</code>，没有连字符。</p>
+
+    <h3>4.2 CLI <code>--version</code></h3>
+    <p><code>source/cli/CliParser.cpp</code> 第 471 行只输出 <code>APP_VERSION</code>（<code>SpeedyNote 1.6.3</code>），不包含 <code>APP_BUILD</code>；CLI 无法区分 stable 与 nightly。</p>
+
+    <h3>4.3 网页与 manifest</h3>
+    <ul>
+      <li><code>.github/workflows/publish-latest-json.yml</code> 直接列出 release 的 <code>.assets[].name</code>，资产改名后 manifest 会自动反映新文件名。</li>
+      <li><code>docs/index.html</code> 的卡片头部显示 <code>info.tag</code>（Nightly 卡片已经显示 <code>nightly-20261227-4</code>），每个平台链接下面显示匹配到的资产名（约 343–347 行），所以文件名改对后网页也会直接显示带 nightly 的名字。</li>
+      <li><code>docs/index.html</code> 的 <code>pick()</code>（约 200–234 行）靠后缀与关键字匹配：<code>.ipa</code>、<code>.deb</code> 且含 <code>amd64</code>、<code>.dmg</code> 且含 <code>arm64</code>/<code>x86_64</code>、<code>.exe</code> 且含 <code>amd64</code>/<code>arm64</code>、<code>.apk</code> 且含 <code>arm64</code>、<code>.rpm</code>。给文件名追加 <code>-nightly-...</code> 后缀<strong>不会破坏</strong>这些匹配（都是 <code>endsWith</code> + <code>includes</code>）。</li>
+    </ul>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s5">
+    <h2><span class="num">05</span>候选方案对比</h2>
+
+    <h3>5.1 文件名命名规则</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>方案</th><th>规则</th><th>Nightly IPA 示例</th><th>Stable 示例</th><th>评价</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>A（推荐）</strong></td>
+            <td><code>v${VERSION}*</code> → 取 <code>${GITHUB_REF_NAME#v${VERSION}}</code>（维持现状）；否则 → <code>-${GITHUB_REF_NAME}</code>（整个 tag）</td>
+            <td><code>SpeedyNote_1.6.3-nightly-20261227-4.ipa</code></td>
+            <td><code>SpeedyNote_1.6.3-v54.ipa</code>（不变）</td>
+            <td><span class="pill rec">改动最小</span> 不改稳定版既有命名；所有 Nightly 资产自带通道+日期+序号；旧 Nightly 链接会变（Nightly 本就滚动）</td>
+          </tr>
+          <tr>
+            <td><strong>B</strong></td>
+            <td>显式通道：stable → <code>-stable-${tag#v${VERSION}}</code>；nightly → <code>-nightly-...</code></td>
+            <td><code>SpeedyNote_1.6.3-nightly-20261227-4.ipa</code></td>
+            <td><code>SpeedyNote_1.6.3-stable-v54.ipa</code></td>
+            <td>最直观；但改变稳定版文件名，旧稳定下载链接全部失效，需要你确认是否接受</td>
+          </tr>
+          <tr>
+            <td>C</td>
+            <td>SemVer pre-release 风格：<code>1.6.3-nightly.20261227.4</code> / <code>1.6.3-stable.54</code></td>
+            <td><code>SpeedyNote_1.6.3-nightly.20261227.4.ipa</code></td>
+            <td><code>SpeedyNote_1.6.3-stable.54.ipa</code></td>
+            <td>最规范，但文件名规则/网页匹配/包版本字段都要一起调整，改动最大；偏好规范可考虑</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>方案 A 下 11 个 Nightly 资产的完整示例：</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>平台</th><th>Nightly 新文件名（方案 A）</th></tr></thead>
+        <tbody>
+          <tr><td>iPadOS IPA</td><td><code>SpeedyNote_1.6.3-nightly-20261227-4.ipa</code></td></tr>
+          <tr><td>iPadOS DEB</td><td><code>SpeedyNote_1.6.3-nightly-20261227-4_iphoneos-arm64.deb</code></td></tr>
+          <tr><td>macOS arm64 DMG</td><td><code>SpeedyNote_v1.6.3-nightly-20261227-4_macOS_arm64.dmg</code></td></tr>
+          <tr><td>macOS x86_64 DMG</td><td><code>SpeedyNote_v1.6.3-nightly-20261227-4_macOS_x86_64.dmg</code></td></tr>
+          <tr><td>Android arm64 APK</td><td><code>SpeedyNote-1.6.3-nightly-20261227-4-arm64.apk</code></td></tr>
+          <tr><td>Android arm32 APK</td><td><code>SpeedyNote-1.6.3-nightly-20261227-4-arm32.apk</code></td></tr>
+          <tr><td>Linux amd64 DEB</td><td><code>speedynote_1.6.3-nightly-20261227-4-1_amd64.deb</code></td></tr>
+          <tr><td>Linux arm64 DEB</td><td><code>speedynote_1.6.3-nightly-20261227-4-1_arm64.deb</code></td></tr>
+          <tr><td>Linux x86_64 RPM</td><td><code>speedynote-1.6.3-nightly-20261227-4-1.fc45.x86_64.rpm</code></td></tr>
+          <tr><td>Windows amd64 EXE</td><td><code>SpeedyNoteInstaller_1.6.3-nightly-20261227-4_amd64.exe</code></td></tr>
+          <tr><td>Windows arm64 EXE</td><td><code>SpeedyNoteInstaller_1.6.3-nightly-20261227-4_arm64.exe</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small">注：现有重命名代码用字符串替换 <code>${f/${VERSION}/${VERSION}${SUFFIX}}</code>，会自动把文件名中第一个出现的 <code>1.6.3</code> 换为 <code>1.6.3-nightly-20261227-4</code>，与上表一致。Debian 文件名里 <code>1.6.3-nightly-20261227-4-1</code> 的包内 Version 若不同步修改，仍会出现“文件名与包内版本不一致”，见 5.2。</p>
+
+    <h3>5.2 包内版本 / 安装后显示（可与文件名分开采纳）</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>优先级</th><th>改动点</th><th>建议写法</th><th>说明 / 风险</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><span class="pill rec">P0</span></td>
+            <td>iOS <code>Info.plist</code>（iPad 用户要求）</td>
+            <td><code>CFBundleShortVersionString</code> 写 <code>1.6.3-nightly-20261227-4</code> 或保留 <code>1.6.3</code> + 自定义 <code>SpeedyNoteBuild</code> 键；<code>CFBundleVersion</code> 保持数字（如 <code>1.6.3</code> 或递增 build 号）</td>
+            <td>当前是 ad-hoc/TrollStore/SideStore 分发，<code>CFBundleShortVersionString</code> 带非纯数字可被 Sideloadly / SideStore / 系统设置显示；若将来要上 App Store/TestFlight 会因格式不合规被拒（需届时再分开处理）。<code>CFBundleVersion</code> 必须为数字格式，不能塞 <code>nightly</code> 字符串。</td>
+          </tr>
+          <tr>
+            <td><span class="pill rec">P0</span></td>
+            <td>iPadOS DEB <code>control Version</code></td>
+            <td><code>1.6.3+nightly-20261227-4</code>（比同版本 stable 新）或 <code>1.6.3~nightly-20261227-4</code>（比 stable 旧）</td>
+            <td>Sileo/dpkg 才能区分；<code>+</code>/<code>~</code> 语义需你先定（见 07 节第 3 问）。</td>
+          </tr>
+          <tr>
+            <td><span class="pill rec">P0</span></td>
+            <td>应用内 About 拼接缺陷 + CLI</td>
+            <td>CMake 生成 <code>APP_BUILD</code> 时，若结果非空且不以 <code>-</code> 开头补 <code>-</code>；或 UI 改为 <code>Version 1.6.3 (nightly-20261227-4)</code>。CLI <code>--version</code> 追加 <code>APP_BUILD</code></td>
+            <td>低风险小改；修完 About 显示为 <code>Version 1.6.3-nightly-20261227-4</code>；CLI 输出 <code>SpeedyNote 1.6.3-nightly-20261227-4</code>。</td>
+          </tr>
+          <tr>
+            <td><span class="pill mid">P1</span></td>
+            <td>Android <code>AndroidManifest</code> <code>versionName</code></td>
+            <td><code>"1.6.3-nightly-20261227-4"</code>（CMake 传入；不能含空格等非法字符）；<code>versionCode</code> 保持现有 offset 规则</td>
+            <td>系统设置里能直接看到；versionName 官方没有格式强校验。</td>
+          </tr>
+          <tr>
+            <td><span class="pill mid">P1</span></td>
+            <td>Linux DEB / RPM 的 Version</td>
+            <td>DEB：<code>1.6.3+nightly-20261227-4-1</code> 或 <code>~</code> 版本；RPM：<code>Version</code>/<code>Release</code> 带构建标识</td>
+            <td>要检查 <code>build-package.sh</code> 里 DEB control、RPM spec 的字段；同时修掉 stable <code>-v54</code> 只因文件名不同步的问题（可选）。</td>
+          </tr>
+          <tr>
+            <td><span class="pill mid">P1</span></td>
+            <td>macOS <code>Info.plist</code></td>
+            <td><code>CFBundleShortVersionString</code> 带构建标签（同 iOSad-hoc 权衡），或仅在 DMG 文件名体现</td>
+            <td>macOS 无 App Store 分发；改短版本字符串即可在 Finder/关于显示；风险低。</td>
+          </tr>
+          <tr>
+            <td><span class="pill mid">P2</span></td>
+            <td>Windows 安装器 / EXE 资源</td>
+            <td>Inno <code>AppVersion</code> 写 <code>1.6.3-nightly-...</code>；<code>FILEVERSION</code> 用 4 段数字，第 4 段可放小 build 号</td>
+            <td>Windows 文件版本的每段是 16 位（最大 65535），不要直接把 2026122704 放进去；<code>AppVersion</code> 可字符串。</td>
+          </tr>
+          <tr>
+            <td><span class="pill mid">P2</span></td>
+            <td>统一后缀计算，去掉 5 份复制粘贴</td>
+            <td>在 workflow 顶层或公共脚本里统一计算 <code>SPEEDYNOTE_BUILD_SUFFIX</code>，各平台只消费结果</td>
+            <td>这次的问题根源正是同一逻辑复制了 5+ 份且每份都只处理 stable；统一后不再漏平台。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s6">
+    <h2><span class="num">06</span>推荐路线与验证</h2>
+
+    <div class="grid2">
+      <div class="mini">
+        <h4>建议先落的最小组合（满足你的原话）</h4>
+        <ol>
+          <li><strong>文件名（方案 A）</strong>：改 5 个 workflow 的后缀判断，条件改为「匹配 <code>v1.6.3*</code> 取其后缀，否则使用 <code>-${GITHUB_REF_NAME}</code>」。全部 11 个 Nightly 资产带 <code>-nightly-...</code>。</li>
+          <li><strong>iPad 可见性</strong>：IPA 的 <code>Info.plist</code> 版本带上构建标签（或至少补一个显式的 build 展示键），并修 iOS DEB 的 <code>Version</code>；同步修 About 分隔符（<code>1.6.3nightly-...</code> → <code>1.6.3-nightly-...</code>）。</li>
+          <li>其他平台包内版本作为第二批，按你意愿再推进。</li>
+        </ol>
+      </div>
+      <div class="mini">
+        <h4>改动涉及的文件（预估）</h4>
+        <ul>
+          <li><code>.github/workflows/build-ios.yml</code>（316–330 行附近）</li>
+          <li><code>build-darwin.yml</code>（383–400）、<code>build-android.yml</code>（135–183）、<code>build-linux.yml</code>（236–251 / 441–456 / 519–534）、<code>build-windows.yml</code>（292–305 / 590–603）</li>
+          <li><code>CMakeLists.txt</code>（iOS/macOS bundle 版本属性、<code>APP_BUILD</code> 推导）</li>
+          <li><code>ios/build-ipa.sh</code>、<code>ios/build-deb.sh</code>，以及可选的 <code>compile-mac.sh</code> / <code>android/app-resources/AndroidManifest.xml.in</code> / <code>packaging.iss.in</code> / <code>build-package.sh</code></li>
+          <li><code>CMakeLists.txt</code> 的 <code>APP_BUILD</code> + <code>ControlPanelDialog.cpp</code> / <code>cli/CliParser.cpp</code>（展示）</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3>验证清单（待你同意改代码后，用 GitHub Actions 验证）</h3>
+    <ol>
+      <li>打下一个 nightly tag → 确认 release 的 11 个资产名全部包含 <code>-nightly-next-tag</code>（用 <code>gh release view --json assets</code> 核对）。</li>
+      <li>下载 IPA，解压 <code>Payload/SpeedyNote.app/Info.plist</code>，确认 <code>CFBundleShortVersionString</code> / <code>CFBundleVersion</code> 的展示符合预期（可离线用 plistlib 校验）。</li>
+      <li>iPadOS DEB：<code>dpkg-deb -I</code> 看 <code>Version</code>；Sileo 中显示的版本是否可区分。</li>
+      <li>APK：<code>aapt2 dump badging</code>（或解包 AndroidManifest）看 <code>versionName</code>；Linux DEB/RPM 用 <code>dpkg-deb -I</code> / <code>rpm -qp --qf '%{VERSION}-%{RELEASE}'</code>。</li>
+      <li>Windows 安装器：属性面板 / “应用和功能” 显示。</li>
+      <li>再发一次 stable <code>v1.6.3-vNN</code> 回归：文件名保持 <code>-vNN</code>（或按你选的方案 B），<code>latest.json</code> 和网页选择不受影响；<code>docs/index.html</code> 的 <code>pick()</code> 正确选出各平台 arm64/x86_64/amd64 链接；Nightly 卡片显示正常。</li>
+      <li>在 iPad 上安装后：Sideloadly / SideStore 版本显示、设置中的应用版本、应用内 About、CLI <code>--version</code> 四处一致。</li>
+    </ol>
+
+    <div class="callout ok">
+      <span class="label">明确不需要改的东西</span>
+      网页 <code>docs/index.html</code> 的 <code>pick()</code> 与 manifest 工作流不需要为了加后缀而改——它按后缀/关键字匹配，追加 <code>-nightly-...</code> 完全兼容；<code>docs/nightly.json</code> 会在下次构建收尾后自动带新名字。旧 Nightly 下载直链会因改名失效（页面/清单每次都会给新链接），稳定版若采用方案 A 不受影响。
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s7">
+    <h2><span class="num">07</span>需要你拍板</h2>
+    <ol>
+      <li><strong>Stable 文件名是否保持现状？</strong> 方案 A：保持 <code>1.6.3-v54</code>，只让 Nightly 变成 <code>1.6.3-nightly-20261227-4</code>（推荐，不动稳定版旧链接）；方案 B：Stable 也显式写成 <code>1.6.3-stable-v54</code>。</li>
+      <li><strong>改动范围只要文件名，还是连包内元数据/安装后显示一起改？</strong> 我的建议：至少文件名（方案 A）+ iOS <code>Info.plist</code> + iOS DEB <code>Version</code> + About 拼接修复；其余平台按第二批。</li>
+      <li><strong>Linux / iPadOS DEB 的版本排序语义</strong>：Nightly 写成“比同版本 stable 新”（<code>+nightly-...</code>）还是“比 stable 旧”（<code>~nightly-...</code>）？这决定 Sileo / apt 是否会把 Nightly 当升级。</li>
+      <li><strong>是否允许改 <code>Info.plist</code> 的 <code>CFBundleShortVersionString</code> 为非纯数字</strong>（仅针对当前 ad-hoc 分发）？若你想为将来 App Store 留余地，可用「文件名 + 自定义展示键 + 应用内 About」，不改系统读取的两个版本键。</li>
+    </ol>
+
+    <p class="small">本报告不含代码改动。你回复选择后，我再按选定方案修改代码，并通过 GitHub Actions 构建验证、打新的 Nightly tag 发布。</p>
+  </section>
+
+  <div class="footer">
+    SpeedyNote Cloud · 审计报告 01 / 03 · 审计基线 <code>66a69b5</code>（v59 / nightly-20261227-4）· 2026-12-27<br>
+    文中行号以当前 HEAD 为准；引用内容基于仓库代码、release 资产与 manifest 实际核对。
+  </div>
+</div>
+</body>
+</html>

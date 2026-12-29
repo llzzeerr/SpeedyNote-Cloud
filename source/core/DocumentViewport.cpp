@@ -493,6 +493,7 @@ void DocumentViewport::setDocument(Document* doc)
     ++m_documentGeneration;
     // Document-space content tiles belong to the outgoing document.
     clearGpuTiles();
+    m_gpuHandoffStrokes.clear();
     // v60: cached laser base frame belongs to the outgoing document.
     m_laserBaseCache = QPixmap();
     m_laserBaseCacheValid = false;

@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>审计 03 · 激光笔长笔画越来越延迟</title>
+<style>
+  :root {
+    --bg: #eef1f5; --paper: #ffffff; --ink: #16202e; --muted: #5c6b7f; --line: #dfe5ee;
+    --brand: #0f6b5c; --brand-soft: #e9f7f3; --ok: #0b7a53; --ok-soft: #ebf8f2;
+    --warn: #9a5b00; --warn-soft: #fff6e6; --danger: #b42318; --danger-soft: #fdeceb;
+    --code-bg: #0d1626; --code-ink: #d7e2f3;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  }
+  .wrap { max-width: 1060px; margin: 0 auto; padding: 28px 20px 80px; }
+  .hero {
+    background: linear-gradient(135deg, #062420 0%, #0b3a33 54%, #115a4d 100%);
+    color: #ecfbf7; border-radius: 18px; padding: 30px 32px 26px;
+    box-shadow: 0 10px 30px rgba(6, 42, 35, .20);
+  }
+  .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: #8ed8c8; margin: 0 0 10px; }
+  .hero h1 { margin: 0 0 8px; font-size: 27px; line-height: 1.35; letter-spacing: .01em; }
+  .hero p { margin: 0; color: #c5e7df; font-size: 14px; max-width: 830px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .chip {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.16); color: #d9f2ec; white-space: nowrap;
+  }
+  .chip b { font-weight: 600; color: #fff; }
+  .toc { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin: 18px 0 22px; }
+  .toc a {
+    display: block; text-decoration: none; color: var(--ink); background: var(--paper);
+    border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-size: 13px;
+  }
+  .toc a:hover { border-color: #a7d6ca; background: #f4fcfa; }
+  .toc a span { color: var(--brand); font-weight: 700; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  section.card {
+    background: var(--paper); border: 1px solid var(--line); border-radius: 16px;
+    padding: 24px 26px; margin: 16px 0; box-shadow: 0 2px 10px rgba(20, 40, 70, .04);
+  }
+  h2 { font-size: 20px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  h2 .num {
+    display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+    background: var(--brand-soft); color: var(--brand); font-size: 13px; font-weight: 700; flex: none;
+  }
+  h3 { font-size: 16px; margin: 22px 0 8px; }
+  h4 { font-size: 14px; margin: 16px 0 6px; color: #283548; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  strong { font-weight: 650; }
+  code { font-family: var(--mono); font-size: .9em; background: #eef6f4; border: 1px solid #d8e9e5; border-radius: 5px; padding: 1px 5px; color: #143d35; }
+  pre {
+    background: var(--code-bg); color: var(--code-ink); border-radius: 12px; padding: 14px 16px;
+    overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; margin: 10px 0 14px;
+    border: 1px solid #1b2940;
+  }
+  pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; }
+  pre .c { color: #8197b8; } pre .g { color: #7ee2a8; } pre .r { color: #ff9d94; } pre .y { color: #ffd479; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0 16px; font-size: 13px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f6f8fb; font-weight: 650; color: #2b3a50; }
+  td code { white-space: nowrap; font-size: 12px; }
+  .table-scroll { overflow-x: auto; border-radius: 10px; }
+  .callout { border-radius: 12px; padding: 13px 16px; margin: 12px 0; border: 1px solid var(--line); background: #f8fafc; }
+  .callout .label { font-weight: 700; font-size: 12px; letter-spacing: .06em; display: block; margin-bottom: 4px; }
+  .callout.info { background: var(--brand-soft); border-color: #cfe9e3; }
+  .callout.info .label { color: var(--brand); }
+  .callout.ok { background: var(--ok-soft); border-color: #c7ead9; }
+  .callout.ok .label { color: var(--ok); }
+  .callout.warn { background: var(--warn-soft); border-color: #f3dfb7; }
+  .callout.warn .label { color: var(--warn); }
+  .callout.danger { background: var(--danger-soft); border-color: #f4cdc8; }
+  .callout.danger .label { color: var(--danger); }
+  .pill { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; }
+  .pill.rec { background: var(--brand-soft); color: var(--brand); border-color: #bfe3da; }
+  .pill.hi { background: var(--danger-soft); color: var(--danger); border-color: #f0c5bf; }
+  .pill.mid { background: var(--warn-soft); color: var(--warn); border-color: #eed6a8; }
+  .pill.lo { background: var(--ok-soft); color: var(--ok); border-color: #bfe5d4; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .mini { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: #fbfcfe; }
+  .mini h4 { margin-top: 0; }
+  .flow { background: #fbfcfe; border: 1px solid var(--line); border-radius: 12px; padding: 14px; overflow-x: auto; }
+  .flow svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+  .footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 28px; line-height: 1.8; }
+  .small { font-size: 12.5px; color: var(--muted); }
+  @media (max-width: 700px) {
+    .hero { padding: 22px 18px; }
+    .hero h1 { font-size: 22px; }
+    section.card { padding: 18px 14px; }
+  }
+  @media print {
+    body { background: #fff; }
+    .wrap { max-width: none; padding: 0; }
+    section.card { box-shadow: none; break-inside: avoid; }
+    .hero { box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">SpeedyNote · 审计报告 03 / 03</p>
+    <h1>激光笔：长笔画为什么越写越延迟</h1>
+    <p>v59 给单条轨迹加了 1500 点上限后，为什么长笔画仍然越来越卡？与 GoodNotes 的差距在哪里？逐条对照代码路径与成本来源，并给出可选修复路线。</p>
+    <div class="chips">
+      <span class="chip">代码基线 <b>66a69b5</b>（v59 / nightly-20261227-4）</span>
+      <span class="chip">分支 <b>feat/ui-font-and-text-modes</b></span>
+      <span class="chip">审计日期 <b>2026-12-27</b></span>
+      <span class="chip">状态 <b>仅审计，未改代码</b></span>
+    </div>
+  </header>
+
+  <nav class="toc">
+    <a href="#s1"><span>01</span>结论摘要</a>
+    <a href="#s2"><span>02</span>一次激光采样的完整开销</a>
+    <a href="#s3"><span>03</span>为什么长度越长越慢</a>
+    <a href="#s4"><span>04</span>v59 做了什么、没做什么</a>
+    <a href="#s5"><span>05</span>与 GoodNotes 的差距</a>
+    <a href="#s6"><span>06</span>候选修复方案</a>
+    <a href="#s7"><span>07</span>验证与目标</a>
+    <a href="#s8"><span>08</span>需要你拍板</a>
+  </nav>
+
+  <div class="callout info">
+    <span class="label">结论摘要</span>
+    <strong>v59 只是把“单条轨迹无限增点”改成了“最多 1500 点”，并没有改变渲染架构。</strong> 每次激光采样仍会触发：① 视口无参 <code>update()</code> → 整页 <code>renderPage</code> 重绘；② 若 Zoom Window 开着，面板整块重新 <code>renderPageRegionImage</code> 再叠一遍全部激光；③ 最后在视口上把整条轨迹用 CPU <code>QPainter</code> 重画 3 层抗锯齿折线（最多 1500 点 × 3）。点数和成本在 1500 点前随笔画长度线性增长，到上限后仍处在高位（约 750–1500 点锯齿），多笔画/不清除时还会相加；再叠加 Qt GUI 线程被绘制占满导致输入事件积压，体感就是“越写越延迟”。硬件与 API 层面，当前实现与 GoodNotes 的 GPU 独立分层渲染存在架构级差距，要彻底对齐需要增量缓存乃至 GPU 绘制。
+  </div>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s1">
+    <h2><span class="num">01</span>结论摘要</h2>
+    <ul>
+      <li><strong>每次 <code>moveStroke</code> → <code>emit repaintNeeded()</code> → <code>DocumentViewport::update()</code>（无矩形）</strong>，视口因此走“整页重绘”路径：整屏背景填充 + 每个可见页 <code>renderPage()</code>（PDF 缓存、所有墨迹层/文字对象、页面边框），然后 <code>LaserInkGuard</code> 在末尾再画全部激光。</li>
+      <li><strong>激光每帧重画整条轨迹 3 层：</strong><code>paintBeamsCore</code> 每帧把每个 beam 的全部点复制到新 <code>pts</code>，再用 <code>QPainter::drawPolyline</code> 以抗锯齿、圆角端点、圆角拐点分别画 halo（2.4×线宽）、body（1×）、hot core（≥1.5px 或 0.34×）。每帧成本与当前保留点数成正比。</li>
+      <li><strong>点数只封顶、不封小成本：</strong>v59 的 <code>kMaxTrailPoints=1500</code>、<code>kMinTrailDist=0.75</code>、<code>kMaxMinTrailDist=8.0</code>。0→1500 点（约 1125px 轨迹）线性上涨；超过后“隔点减半 + 采样阈值翻倍至 8px”，点数在约 <strong>750–1500</strong> 间锯齿振荡，仍接近上限。多笔画、慢淡出、或 <code>clearOnNextStroke=false</code> 时，总点数继续叠加（旧笔画不封顶）。</li>
+      <li><strong>Zoom Window 开着会更糟：</strong>每次 <code>repaintNeeded</code> 还会 <code>m_zoomWindowPanel-&gt;update()</code>；面板每次重绘都 <code>renderPageRegionImage</code> 新建放大 QImage + 重新 <code>renderPage</code>（Direct 层）+ <code>paintBeamsMapped</code>（<code>std::function</code> 逐点映射）把全部激光再画一遍。</li>
+      <li><strong>输入积压：</strong>Apple Pencil / 触摸采样频率高于被压垮的帧率，每帧耗几十毫秒时输入事件在主线程排队，越画越跟不上笔尖；抬笔后才追平。</li>
+      <li><strong>与 GoodNotes 的对比：</strong>GoodNotes 的激光/笔迹层是 GPU 合成、独立于文档渲染的增量管线；我们则是 CPU 光栅 <code>QPainter</code> + 每帧整页重绘 + 每帧全轨迹重描。这是架构差距，调参只能缓解。</li>
+    </ul>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s2">
+    <h2><span class="num">02</span>一次激光采样的完整开销</h2>
+
+    <div class="flow">
+      <svg viewBox="0 0 980 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="激光指针事件到屏幕更新的开销链">
+        <defs>
+          <marker id="a3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,0 L8,4 L0,8 z" fill="#7b8da6"/>
+          </marker>
+          <style>
+            .t { font: 12.5px -apple-system, "PingFang SC", sans-serif; fill: #1d2b3e; }
+            .ts { font: 10.8px -apple-system, "PingFang SC", sans-serif; fill: #62728a; }
+            .tb { font: 600 12.3px -apple-system, "PingFang SC", sans-serif; fill: #1d2b3e; }
+            .box { rx: 9; ry: 9; stroke-width: 1.2; }
+            .ln { stroke: #7b8da6; stroke-width: 1.3; fill: none; marker-end: url(#a3); }
+            .cool { fill: #e9f7f3; stroke: #bfe3da; }
+            .hot { fill: #fdeceb; stroke: #f0c5bf; }
+            .warm { fill: #fff6e6; stroke: #eed6a8; }
+          </style>
+        </defs>
+
+        <!-- top row -->
+        <rect x="8" y="14" width="160" height="50" class="box cool"/>
+        <text x="88" y="34" text-anchor="middle" class="tb">Pencil / Pointer Move</text>
+        <text x="88" y="50" text-anchor="middle" class="ts">每次采样（高频）</text>
+
+        <rect x="206" y="14" width="200" height="50" class="box cool"/>
+        <text x="306" y="33" text-anchor="middle" class="tb">moveStroke(pos)</text>
+        <text x="306" y="49" text-anchor="middle" class="ts">appendTrailPoint（过滤/抽稀）</text>
+
+        <rect x="444" y="14" width="198" height="50" class="box cool"/>
+        <text x="543" y="33" text-anchor="middle" class="tb">emit repaintNeeded()</text>
+        <text x="543" y="49" text-anchor="middle" class="ts">append 成功才发</text>
+
+        <rect x="680" y="14" width="292" height="50" class="box hot"/>
+        <text x="826" y="33" text-anchor="middle" class="tb">DocumentViewport::update()</text>
+        <text x="826" y="49" text-anchor="middle" class="ts">无矩形参数 → 整个视口 invalidate</text>
+
+        <!-- middle row: two paint boxes -->
+        <rect x="8" y="100" width="470" height="74" class="box hot"/>
+        <text x="243" y="121" text-anchor="middle" class="tb">① 视口 paintEvent（整页重绘）</text>
+        <text x="243" y="138" text-anchor="middle" class="ts">fillRect 整屏 → 每个可见页 renderPage：</text>
+        <text x="243" y="154" text-anchor="middle" class="ts">PDF 缓存 blit + 墨迹层 renderTiered + 文字/对象重光栅</text>
+
+        <rect x="508" y="100" width="236" height="74" class="box warm"/>
+        <text x="626" y="121" text-anchor="middle" class="tb">② 激光绘制（末尾）</text>
+        <text x="626" y="138" text-anchor="middle" class="ts">LaserInkGuard → paintBeams：</text>
+        <text x="626" y="154" text-anchor="middle" class="ts">每条 beam 全部点 × 3 层 drawPolyline</text>
+
+        <rect x="774" y="100" width="198" height="74" class="box warm"/>
+        <text x="873" y="121" text-anchor="middle" class="tb">③ Zoom Window 可见时</text>
+        <text x="873" y="138" text-anchor="middle" class="ts">m_zoomWindowPanel-&gt;update()</text>
+        <text x="873" y="154" text-anchor="middle" class="ts">整块放大图重渲染 + 再叠激光</text>
+
+        <!-- bottom row -->
+        <rect x="8" y="210" width="470" height="68" class="box warm"/>
+        <text x="243" y="232" text-anchor="middle" class="tb">面板 paintEvent → renderPageRegionImage()</text>
+        <text x="243" y="249" text-anchor="middle" class="ts">新建 DPR 放大 QImage + 重新 renderPage（Direct 重描）</text>
+        <text x="243" y="265" text-anchor="middle" class="ts">+ paintBeamsMapped（std::function 逐点映射全部点）</text>
+
+        <rect x="508" y="210" width="464" height="68" class="box hot"/>
+        <text x="740" y="232" text-anchor="middle" class="tb">GUI 线程被单帧绘制占满 → 下一个 pointer 事件排队 → 延迟累积</text>
+        <text x="740" y="249" text-anchor="middle" class="ts">整页重绘是固定高成本；激光 3 层描边成本随保留点数增长（≤1500 点）</text>
+        <text x="740" y="265" text-anchor="middle" class="ts">抬笔、停止刷新后才逐步追平 → 体感“越画越延迟”</text>
+
+        <path class="ln" d="M168,39 L206,39"/>
+        <path class="ln" d="M406,39 L444,39"/>
+        <path class="ln" d="M642,39 L680,39"/>
+        <path class="ln" d="M826,64 C826,82 500,82 350,100"/>
+        <path class="ln" d="M720,141 L774,141"/>
+        <path class="ln" d="M873,174 C873,194 500,192 300,210"/>
+        <path class="ln" d="M478,137 L508,137"/>
+      </svg>
+    </div>
+
+    <h3>2.1 证据：触发与重绘链路</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>步骤</th><th>文件与位置</th><th>内容</th></tr></thead>
+        <tbody>
+          <tr><td>Pencil / 指针输入</td><td><code>DocumentViewport.cpp</code> 约 6928–6939 行（tablet/指针路径）</td><td><code>m_laserOverlay-&gt;beginStroke(pe.viewportPos)</code> / <code>moveStroke(pe.viewportPos)</code> / <code>endStroke()</code>（触摸路径在 5742–5764 行附近）</td></tr>
+          <tr><td>采样与抽稀</td><td><code>LaserOverlay.cpp</code> 179–196、93–127 行</td><td><code>moveStroke</code> → <code>appendTrailPoint(beam.points, pos, beam.minSampleDist)</code>；被过滤则 <code>return</code> 不重绘；成功则 <code>emit repaintNeeded()</code></td></tr>
+          <tr><td>重绘请求</td><td><code>DocumentViewport.cpp</code> 11195–11210 行</td><td><code>connect(m_laserOverlay, &amp;LaserOverlay::repaintNeeded, ...) { update(); if (isZoomWindowVisible() &amp;&amp; m_zoomWindowPanel) m_zoomWindowPanel-&gt;update(); }</code></td></tr>
+          <tr><td>视口整页重绘</td><td><code>DocumentViewport.cpp</code> 约 3340–3730 行</td><td>无参 <code>update()</code> → <code>dirtyRect = event-&gt;rect()</code> 为全视口 → 非 partial → <code>fillRect(rect())</code> + 每页 <code>renderPage()</code>（代码注释：注释密集页 15–45 ms/帧）</td></tr>
+          <tr><td>激光绘制</td><td><code>DocumentViewport.cpp</code> 3349–3368 行；<code>LaserOverlay.cpp</code> 271–368 行</td><td><code>LaserInkGuard</code> 析构（含各种 early return 路径）中 <code>paintBeams(painter)</code> → <code>paintBeamsCore</code>：先构造 <code>views</code>，再对每个 beam 复制全部点进 <code>pts</code>，调用 <code>drawBeamPath</code> 三次（halo 2.4w / body w / core max(1.5, 0.34w)），每层 <code>QPen(..., RoundCap, RoundJoin)</code> 且 <code>Antialiasing=true</code></td></tr>
+          <tr><td>面板重复渲染</td><td><code>ZoomWindowPanel.cpp</code> 283–320 行；<code>DocumentViewport.cpp</code> 22935–22989 行</td><td>面板每次 <code>paintEvent</code> 都调用 <code>renderPageRegionImage()</code>：新建 <code>QImage(pxSize)</code>、<code>m_regionRenderActive=true</code> 下 <code>renderPage</code>（<code>VectorLayer::renderTiered</code> 走 Direct 重描区域内容），最后 <code>paintBeamsMapped</code> 用 <code>std::function</code> 把全部激光再映射重画 3 层</td></tr>
+          <tr><td>点数上限参数</td><td><code>LaserOverlay.h</code> 101–103 行</td><td><code>kMaxTrailPoints = 1500</code>、<code>kMinTrailDist = 0.75</code>、<code>kMaxMinTrailDist = 8.0</code></td></tr>
+          <tr><td>旧笔画保留</td><td><code>LaserOverlay.cpp</code> 198–247 行；<code>normalizeFadeMs</code> 42–49 行</td><td><code>endStroke</code> 后 <code>fading=true</code>；<code>onFadeTick</code> 仅在 <code>alpha&lt;=0</code> 时移除；<code>fadeMs=0</code>（“永不淡出”）时 <code>beamAlpha</code> 恒为 1 → beam 永不删除。若 <code>clearOnNextStroke=false</code>，每次新笔画还会保留旧笔画，全部参与每帧重画</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2.2 关键代码摘录</h3>
+    <pre><code><span class="c">// LaserOverlay.cpp — 每次采样请求整视口重绘（DocumentViewport.cpp 11199）</span>
+connect(m_laserOverlay, &amp;LaserOverlay::repaintNeeded, this, [this]() {
+    <span class="r">update();</span>                              <span class="c">// 无矩形 → 全视口</span>
+    if (isZoomWindowVisible() &amp;&amp; m_zoomWindowPanel)
+        <span class="r">m_zoomWindowPanel-&gt;update();</span>     <span class="c">// 整块面板</span>
+});
+
+<span class="c">// LaserOverlay.cpp — 每帧把整条轨迹重画 3 层（paintBeamsCore，271 行起）</span>
+pts.clear(); pts.reserve(beam.pointCount);
+for (int i = 0; i &lt; beam.pointCount; ++i)
+    pts.append(mapPoint(beam.points[i]));
+...
+drawBeamPath(painter, pts, w * 2.4,                     <span class="c">// halo</span>
+             QColor(c.red(), c.green(), c.blue(), qRound(42 * a)));
+drawBeamPath(painter, pts, w,                           <span class="c">// body</span>
+             QColor(c.red(), c.green(), c.blue(), qRound(245 * a)));
+drawBeamPath(painter, pts, qMax&lt;qreal&gt;(1.5, w * 0.34),   <span class="c">// hot core</span>
+             QColor(255, 255, 255, qRound(245 * a)));
+
+<span class="c">// drawBeamPath：</span>
+QPen pen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+painter.setPen(pen);
+painter.drawPolyline(points.constData(), points.size());</code></pre>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s3">
+    <h2><span class="num">03</span>为什么长度越长越慢</h2>
+
+    <h3>3.1 点数与成本曲线（理论模型，需实测校准）</h3>
+    <div class="flow">
+      <svg viewBox="0 0 920 322" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="每帧绘制成本随笔画长度的变化：先线性上涨，1500 点后锯齿饱和">
+        <defs>
+          <style>
+            .ax { font: 11.5px -apple-system, "PingFang SC", sans-serif; fill: #62728a; }
+            .al { font: 12px -apple-system, "PingFang SC", sans-serif; fill: #26364d; }
+            .an { font: 11.5px -apple-system, "PingFang SC", sans-serif; fill: #5c6b7f; }
+          </style>
+        </defs>
+
+        <!-- axes -->
+        <line x1="70" y1="270" x2="890" y2="270" stroke="#a9b7c9" stroke-width="1.3"/>
+        <line x1="70" y1="34" x2="70" y2="270" stroke="#a9b7c9" stroke-width="1.3"/>
+        <!-- x ticks: 0, 1125, 3000, 4500 px -->
+        <g stroke="#dfe5ee" stroke-width="1">
+          <line x1="70" y1="270" x2="70" y2="276"/>
+          <line x1="267" y1="270" x2="267" y2="276"/>
+          <line x1="561" y1="270" x2="561" y2="276"/>
+          <line x1="855" y1="270" x2="855" y2="276"/>
+        </g>
+        <text x="70" y="292" text-anchor="middle" class="ax">0</text>
+        <text x="267" y="292" text-anchor="middle" class="ax">≈1125px（1500 点）</text>
+        <text x="561" y="292" text-anchor="middle" class="ax">3000px</text>
+        <text x="855" y="292" text-anchor="middle" class="ax">笔画路径长度 →</text>
+
+        <!-- y label -->
+        <text x="16" y="152" transform="rotate(-90 16 152)" text-anchor="middle" class="al">每帧相对耗时（示意）</text>
+
+        <!-- base fixed cost (full page repaint + panel re-render) -->
+        <rect x="70" y="196" width="820" height="42" fill="#fff6e6" opacity=".95"/>
+        <line x1="70" y1="196" x2="890" y2="196" stroke="#d9a441" stroke-width="1.4" stroke-dasharray="6 5"/>
+        <text x="84" y="186" class="an">固定高成本：每次采样触发的整页重绘（+ Zoom Window 可见时的面板重建）</text>
+
+        <!-- beam cost region: growth then sawtooth band -->
+        <path d="M70,270 L70,268 L267,90 L267,270 Z" fill="#0f6b5c" opacity=".16"/>
+        <rect x="267" y="78" width="623" height="70" fill="#0f6b5c" opacity=".14"/>
+        <!-- upper & lower sawtooth envelope -->
+        <path d="M70,268 L267,90 L275,150 L288,92 L296,152 L309,94 L317,154 L330,96 L338,156 L351,98 L359,158 L372,99 L380,159 L393,101 L401,161 L414,102 L422,162 L435,104 L443,164 L456,105 L464,165 L477,107 L485,167 L498,108 L506,168 L519,110 L527,170 L540,111 L548,171 L561,113 L569,173 L582,114 L590,174 L603,116 L611,176 L624,117 L632,177 L645,119 L653,179 L666,120 L674,180 L687,122 L695,182 L708,123 L716,183 L729,125 L737,185 L750,126 L758,186 L771,128 L779,188 L792,129 L800,189 L813,131 L821,191 L834,132 L842,192 L855,134 L863,194 L876,135 L884,195"
+              fill="none" stroke="#0f6b5c" stroke-width="2" stroke-linejoin="round"/>
+        <!-- annotate -->
+        <text x="290" y="62" class="an">v59：超过 1500 点 → 隔点减半（约 750）＋阈值 0.75→1.5→3→6→8px</text>
+        <text x="290" y="180" class="an">锯齿区间：约 750–1500 点反复（阈值封顶 8px 后仍接近上限）</text>
+        <text x="84" y="252" class="an">线性增长区（0.75px 采样）</text>
+
+        <!-- legend -->
+        <rect x="620" y="26" width="14" height="10" fill="#0f6b5c" opacity=".55"/>
+        <text x="640" y="35" class="an">激光整条轨迹 3 层光栅成本（随点数）</text>
+        <rect x="620" y="50" width="14" height="10" fill="#fff6e6" stroke="#d9a441" stroke-width="1"/>
+        <text x="640" y="59" class="an">每次采样都附带的整页重绘 / 面板重建</text>
+      </svg>
+    </div>
+    <p class="small">以上为按当前代码参数推算的相对成本模型，用来解释趋势，不是实测曲线。真实帧耗时需按第 07 节方法在 iPad 上打点测量。</p>
+
+    <h3>3.2 点数演化（当前参数的精确行为）</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>阶段</th><th><code>minDist</code></th><th>保留点数</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>起笔 → 约 1125px 路径</td><td>0.75px</td><td>1 → 1500</td><td>每事件 append 一个点；只要离上一点 ≥ 0.75px 就 emit 重绘 → 每帧成本线性增长</td></tr>
+          <tr><td>第一次超过 1500</td><td>1.5px</td><td>折半到约 750</td><td><code>while (size &gt; maxPoints)</code> 隔点保留（保留首点与最新点），<code>minDist</code> 翻倍</td></tr>
+          <tr><td>随后再次接近上限</td><td>3 → 6 → 8px</td><td>再次 750–1500 振荡</td><td>阈值最高封顶 8px（<code>kMaxMinTrailDist</code>）；之后“新点更稀”但长笔画仍会把点数重新堆到约 1500；每次越限还有整段 <code>QVector</code> 折半复制成本</td></tr>
+          <tr><td>旧笔画 + 当前笔画</td><td>独立</td><td>各 beam 相加，无全局上限</td><td><code>clearOnNextStroke=true</code> 时新笔画清掉旧的；若关闭，或旧笔画仍在淡出（1/3/15s），全部一起重画；<code>fadeSeconds=0</code>（永不淡出）的 beam 永不移除</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>3.3 固定成本：每次采样都重画的页面</h3>
+    <p>激光的 <code>repaintNeeded</code> 触发的是整个视口 <code>update()</code>，<code>paintEvent</code> 必须重走一遍 <code>renderPage</code>（见报告 02 第 03 节，源码注释标注注释密集页 15–45 ms/帧）。这部分成本<strong>与激光长度无关</strong>，但每次激光移动都会被收取一次；它和激光自身的 O(N) 描边叠加，形成“基础 20–50ms + 随长度增长”的曲线。页面越重、iPad DPR 越大，基础值越高，从而更早压垮帧预算（60fps = 16.7ms / 120Hz ProMotion ≈ 8.3ms）。</p>
+
+    <h3>3.4 Zoom Window 打开时又多一份</h3>
+    <p>只要 Zoom Window 可见，每次 <code>repaintNeeded</code> 会让 <code>ZoomWindowPanel::update()</code>。面板 <code>paintEvent</code> 每次都调用 <code>renderPageRegionImage()</code>（无缓存、新建 QImage、Direct 重描放大区域），并用 <code>paintBeamsMapped</code> 把全部激光按 <code>std::function</code> 逐点映射后再画 3 层。于是同一帧里激光要被画两遍（视口一遍、面板映射一遍），页面内容也要渲染两遍（整页 + 放大区域）。这与报告 02 的“切换延迟”共享同一个面板渲染问题。</p>
+
+    <h3>3.5 为什么体感“越到后面越严重”</h3>
+    <ol>
+      <li><strong>笔画前半段</strong>：激光点数从 0 涨到 1500，每帧光栅描边时间随之线性增加。</li>
+      <li><strong>到上限后</strong>：虽不再无限增长，但单帧成本已在高位（约 750–1500 点 × 3 层路径 + 整页重绘 + 可选面板重建），仍远超帧预算。</li>
+      <li><strong>输入队列积压</strong>：Pencil 采样率高（常见 120–240Hz 级），GUI 线程忙于绘制时，触摸/指针事件只能排队；每一帧看到的都是旧位置，显示滞后随时间累积——表现为笔尖已经写到前面，光迹还在后面追。抬笔停止发送后才有机会追平。</li>
+      <li><strong>旧笔画叠加</strong>：如果上一次激光还在淡出/未清除，或之前有多笔，总 beam 点数继续叠加，成本再上一层。</li>
+    </ol>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s4">
+    <h2><span class="num">04</span>v59 做了什么、没做什么</h2>
+    <div class="grid2">
+      <div class="mini">
+        <h4>v59 已做（本报告的起点）</h4>
+        <ul>
+          <li><code>appendTrailPoint</code>：丢弃离上一点 &lt; <code>minDist</code> 或重复的采样，不触发重绘。</li>
+          <li>上限 <code>kMaxTrailPoints=1500</code>：超过则隔点减半，并把采样阈值翻倍（上限 8px），保留首点与最新点。</li>
+          <li><code>paintBeamsCore</code> 模板化：无映射（identity）路径不再每帧走 <code>std::function</code>；复用 <code>pts</code> 缓冲。</li>
+        </ul>
+      </div>
+      <div class="mini">
+        <h4>v59 未触及（仍是延迟来源）</h4>
+        <ul>
+          <li>激光仍在 <code>DocumentViewport::paintEvent</code> 末尾绘制；每次采样仍是整视口 <code>update()</code> → 整页 <code>renderPage</code>。</li>
+          <li>每帧仍复制全部点（identity 路径也复制到 <code>pts</code>）并整条重画 3 层抗锯齿折线。</li>
+          <li>1500 点上限仍偏高：在 0.75px 采样下约 1125px 路径就触顶；超限后仍在 750–1500 点高位振荡。</li>
+          <li>面板每帧 <code>renderPageRegionImage</code> 重渲染 + <code>paintBeamsMapped</code>（<code>std::function</code>）未优化。</li>
+          <li>多笔画 / 未清除 / 永不淡出场景总点数无上限。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout warn">
+      <span class="label">版本确认提示</span>
+      如果你测试的是 Nightly #3（v58），那还没有 1500 点上限，点数增长完全无界，现象会更严重；Nightly #4 起是 v59（当前 HEAD <code>66a69b5</code>）。两者都仍有本报告所述的结构性延迟，只是 v59 去掉了最坏的无限增长。应用内“关于”里应显示 <code>APP_BUILD = nightly-20261227-4</code>（当前会显示为粘连的 <code>1.6.3nightly-20261227-4</code>，见报告 01）。
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s5">
+    <h2><span class="num">05</span>与 GoodNotes 的差距</h2>
+    <p>你观察到“同样一笔长激光，GoodNotes 没有越写越慢”，这是由渲染架构决定的，不是单个参数差异：</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>维度</th><th>GoodNotes（按公开行为与同类原生笔记应用的通用架构推断）</th><th>SpeedyNote Cloud 当前实现</th></tr></thead>
+        <tbody>
+          <tr><td>绘制后端</td><td>原生 GPU 管线（iPad 上为 Metal/CoreAnimation），路径描边/发光由 GPU 完成</td><td>Qt Widgets + <code>QPainter</code> CPU 光栅（raster engine），抗锯齿折线逐段光栅化</td></tr>
+          <tr><td>图层关系</td><td>激光/临时笔迹是独立图层，叠加在文档层之上，不要求重绘文档</td><td>激光画在 <code>DocumentViewport::paintEvent</code> 内，每次变化都让整页文档重新 <code>renderPage</code></td></tr>
+          <tr><td>增量渲染</td><td>已画路径保留在纹理/缓存中，每帧只追加新段；成本与总长度基本无关</td><td>每帧把整条轨迹全部点重新走 3 层 <code>drawPolyline</code>，成本与点数成正比（最多 1500 点）</td></tr>
+          <tr><td>放大窗（Zoom Window）</td><td>缩放视图共享同一渲染管线/纹理，不需要额外重新光栅化整块页面</td><td>面板每次 <code>paintEvent</code> 无缓存重建整张放大图并重描区域内容 + 映射重画激光</td></tr>
+          <tr><td>结果</td><td>长轨迹流畅、与长度无关</td><td>每当激光移动都有整页重绘固定成本 + 激光 O(N) 成本；长度越长、帧越重，输入越积压</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small">说明：GoodNotes 为闭源商业应用，上表是基于其运行表现与行业常见实现（GPU 分层合成、增量笔迹）的分析，不是对其内部代码的断言。结论是明确的：仅调整 Qt 参数不可能完全消除与 GPU 原生管线的性能差距；但在现有架构内做“增量缓存 + 解耦文档重绘”可以解决你描述的“随长度恶化”问题。</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s6">
+    <h2><span class="num">06</span>候选修复方案</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>方案</th><th>核心改动</th><th>效果</th><th>风险 / 成本</th><th>建议</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>① 激光独立增量层</strong><br><span class="pill rec">推荐第一阶段</span></td>
+            <td>把激光从 <code>DocumentViewport::paintEvent</code> 里移出，恢复为独立透明叠加控件（<code>WA_TransparentForMouseEvents</code>）；<code>LaserOverlay</code> 内部为每条 beam 维护 DPR 感知的 <code>QPixmap</code> 缓存：每次 <code>moveStroke</code> 只把<strong>新增线段</strong>画进缓存，并只 <code>update(该段包围盒)</code>；<code>paintEvent</code> 仅 blit 缓存 + 当前新增段。淡出时用 <code>painter.setOpacity(alpha)</code> 画缓存（或按帧合成），清零/新笔画重建。注意避开旧问题：不再使用 <code>CompositionMode_Clear</code>、不 fill 背景（<code>WA_NoSystemBackground</code>/自持 pixmap 输出），并保留 v53 防重入回归测试。</td>
+            <td>激光更新不再触发文档层 <code>renderPage</code>；每帧光栅成本从 O(全部点) 降到 O(新增段)；不再依赖 <code>kMaxTrailPoints</code> 封顶；输入不再积压。</td>
+            <td>需处理透视/DPR 变化、窗口 resize、清空、撤销、主题、多笔画淡出叠加；透明子控件在 iPadOS 上的合成开销需设备实测（v53 曾因清屏方式踩坑，需回归 <code>testLaserPointerLogic</code>、<code>testLaserDoesNotEraseBackingStore</code>、<code>testLaserTabletPointerEvent</code> 等）。<span class="pill mid">中</span></td>
+            <td><span class="pill rec">先做这个</span></td>
+          </tr>
+          <tr>
+            <td><strong>② 视口基础帧缓存</strong><br><span class="pill mid">① 的备选</span></td>
+            <td>若不想动透明子控件：给 <code>DocumentViewport</code> 加一张文档帧缓存 <code>QPixmap</code>（页面 + 墨迹 + 文字），激光更新只 blit 该缓存 + 激光增量缓存；文档变化/滚动/缩放/选区/文字编辑时失效重建。</td>
+            <td>同样能消除激光触发的整页重绘；后续面板刷新也可复用。</td>
+            <td>内存明显（2× DPR 的 iPad 一帧可达数十 MB）；失效点很多（滚动、缩放、文字编辑、选区、对象、主题……），容易出“残影/漏刷新”。<span class="pill hi">中-高</span></td>
+            <td>备选，不如 ① 局部化</td>
+          </tr>
+          <tr>
+            <td><strong>③ 降低常数与降级</strong><br><span class="pill lo">可同时做</span></td>
+            <td>降低 <code>kMaxTrailPoints</code>（如 1500 → 300–500）、提高最小采样距离（0.75 → 1.5px 级别，视觉上对 2–18px 宽光柱几乎无损）；<code>paintBeams</code> identity 路径直接传 <code>beam.points.constData()</code>，不再每帧复制 <code>pts</code>；长轨迹/高帧耗时时关闭 halo 层（只画 body + core）或降 AA；面板 <code>paintBeamsMapped</code> 改模板消除 <code>std::function</code>。</td>
+            <td>立刻降低每帧成本；改造成本很小。</td>
+            <td>治标：成本仍随长度增长（只是更小的常数）；降低点数/关闭 AA 会影响形状精度与光晕观感；到上限后的锯齿抽稀已经让长轨迹采样距离到 8px，再降上限需一起评估。</td>
+            <td>与 ① 同时做</td>
+          </tr>
+          <tr>
+            <td><strong>④ 渲染命令合并</strong></td>
+            <td>激光 pointer 事件不逐次 update，改为按显示刷新（如 60Hz 合并最新点）批量绘制。</td>
+            <td>减少无谓重绘次数。</td>
+            <td>若每帧仍是 O(N) 光栅 + 整页重绘，只是减少次数；引入额外 8–16ms 输入延迟。<span class="pill mid">中</span></td>
+            <td>仅在 ① 之后作为补充，单独无意义</td>
+          </tr>
+          <tr>
+            <td><strong>⑤ GPU 渲染层</strong><br><span class="pill mid">长期对标</span></td>
+            <td>iPad 上以 Metal（或跨平台 Qt RHI / Qt Quick / <code>QOpenGLWidget</code>）实现激光路径：新增点写入顶点/路径缓冲，着色器做描边、发光、圆角；每帧只提交增量数据；CPU 不再参与路径光栅化。需评估与现有 QWidget 视口/面板的层级集成、坐标映射与输入分派。</td>
+            <td>性能与笔画长度几乎无关，真正接近 GoodNotes 的跟手度；也可为其他临时叠层（选区预览等）复用。</td>
+            <td>架构级改动：图形 API 集成、iOS 平台细节、测试与回退方案；预计数周工程量。<span class="pill hi">高</span></td>
+            <td>① + ② 实测后再决定</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>6.1 推荐路线（分阶段，先小后大）</h3>
+    <ol>
+      <li><strong>第一阶段（立刻见效，低-中风险）：</strong>① 激光增量层 + ③ 降低常数/降级 + 报告 02 的 A/B/C（面板缓存、局部刷新、设置保存移出点击路径）。目标：激光移动不再触发整页重绘/面板重建，单帧成本与笔画长度无关，Zoom Window 开关即时。</li>
+      <li><strong>第二阶段（按实测决定）：</strong>如果 iPad 上仍有可感知延迟（尤其是超长笔画/多笔画/放大窗），再评估 ⑤ GPU 渲染；或先做 ② 扩展为统一帧缓存。</li>
+      <li>不论哪个阶段，建议共用一套性能打点（第 07 节）来验收。</li>
+    </ol>
+
+    <div class="callout ok">
+      <span class="label">为什么 ① 是根治“越长越慢”的关键</span>
+      只要激光还在视口的 <code>paintEvent</code> 里，且每次采样都 <code>update()</code> 整个视口，文档页就必然每次重画；仅缓存激光或降低 1500 上限都不能消除这部分固定高成本。把激光事件与文档重绘解耦（独立层或缓存帧）后，“长度增长”这一项被变成 O(新增段)，两条曲线（报告 03 第 03 节图中的红线）都会归零。
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s7">
+    <h2><span class="num">07</span>验证与目标</h2>
+    <h3>7.1 先测量（与报告 02 共用打点）</h3>
+    <ul>
+      <li>在 <code>LaserOverlay::appendTrailPoint/moveStroke</code> 记录每次成功采样的点数、<code>minDist</code>、触发次数；每 N 帧打印一次。</li>
+      <li>在 <code>DocumentViewport::paintEvent</code> 分段计时：整帧、<code>renderPage</code> 累计、<code>paintBeams</code> 累计、dirty rect 尺寸。</li>
+      <li>在 <code>ZoomWindowPanel::paintEvent</code> / <code>renderPageRegionImage</code> / <code>paintBeamsMapped</code> 计时并记录 <code>pxSize</code>。</li>
+      <li>记录“指针事件时间戳 → 对应点被绘制完成”的端到端延迟（可在打完一帧后对比事件时间）。</li>
+    </ul>
+    <p><strong>测试场景：</strong>单条连续长笔画（≥ 2 倍屏宽，约 5–10 秒）／开启与关闭 Zoom Window 各一次／单笔画 vs 保留 3 条旧笔画／<code>fadeSeconds = 3</code> 与 <code>0</code>（永不淡出）／页面为空白 vs 密集笔记。记录 p50 / p95 帧耗时与输入堆积。</p>
+
+    <h3>7.2 实施后的验收目标</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>指标</th><th>目标</th></tr></thead>
+        <tbody>
+          <tr><td>激光 pointer 事件的每帧绘制耗时</td><td>p95 ≤ 8–16 ms（iPad），且随笔画长度基本不增长（斜率≈0）</td></tr>
+          <tr><td>激光移动是否触发整页 <code>renderPage</code></td><td>不触发（<code>paintEvent</code> 中不出现整页重绘；dirty rect 仅覆盖新增段附近）</td></tr>
+          <tr><td>开启 Zoom Window 时的额外成本</td><td>激光移动不再调用 <code>renderPageRegionImage</code>（缓存命中）；面板叠画激光开销 O(1) 或跳过 halo</td></tr>
+          <tr><td>端到端跟手延迟</td><td>抬笔前不累积；与笔画长度无关（主观 + 打点）</td></tr>
+          <tr><td>资源占用</td><td>内存增量受控：每 beam 缓存 pixmap 尺寸可估算；清空/新笔画后释放</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>7.3 回归测试</h3>
+    <ul>
+      <li>现有单测：<code>testLaserTrailThinning</code>、<code>testLaserPointerLogic</code>、<code>testLaserDoesNotEraseBackingStore</code>、<code>testLaserClearOnNextStroke</code>、<code>testLaserTabletPointerEvent</code>（<code>DocumentViewportTests.h</code>）。</li>
+      <li>新增：缓存层失效/清空测试（新笔画 <code>clearOnNextStroke</code>、<code>clearAll</code>、DPR 变化、窗口 resize），离屏渲染像素对比（缓存路径 vs 整条直接绘制，允许抗锯齿误差）。</li>
+      <li>手动回归：不破坏背景（无透明清洞/残影）、淡出表现、Zoom Window 内激光映射位置与粗细一致、Apple Pencil 与手指激光、Pencil 写字与激光切换。</li>
+    </ul>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="card" id="s8">
+    <h2><span class="num">08</span>需要你拍板</h2>
+    <ol>
+      <li><strong>是否按推荐路线采用 ①（激光独立增量层）作为第一阶段？</strong>它需要把激光重新变成独立的透明叠加控件（恢复原设计意图，但规避 v53 的 Clear/清屏坑），属于中等改动，需要回归测试；相比 ② 更干净、内存更小。</li>
+      <li><strong>是否接受同时做 ③ 的“降常数”？</strong>把 <code>kMaxTrailPoints</code> 从 1500 降到约 300–500、最小采样距离从 0.75px 提到约 1.5px，并在长轨迹时降级光晕。视觉上需要你确认能接受（粗细/光晕是否变淡、采样点跨度）。</li>
+      <li><strong>是否与报告 02 一起做？</strong>面板缓存（报告 02 的 A）和激光增量层有重叠收益：开启 Zoom Window 时不再每帧重建放大图。一起做可省一次二次改动。</li>
+      <li><strong>GPU 方案 ⑤ 是否要纳入长期计划？</strong>如果第一阶段后 iPad 实测仍不满意，再单独立项；这会是数周量级的架构工作。</li>
+    </ol>
+    <p class="small">本报告不含代码改动。确认后我再实施并走 GitHub Actions 构建、发 Nightly 供 iPad 实测。</p>
+  </section>
+
+  <div class="footer">
+    SpeedyNote Cloud · 审计报告 03 / 03 · 审计基线 <code>66a69b5</code>（v59 / nightly-20261227-4）· 2026-12-27<br>
+    行号以当前 HEAD 为准；图中曲线为理论趋势示意，最终以 iPad 实测数据为准。
+  </div>
+</div>
+</body>
+</html>

@@ -41,6 +41,8 @@ public:
     quint64 sceneSyncNs() const { return m_sceneSyncNs.load(std::memory_order_relaxed); }
     quint64 textureUploadCount() const { return m_textureUploadCount.load(std::memory_order_relaxed); }
 
+    friend class DocumentViewportTests;
+
 protected:
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
     void releaseResources() override;

@@ -66,6 +66,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
             m_gpuCanvas->setVisible(false);
             m_gpuOverlay->setVisible(false);
             m_gpuCoverPending.store(false, std::memory_order_relaxed);
+            m_gpuHandoffStrokes.clear();
         }
         if (useGpu) {
             ++m_gpuDiagPaintEvents;
@@ -192,10 +193,53 @@ void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect
     if (m_gpuCoverPending.load(std::memory_order_relaxed)) {
         paintGpuCover(painter, dirtyRect);
     }
+    // Committed strokes the GPU canvas has not presented yet stay on the
+    // overlay: dropping them at pen-up exposed the old canvas frame for one
+    // frame (the ink blinked out and back). They are cleared by the canvas
+    // paint event that composes a frame synced after the commit.
+    paintGpuHandoffStrokes(painter, dirtyRect);
     // paintScene() will skip static strokes/objects when the GPU tiles are
     // available; m_gpuContentRenderUsable is kept up to date by paintEvent()
     // so this pass never has to rebuild/re-walk the tile layer list.
     paintScene(painter, dirtyRect, dirtyRegion, true, true);
+}
+
+void DocumentViewport::paintGpuHandoffStrokes(QPainter& painter, const QRect& dirtyRect)
+{
+    if (m_gpuHandoffStrokes.isEmpty() || !m_document
+        || dirtyRect.isEmpty()) {
+        return;
+    }
+    // The overlay-only scene pass below skips committed ink because the GPU
+    // tiles carry it. Only while that is true does the overlay own the
+    // handoff; otherwise paintScene() already draws the real stroke and this
+    // copy would double a translucent marker.
+    if (!m_gpuContentRenderUsable) {
+        return;
+    }
+    painter.save();
+    painter.setClipRect(dirtyRect);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    for (const GpuHandoffStroke& entry : m_gpuHandoffStrokes) {
+        if (entry.pageIndex < 0 || entry.pageIndex >= m_document->pageCount()
+            || entry.stroke.points.isEmpty()) {
+            continue;
+        }
+        painter.save();
+        // Same mapping as renderCurrentStrokeIncremental(): no pixel snap in
+        // the GPU path, page-local points transformed to viewport logical px.
+        painter.translate(-m_panOffset.x() * m_zoomLevel,
+                          -m_panOffset.y() * m_zoomLevel);
+        painter.scale(m_zoomLevel, m_zoomLevel);
+        painter.translate(pagePosition(entry.pageIndex));
+        const int alpha = entry.stroke.color.alpha();
+        if (alpha < 255) {
+            painter.setOpacity(alpha / 255.0);
+        }
+        VectorLayer::renderStroke(painter, entry.stroke);
+        painter.restore();
+    }
+    painter.restore();
 }
 
 void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,

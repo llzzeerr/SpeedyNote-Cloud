@@ -997,6 +997,12 @@ void DocumentViewport::finishStroke()
 
             m_document->markPageDirtyRect(m_activeDrawingPage, strokeDirty);
             publishGpuTilePatches(page, m_activeDrawingPage, strokeDirty, patchedTiles);
+
+            // The GPU canvas only shows this stroke after its render thread
+            // syncs the patched tiles (a few ms later, on a separate frame).
+            // Keep drawing it on the overlay until that frame has been painted
+            // so the ink never blinks out between pen-up and the canvas update.
+            addGpuHandoffStroke(m_currentStroke, m_activeDrawingPage);
             
             // Push to undo stack
             pushPageStrokeUndo(m_activeDrawingPage, UndoAction::AddStroke, m_currentStroke, page->activeLayerIndex);
@@ -1357,6 +1363,7 @@ void DocumentViewport::createStraightLineStroke(const QPointF& start, const QPoi
             page, m_straightLinePageIndex, stroke, previousRevision);
         m_document->markPageDirtyRect(m_straightLinePageIndex, strokeDirty);
         publishGpuTilePatches(page, m_straightLinePageIndex, strokeDirty, patchedTiles);
+        addGpuHandoffStroke(stroke, m_straightLinePageIndex);
         
         // Push to undo stack (same pattern as finishStroke)
         pushPageStrokeUndo(m_straightLinePageIndex, UndoAction::AddStroke, stroke, page->activeLayerIndex);

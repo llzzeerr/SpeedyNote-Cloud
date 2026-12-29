@@ -33,6 +33,7 @@
 #include <QDateTime>
 #include <QUuid>
 #include <QImage>
+#include <QTimer>
 #include <QPixmap>
 #include <QColor>
 #include <QVector>
@@ -118,6 +119,83 @@ void DocumentViewport::syncGpuClearColor()
 #endif
 }
 
+void DocumentViewport::addGpuHandoffStroke(const VectorStroke& stroke, int pageIndex)
+{
+#ifdef SPEEDYNOTE_HAS_QUICK
+    if (!m_gpuCanvas || !m_gpuOverlay || !m_gpuItem || m_gpuFailed
+        || m_gpuShuttingDown || m_gpuCanvas->isHidden() || !m_document
+        || m_document->isEdgeless() || stroke.points.isEmpty() || pageIndex < 0) {
+        return;
+    }
+    // Only the overlay-only pass needs the handoff: it skips static content
+    // while the GPU canvas paints it. When the overlay paints the full scene
+    // itself the committed stroke is already part of that picture.
+    if (!m_gpuContentRenderUsable) {
+        return;
+    }
+    GpuHandoffStroke entry;
+    entry.stroke = stroke;
+    entry.pageIndex = pageIndex;
+    entry.minimumSync = m_gpuItem->sceneSyncCount() + 1;
+    if (m_gpuHandoffStrokes.size() >= 16) {
+        m_gpuHandoffStrokes.removeFirst();
+    }
+    m_gpuHandoffStrokes.append(entry);
+    if (!m_gpuHandoffTimerArmed) {
+        m_gpuHandoffTimerArmed = true;
+        // Safety net: a stalled or never-started scene graph must not pin the
+        // preview stroke forever. Normal frames acknowledge within a few ms.
+        QTimer::singleShot(600, this, [this]() {
+            m_gpuHandoffTimerArmed = false;
+            if (m_gpuHandoffStrokes.isEmpty()) {
+                return;
+            }
+            m_gpuHandoffStrokes.clear();
+            if (m_gpuOverlay) {
+                m_gpuOverlay->update();
+            }
+        });
+    }
+#else
+    Q_UNUSED(stroke);
+    Q_UNUSED(pageIndex);
+#endif
+}
+
+bool DocumentViewport::eventFilter(QObject* watched, QEvent* event)
+{
+#ifdef SPEEDYNOTE_HAS_QUICK
+    if (watched == m_gpuCanvas && event && event->type() == QEvent::Paint
+        && m_gpuItem && !m_gpuHandoffStrokes.isEmpty()) {
+        // A widget paint event on the QQuickWidget composes its current
+        // output texture. Only frames synced after the stroke was committed
+        // hold the patched tiles, so clear handoffs that frame has covered.
+        const quint64 syncs = m_gpuItem->sceneSyncCount();
+        bool cleared = false;
+        for (int i = m_gpuHandoffStrokes.size() - 1; i >= 0; --i) {
+            if (syncs >= m_gpuHandoffStrokes.at(i).minimumSync) {
+                m_gpuHandoffStrokes.removeAt(i);
+                cleared = true;
+            }
+        }
+        if (cleared) {
+            // Repaint the overlay right after this paint has put the new
+            // canvas frame into the backing store, so dropping the duplicate
+            // preview never exposes the previous frame.
+            QMetaObject::invokeMethod(this, [this]() {
+                if (m_gpuShuttingDown) {
+                    return;
+                }
+                if (m_gpuOverlay) {
+                    m_gpuOverlay->update();
+                }
+            }, Qt::QueuedConnection);
+        }
+    }
+#endif
+    return QWidget::eventFilter(watched, event);
+}
+
 void DocumentViewport::disableGpuRendering(const QString& reason)
 {
     if (m_gpuFailed) {
@@ -129,6 +207,7 @@ void DocumentViewport::disableGpuRendering(const QString& reason)
     m_gpuFrameLayersValid = false;
     m_gpuSceneSignatureValid = false;
     m_gpuSceneDirty = true;
+    m_gpuHandoffStrokes.clear();
     clearGpuTiles();
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuCanvas) {
@@ -186,6 +265,7 @@ void DocumentViewport::initGpuBackgroundIfRequested()
     auto* overlay = new GpuOverlayWidget(this, this);
     overlay->setGeometry(rect());
     m_gpuOverlay = overlay;
+    canvas->installEventFilter(this);
 
     // One-frame fallback: the QQuickWidget shows an empty (black) surface until
     // the scene graph renders its first frame. While m_gpuCoverPending is set,

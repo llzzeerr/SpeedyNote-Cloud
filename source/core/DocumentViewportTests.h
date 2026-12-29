@@ -70,6 +70,7 @@
 #include <QToolButton>
 #ifdef SPEEDYNOTE_HAS_QUICK
 #include <QQuickWidget>
+#include "../gpu/GpuBackgroundItem.h"
 #endif
 #include <QtNumeric>
 #include <QtMath>
@@ -11133,6 +11134,110 @@ public:
         return true;
     }
 
+    // Pen-up must not blink: the overlay has to keep painting the committed
+    // stroke until the GPU canvas has painted a frame that synced the patched
+    // tiles, then drop its copy. Without the handoff the overlay stopped
+    // drawing at release while the canvas still showed the old frame.
+    static bool testGpuPenUpHandoffKeepsInk() {
+        printf("  testGpuPenUpHandoffKeepsInk... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        const QByteArray prevGpuEnv = qgetenv("SPEEDYNOTE_GPU");
+        const bool hadGpuEnv = !prevGpuEnv.isNull();
+        struct EnvGuard {
+            bool had;
+            QByteArray prev;
+            ~EnvGuard() {
+                if (had) qputenv("SPEEDYNOTE_GPU", prev);
+                else qunsetenv("SPEEDYNOTE_GPU");
+            }
+        } envGuard{hadGpuEnv, prevGpuEnv};
+        qputenv("SPEEDYNOTE_GPU", "1");
+
+        auto doc = Document::createNew("GPU pen-up handoff");
+        doc->addPage();
+        DocumentViewport viewport;
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.resize(1200, 800);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        viewport.setDarkMode(false);
+        QApplication::processEvents();
+        if (!viewport.m_gpuCanvas || viewport.m_gpuFailed) {
+            printf("SKIPPED (GPU canvas unavailable)\n");
+            return true;
+        }
+        if (!viewport.m_gpuContentRenderUsable) {
+            printf("SKIPPED (GPU tile content not active yet)\n");
+            return true;
+        }
+        if (!viewport.m_gpuItem)
+            return fail("GPU canvas has no background item");
+
+        viewport.setCurrentTool(ToolType::Pen);
+        auto makeEvent = [&](PointerEvent::Type type, const QPointF& pos) {
+            PointerEvent e;
+            e.type = type;
+            e.source = PointerEvent::Stylus;
+            e.viewportPos = pos;
+            e.button = Qt::LeftButton;
+            e.pressure = 1.0;
+            e.pageHit = viewport.viewportToPage(pos);
+            return e;
+        };
+        const QPointF start = viewport.pageToViewport(0, QPointF(150, 200));
+        viewport.handlePointerEvent(makeEvent(PointerEvent::Press, start));
+        viewport.handlePointerEvent(
+            makeEvent(PointerEvent::Move, start + QPointF(40, 15)));
+        viewport.handlePointerEvent(
+            makeEvent(PointerEvent::Move, start + QPointF(80, 30)));
+        viewport.handlePointerEvent(
+            makeEvent(PointerEvent::Release, start + QPointF(80, 30)));
+        if (viewport.m_gpuHandoffStrokes.size() != 1)
+            return fail("committed stroke was not handed to the overlay");
+
+        auto renderHandoff = [&viewport]() {
+            QImage image(1200, 800, QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::magenta);
+            QPainter painter(&image);
+            viewport.paintGpuHandoffStrokes(painter, QRect(0, 0, 1200, 800));
+            painter.end();
+            return image;
+        };
+        const QPoint inkPoint = (start + QPointF(40, 15)).toPoint();
+        if (renderHandoff().pixelColor(inkPoint) == QColor(Qt::magenta))
+            return fail("overlay handoff did not paint the committed stroke");
+
+        // A paint of the canvas that has not synced a new frame yet must not
+        // drop the handoff (that would be the blink again).
+        QEvent stalePaint(QEvent::Paint);
+        viewport.eventFilter(viewport.m_gpuCanvas, &stalePaint);
+        if (viewport.m_gpuHandoffStrokes.size() != 1)
+            return fail("handoff cleared before the canvas synced the stroke");
+
+        // The render thread syncs the patched tiles: the next canvas paint
+        // presents them, so the handoff must go away and stay transparent.
+#ifdef SPEEDYNOTE_HAS_QUICK
+        viewport.m_gpuItem->m_sceneSyncCount.fetch_add(
+            1, std::memory_order_relaxed);
+#endif
+        QEvent freshPaint(QEvent::Paint);
+        viewport.eventFilter(viewport.m_gpuCanvas, &freshPaint);
+        if (!viewport.m_gpuHandoffStrokes.isEmpty())
+            return fail("handoff was not cleared after the canvas synced");
+        if (renderHandoff().pixelColor(inkPoint) != QColor(Qt::magenta))
+            return fail("cleared handoff still paints ink over the canvas");
+        QApplication::processEvents();
+        printf("PASSED\n");
+        return true;
+    }
+
     // End-to-end user smoke with the GPU canvas active: pen strokes must land
     // in the document, panning must move the page background, and typing into
     // a text box must reach the inline editor. These are exactly the three
@@ -11408,6 +11513,7 @@ public:
         runTest(testPdfGapDeleteButtonAndRightClick, "testPdfGapDeleteButtonAndRightClick");
         runTest(testGpuCoverFallbackPaintsBackdrop, "testGpuCoverFallbackPaintsBackdrop");
         runTest(testGpuOverlayFirstFrameFallback, "testGpuOverlayFirstFrameFallback");
+        runTest(testGpuPenUpHandoffKeepsInk, "testGpuPenUpHandoffKeepsInk");
         runTest(testGpuCanvasAttributes, "testGpuCanvasAttributes");
         runTest(testUserSessionSmoke, "testUserSessionSmoke");
         runTest(testGpuTilePoolAndEdit, "testGpuTilePoolAndEdit");
