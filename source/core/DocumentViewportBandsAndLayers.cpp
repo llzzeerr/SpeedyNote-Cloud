@@ -650,6 +650,32 @@ void DocumentViewport::clearGestureContentSnapshots()
     m_gestureSnapshotDocGen = m_documentGeneration;
 }
 
+void DocumentViewport::endZoomSnapshotSession()
+{
+    if (!m_zoomSnapshotActive) {
+        return;
+    }
+    m_zoomSnapshotActive = false;
+    clearGestureContentSnapshots();
+    update();
+}
+
+quint32 DocumentViewport::gestureSnapshotVisibilityMask(const Page* page) const
+{
+    if (!page) {
+        return 0;
+    }
+    quint32 mask = 0;
+    const int layers = qMin(page->layerCount(), 24);
+    for (int i = 0; i < layers; ++i) {
+        const VectorLayer* layer = page->layer(i);
+        if (layer && layer->visible) {
+            mask |= (1u << i);
+        }
+    }
+    return mask;
+}
+
 bool DocumentViewport::pageHasGestureSnapshotContent(Page* page) const
 {
     if (!page) {
@@ -681,9 +707,22 @@ DocumentViewport::ensureGestureContentSnapshot(Page* page, int pageIndex, qreal 
         m_gestureSnapshots.clear();
         m_gestureSnapshotDocGen = m_documentGeneration;
     }
+    const quint64 pageRevision = page->contentRevision;
+    const quint32 pageVisibility = gestureSnapshotVisibilityMask(page);
     auto it = m_gestureSnapshots.find(pageIndex);
     if (it != m_gestureSnapshots.end()) {
-        return &it.value();
+        if (it.value().contentRevision == pageRevision
+            && it.value().visibilityMask == pageVisibility) {
+            return &it.value();
+        }
+        // The page changed since the snapshot was taken (stroke, object or
+        // layer visibility): never blit stale ink. Drop the snapshots and let
+        // this frame render live; a rapid zoom/pan run ends with them.
+        clearGestureContentSnapshots();
+        if (m_zoomSnapshotActive) {
+            m_zoomSnapshotActive = false;
+        }
+        return nullptr;
     }
 
     // A pinch is centred on one spot, so at most a couple of pages ever
@@ -694,6 +733,8 @@ DocumentViewport::ensureGestureContentSnapshot(Page* page, int pageIndex, qreal 
     }
 
     GestureContentSnapshot snap;
+    snap.contentRevision = pageRevision;
+    snap.visibilityMask = pageVisibility;
     const QSizeF pageSize = page->size;
     const qreal maxPageDim = qMax(pageSize.width(), pageSize.height());
     if (pageSize.width() < 1.0 || pageSize.height() < 1.0 || maxPageDim < 1.0) {

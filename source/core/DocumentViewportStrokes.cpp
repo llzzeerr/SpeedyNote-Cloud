@@ -145,6 +145,12 @@ PointerEvent DocumentViewport::tabletToPointerEvent(QTabletEvent* event, Pointer
 
 void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
 {
+    // v61: any real pointer contact ends the rapid zoom/pan snapshot session:
+    // drawing or editing must never be painted under a cached bitmap.
+    if (pe.type == PointerEvent::Press && m_zoomSnapshotActive) {
+        endZoomSnapshotSession();
+    }
+
     // v56/v57: track the Apple Pencil contact across the whole event pipeline
     // (page, Zoom Box, and forwarded panel events). Fingers are ignored while
     // it is down (palm rejection), and any running finger gesture is cancelled

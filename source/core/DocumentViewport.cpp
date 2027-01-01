@@ -314,6 +314,12 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     m_focusRebuildTimer->setSingleShot(true);
     connect(m_focusRebuildTimer, &QTimer::timeout, this, [this]() {
         m_focusCacheSuspended = false;
+        if (m_zoomSnapshotActive) {
+            // v61: the rapid zoom/pan run ended - drop the scaled snapshot
+            // and repaint the settled frame crisp from the real caches.
+            endZoomSnapshotSession();
+            return;
+        }
         update();
     });
 
@@ -500,6 +506,7 @@ void DocumentViewport::setDocument(Document* doc)
     m_laserLastBounds = QRect();
     m_laserOnlyUpdate = false;
     // Gesture snapshots belong to the outgoing document's pages.
+    m_zoomSnapshotActive = false;
     clearGestureContentSnapshots();
     
     // Emit selection changed signal after document change
@@ -1459,12 +1466,21 @@ void DocumentViewport::setZoomLevel(qreal zoom)
     // takes the cache-free Direct tier instead of rebuilding a viewport-
     // clipped pixmap every frame. The 150 ms timer will re-enable Focus
     // tier and request one more paint when the user stops moving.
+    // A step that lands inside an already-running settle window is part of a
+    // rapid zoom run (buttons, shortcuts, wheel): arm the content snapshot so
+    // only the first steps rasterise and the rest scale-blit it.
+    const bool rapidZoomRun = m_focusRebuildTimer && m_focusRebuildTimer->isActive();
     if (m_focusRebuildTimer) {
         m_focusCacheSuspended = true;
         m_focusRebuildTimer->start(150);
     }
 
     m_zoomLevel = zoom;
+
+    if (rapidZoomRun && s_zoomUsesFullRender && !m_zoomGestureActive
+        && !m_gesture.isActive() && m_document && !m_document->isEdgeless()) {
+        m_zoomSnapshotActive = true;
+    }
 
     // The ring cursor is sized in viewport pixels, so it scales with zoom.
     if (m_currentTool == ToolType::Eraser) {
@@ -1497,6 +1513,9 @@ void DocumentViewport::setZoomLevel(qreal zoom)
 void DocumentViewport::setPanOffset(QPointF offset, bool steppedScroll)
 {
     // Pan in flight: suspend the focus cache (see setZoomLevel for rationale).
+    // Same rapid-run detection as setZoomLevel: once a second pan step lands
+    // inside the settle window, page ink blits from the content snapshot.
+    const bool rapidPanRun = m_focusRebuildTimer && m_focusRebuildTimer->isActive();
     if (m_focusRebuildTimer) {
         m_focusCacheSuspended = true;
         m_focusRebuildTimer->start(150);
@@ -1504,6 +1523,11 @@ void DocumentViewport::setPanOffset(QPointF offset, bool steppedScroll)
 
     m_panOffset = offset;
     clampPanOffset();
+
+    if (rapidPanRun && s_zoomUsesFullRender && !m_zoomGestureActive
+        && !m_gesture.isActive() && m_document && !m_document->isEdgeless()) {
+        m_zoomSnapshotActive = true;
+    }
     
     updateCurrentPageIndex();
     

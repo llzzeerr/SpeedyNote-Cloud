@@ -3226,6 +3226,11 @@ private:
     /// uses the quantized gesture DPI ladder instead of the full 300 DPI cap.
     /// Cleared by endZoomGesture() (or onScrollSettled() as a safety net).
     bool m_zoomGestureActive = false;
+    /// v61: armed while a rapid run of zoom/pan steps is in flight (between the
+    /// second step inside the 150 ms settle window and the settle timer).
+    /// renderPage() then blits the cached per-page content snapshot (scaled)
+    /// instead of re-tracing strokes/objects. Never set during a real pinch.
+    bool m_zoomSnapshotActive = false;
     /// 150ms single-shot. Restarted on every setPanOffset / setZoomLevel.
     /// On timeout, clears m_focusCacheSuspended and triggers an update().
     QTimer* m_focusRebuildTimer = nullptr;
@@ -3267,6 +3272,8 @@ private:
         QPixmap pixmap;       ///< Page-local device pixels, transparent bg
         qreal scale = 0.0;    ///< Device pixels per page logical unit
         bool hasInk = false;  ///< false: page has no strokes/objects to cache
+        quint64 contentRevision = 0;  ///< page->contentRevision it was built from
+        quint32 visibilityMask = 0;   ///< layer visibility bits it was built from
     };
     QHash<int, GestureContentSnapshot> m_gestureSnapshots;
     quint64 m_gestureSnapshotDocGen = 0;
@@ -4419,6 +4426,12 @@ private:
     /// Drop every cached gesture snapshot (called on gesture end, document
     /// change and as the onScrollSettled() safety net).
     void clearGestureContentSnapshots();
+
+    /// v61: end the snapshot session armed by consecutive zoom/pan steps.
+    void endZoomSnapshotSession();
+
+    /// Layer-visibility bits that must not change under a snapshot.
+    quint32 gestureSnapshotVisibilityMask(const Page* page) const;
 
     /// True when the page has at least one visible stroke layer with strokes
     /// or one visible inserted object; pages with neither need no snapshot.

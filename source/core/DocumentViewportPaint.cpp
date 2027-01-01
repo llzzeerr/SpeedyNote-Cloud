@@ -785,8 +785,11 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
     // page-local pixmap on the first gesture frame and scale-blit it per
     // frame instead. The PDF background above stays live from the cache; the
     // snapshot is dropped in endZoomGesture(), which repaints crisp.
+    // v61: a rapid zoom/pan run (m_zoomSnapshotActive) reuses the same
+    // snapshot as a pinch gesture, so buttons, shortcuts and the wheel scale
+    // one cached bitmap while the run lasts instead of re-tracing every page.
     bool usedGestureSnapshot = false;
-    if (s_zoomUsesFullRender && m_zoomGestureActive
+    if (s_zoomUsesFullRender && (m_zoomGestureActive || m_zoomSnapshotActive)
         && !m_gpuContentOnlyPass && !m_gpuSkipStaticContent) {
         const GestureContentSnapshot* snap =
             ensureGestureContentSnapshot(page, pageIndex, devicePixelRatioF());
