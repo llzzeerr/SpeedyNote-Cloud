@@ -698,7 +698,8 @@ bool DocumentViewport::pageHasGestureSnapshotContent(Page* page) const
 }
 
 const DocumentViewport::GestureContentSnapshot*
-DocumentViewport::ensureGestureContentSnapshot(Page* page, int pageIndex, qreal dpr)
+DocumentViewport::ensureGestureContentSnapshot(Page* page, int pageIndex, qreal dpr,
+                                               bool allowBuild)
 {
     if (!page || dpr <= 0.0) {
         return nullptr;
@@ -722,6 +723,12 @@ DocumentViewport::ensureGestureContentSnapshot(Page* page, int pageIndex, qreal 
         if (m_zoomSnapshotActive) {
             m_zoomSnapshotActive = false;
         }
+        return nullptr;
+    }
+    if (!allowBuild) {
+        // Caller asked for an already-cached snapshot only: a page that is
+        // mostly off-screen is cheaper to draw clipped than to rasterise in
+        // full, so it simply renders live this frame.
         return nullptr;
     }
 

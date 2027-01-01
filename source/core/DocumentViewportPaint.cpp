@@ -59,6 +59,7 @@
 
 void DocumentViewport::paintEvent(QPaintEvent* event)
 {
+    ++m_paintSerial;
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuCanvas && m_gpuOverlay) {
         const bool useGpu = gpuBaseInUse();
@@ -791,8 +792,20 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
     bool usedGestureSnapshot = false;
     if (s_zoomUsesFullRender && (m_zoomGestureActive || m_zoomSnapshotActive)
         && !m_gpuContentOnlyPass && !m_gpuSkipStaticContent) {
+        // A rapid zoom/pan session only snapshots pages that cover a good share
+        // of the viewport; a sliver scrolling in at the edge renders clipped.
+        bool allowSnapshotBuild = true;
+        if (!m_zoomGestureActive) {
+            const QRectF pageLocal(QPointF(0, 0), pageSize);
+            const QRectF shown = visibleRect().translated(-pagePosition(pageIndex))
+                                     .intersected(pageLocal);
+            const qreal viewArea = visibleRect().width() * visibleRect().height();
+            allowSnapshotBuild = !shown.isEmpty() && viewArea > 0.0
+                && shown.width() * shown.height() >= viewArea * 0.5;
+        }
         const GestureContentSnapshot* snap =
-            ensureGestureContentSnapshot(page, pageIndex, devicePixelRatioF());
+            ensureGestureContentSnapshot(page, pageIndex, devicePixelRatioF(),
+                                         allowSnapshotBuild);
         if (snap) {
             if (snap->hasInk && !snap->pixmap.isNull()) {
                 QElapsedTimer benchSnap;

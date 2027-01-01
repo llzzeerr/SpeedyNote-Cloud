@@ -3231,6 +3231,11 @@ private:
     /// renderPage() then blits the cached per-page content snapshot (scaled)
     /// instead of re-tracing strokes/objects. Never set during a real pinch.
     bool m_zoomSnapshotActive = false;
+    /// Counts presented frames; lets the zoom/pan arming rule require that the
+    /// previous step was actually painted, so programmatic setup calls made
+    /// before the first frame (open, restore zoom/pan) never arm a session.
+    quint64 m_paintSerial = 0;
+    quint64 m_lastZoomPanPaintSerial = 0;
     /// 150ms single-shot. Restarted on every setPanOffset / setZoomLevel.
     /// On timeout, clears m_focusCacheSuspended and triggers an update().
     QTimer* m_focusRebuildTimer = nullptr;
@@ -4444,7 +4449,7 @@ private:
      * yields a snapshot with hasInk == false and a null pixmap.
      */
     const GestureContentSnapshot* ensureGestureContentSnapshot(
-        Page* page, int pageIndex, qreal dpr);
+        Page* page, int pageIndex, qreal dpr, bool allowBuild = true);
 
     /**
      * @brief Request PDF preload (debounced).

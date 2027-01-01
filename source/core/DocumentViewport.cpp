@@ -1468,8 +1468,12 @@ void DocumentViewport::setZoomLevel(qreal zoom)
     // tier and request one more paint when the user stops moving.
     // A step that lands inside an already-running settle window is part of a
     // rapid zoom run (buttons, shortcuts, wheel): arm the content snapshot so
-    // only the first steps rasterise and the rest scale-blit it.
-    const bool rapidZoomRun = m_focusRebuildTimer && m_focusRebuildTimer->isActive();
+    // only the first steps rasterise and the rest scale-blit it. Requiring a
+    // frame since the previous step keeps setup calls made before the first
+    // paint (open, restore zoom/pan) from arming a session.
+    const bool rapidZoomRun = m_focusRebuildTimer && m_focusRebuildTimer->isActive()
+        && m_paintSerial != m_lastZoomPanPaintSerial;
+    m_lastZoomPanPaintSerial = m_paintSerial;
     if (m_focusRebuildTimer) {
         m_focusCacheSuspended = true;
         m_focusRebuildTimer->start(150);
@@ -1515,7 +1519,9 @@ void DocumentViewport::setPanOffset(QPointF offset, bool steppedScroll)
     // Pan in flight: suspend the focus cache (see setZoomLevel for rationale).
     // Same rapid-run detection as setZoomLevel: once a second pan step lands
     // inside the settle window, page ink blits from the content snapshot.
-    const bool rapidPanRun = m_focusRebuildTimer && m_focusRebuildTimer->isActive();
+    const bool rapidPanRun = m_focusRebuildTimer && m_focusRebuildTimer->isActive()
+        && m_paintSerial != m_lastZoomPanPaintSerial;
+    m_lastZoomPanPaintSerial = m_paintSerial;
     if (m_focusRebuildTimer) {
         m_focusCacheSuspended = true;
         m_focusRebuildTimer->start(150);
