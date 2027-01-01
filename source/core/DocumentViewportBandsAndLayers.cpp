@@ -755,7 +755,20 @@ DocumentViewport::ensureGestureContentSnapshot(Page* page, int pageIndex, qreal 
         // page (4096 x 4096 x 4 B): past the cap the snapshot is upscaled
         // during the gesture and the release repaint restores full crispness.
         constexpr qreal kMaxSnapshotDimPx = 4096.0;
-        const qreal scale = qMin(m_zoomLevel, kMaxSnapshotDimPx / (maxPageDim * dpr));
+        qreal scale = qMin(m_zoomLevel, kMaxSnapshotDimPx / (maxPageDim * dpr));
+        if (!m_zoomGestureActive) {
+            // A rapid zoom run (buttons/shortcuts/wheel) is transient: the
+            // settle repaint restores crispness. Bound the bitmap to roughly
+            // the cost of one page trace at 1x (~1.6 MP) so a run that starts
+            // at 2x zoom does not pay a 3-4x heavier trace just to blit it
+            // for a few frames; the blit simply stretches it until settle.
+            constexpr qreal kRapidRunMaxPixels = 1.6e6;
+            const qreal pagePx =
+                pageSize.width() * pageSize.height() * dpr * dpr;
+            if (pagePx > 0.0 && pagePx * scale * scale > kRapidRunMaxPixels) {
+                scale = qSqrt(kRapidRunMaxPixels / pagePx);
+            }
+        }
         const int pw = qMax(1, qCeil(pageSize.width() * scale * dpr));
         const int ph = qMax(1, qCeil(pageSize.height() * scale * dpr));
         QPixmap pixmap(pw, ph);

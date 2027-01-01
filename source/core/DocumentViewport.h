@@ -3226,10 +3226,12 @@ private:
     /// uses the quantized gesture DPI ladder instead of the full 300 DPI cap.
     /// Cleared by endZoomGesture() (or onScrollSettled() as a safety net).
     bool m_zoomGestureActive = false;
-    /// v61: armed while a rapid run of zoom/pan steps is in flight (between the
+    /// v61: armed while a rapid run of zoom steps is in flight (between the
     /// second step inside the 150 ms settle window and the settle timer).
     /// renderPage() then blits the cached per-page content snapshot (scaled)
-    /// instead of re-tracing strokes/objects. Never set during a real pinch.
+    /// instead of re-tracing strokes/objects. A pan step during the session
+    /// keeps using it, but panning alone never arms a session (cached stroke
+    /// layers already make a pan step cheap). Never set during a real pinch.
     bool m_zoomSnapshotActive = false;
     /// Counts presented frames; lets the zoom/pan arming rule require that the
     /// previous step was actually painted, so programmatic setup calls made

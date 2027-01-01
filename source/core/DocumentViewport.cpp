@@ -315,10 +315,15 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     connect(m_focusRebuildTimer, &QTimer::timeout, this, [this]() {
         m_focusCacheSuspended = false;
         if (m_zoomSnapshotActive) {
-            // v61: the rapid zoom/pan run ended - drop the scaled snapshot
+            // v61: the rapid zoom run ended - drop the scaled snapshot
             // and repaint the settled frame crisp from the real caches.
             endZoomSnapshotSession();
             return;
+        }
+        // A snapshot cache kept past a jump (without an active session) is
+        // released once the view has settled for a beat.
+        if (!m_gestureSnapshots.isEmpty()) {
+            clearGestureContentSnapshots();
         }
         update();
     });
@@ -1518,10 +1523,10 @@ void DocumentViewport::setZoomLevel(qreal zoom)
 void DocumentViewport::setPanOffset(QPointF offset, bool steppedScroll)
 {
     // Pan in flight: suspend the focus cache (see setZoomLevel for rationale).
-    // Same rapid-run detection as setZoomLevel: once a second pan step lands
-    // inside the settle window, page ink blits from the content snapshot.
-    const bool rapidPanRun = m_focusRebuildTimer && m_focusRebuildTimer->isActive()
-        && m_paintSerial != m_lastZoomPanPaintSerial;
+    // Panning itself does not arm a snapshot session: the cached stroke
+    // layers already make a pan step cheap, while building a full-page
+    // snapshot for it costs several pan frames. An active zoom session (and
+    // its snapshot) simply keeps serving through the pan.
     m_lastZoomPanPaintSerial = m_paintSerial;
     if (m_focusRebuildTimer) {
         m_focusCacheSuspended = true;
@@ -1533,21 +1538,15 @@ void DocumentViewport::setPanOffset(QPointF offset, bool steppedScroll)
     clampPanOffset();
 
     // A pan step that covers a large share of the viewport is a jump (page
-    // jump, scrollbar thumb, Home/End), not a smooth pan run: drop any rapid
-    // snapshot session instead of blitting the old page's bitmap for one frame
-    // and leave the jump itself to the normal (clipped) render path.
+    // jump, scrollbar thumb, Home/End), not a smooth pan run: stop serving
+    // the snapshot so the jump and the settled view render normally. The
+    // cached bitmaps stay (validated by revision) until the settle timer.
     const QPointF panDeltaPx = (m_panOffset - prevPan) * m_zoomLevel;
     const qreal panJumpPx = qMax(qAbs(panDeltaPx.x()), qAbs(panDeltaPx.y()));
     const qreal jumpLimitPx =
         0.5 * qreal(qMax(width(), height()));
-    const bool bigPanJump = panJumpPx > jumpLimitPx;
-    if (bigPanJump) {
-        if (m_zoomSnapshotActive) {
-            endZoomSnapshotSession();
-        }
-    } else if (rapidPanRun && s_zoomUsesFullRender && !m_zoomGestureActive
-        && !m_gesture.isActive() && m_document && !m_document->isEdgeless()) {
-        m_zoomSnapshotActive = true;
+    if (panJumpPx > jumpLimitPx && m_zoomSnapshotActive) {
+        m_zoomSnapshotActive = false;
     }
     
     updateCurrentPageIndex();
