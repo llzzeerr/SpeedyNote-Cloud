@@ -7,6 +7,10 @@ name: Perf A/B (upstream)
 # Upstream is not touched: its sources are checked out read-only for the job.
 
 on:
+  # pull_request_target is not usable here; pushing this branch is the trigger
+  push:
+    branches:
+      - 'perf/ab-bench'
   workflow_dispatch:
     inputs:
       upstream_repo:
@@ -39,8 +43,8 @@ permissions:
 
 jobs:
   upstream-bench-macos:
-    name: Upstream benchmark (macOS, ${{ inputs.upstream_ref }})
-    if: ${{ inputs.run_upstream }}
+    name: Upstream benchmark (macOS, ${{ inputs.upstream_ref || 'main' }})
+    if: ${{ github.event_name == 'push' || inputs.run_upstream }}
     runs-on: macos-latest
     timeout-minutes: 90
     env:
@@ -51,8 +55,8 @@ jobs:
       - name: Checkout upstream
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.upstream_repo }}
-          ref: ${{ inputs.upstream_ref }}
+          repository: ${{ inputs.upstream_repo || 'alpha-liu-01/SpeedyNote' }}
+          ref: ${{ inputs.upstream_ref || 'main' }}
           path: upstream
           fetch-depth: 1
 
@@ -101,8 +105,8 @@ jobs:
         working-directory: upstream
         env:
           QT_QPA_PLATFORM: offscreen
-          SPEEDYNOTE_SCALING_NS: ${{ inputs.scaling_ns }}
-          SPEEDYNOTE_SCALING_KINDS: ${{ inputs.scaling_kinds }}
+          SPEEDYNOTE_SCALING_NS: ${{ inputs.scaling_ns || '10,1000' }}
+          SPEEDYNOTE_SCALING_KINDS: ${{ inputs.scaling_kinds || 'paged,pdf' }}
         run: |
           set -euo pipefail
           mkdir -p perf-out
@@ -121,7 +125,7 @@ jobs:
 
   local-bench-macos:
     name: Local branch benchmark (macOS)
-    if: ${{ inputs.run_local }}
+    if: ${{ github.event_name == 'push' || inputs.run_local }}
     runs-on: macos-latest
     timeout-minutes: 60
     env:
