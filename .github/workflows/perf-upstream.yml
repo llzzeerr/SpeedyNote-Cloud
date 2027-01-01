@@ -1,0 +1,190 @@
+name: Perf A/B (upstream)
+
+# Runs the upstream SpeedyNote 2.0 benchmark harness on a GitHub-hosted runner,
+# next to this branch's own `--benchmark` harness on the same runner image, so
+# the two projects can be compared without depending on a local machine.
+#
+# Upstream is not touched: its sources are checked out read-only for the job.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_repo:
+        description: 'Upstream repository (owner/name)'
+        default: 'alpha-liu-01/SpeedyNote'
+        required: true
+      upstream_ref:
+        description: 'Upstream ref to build'
+        default: 'main'
+        required: true
+      scaling_ns:
+        description: 'SPEEDYNOTE_SCALING_NS (page counts)'
+        default: '10,1000'
+        required: true
+      scaling_kinds:
+        description: 'SPEEDYNOTE_SCALING_KINDS (paged,pdf,imported,edgeless,edgelesswide)'
+        default: 'paged,pdf'
+        required: true
+      run_local:
+        description: 'Also run this branch --benchmark on the same runner image'
+        type: boolean
+        default: true
+      run_upstream:
+        description: 'Run the upstream benchmark job'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  upstream-bench-macos:
+    name: Upstream benchmark (macOS, ${{ inputs.upstream_ref }})
+    if: ${{ inputs.run_upstream }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      QT_VERSION: 6.9.3
+      MUPDF_VERSION: 1.24.10
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: Checkout upstream
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.upstream_repo }}
+          ref: ${{ inputs.upstream_ref }}
+          path: upstream
+          fetch-depth: 1
+
+      - name: Record upstream commit
+        id: upstream
+        working-directory: upstream
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "subject=$(git log -1 --format=%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          modules: qtshadertools
+          cache: true
+          cache-key-prefix: qt-macos-perf-upstream-${{ env.QT_VERSION }}
+
+      - name: Restore MuPDF cache
+        id: cache-mupdf
+        uses: actions/cache@v4
+        with:
+          path: upstream/macos/mupdf-build
+          key: macos-mupdf-${{ env.MUPDF_VERSION }}-upstream-${{ hashFiles('upstream/macos/build-mupdf.sh') }}
+
+      - name: Build MuPDF (skipped on cache hit)
+        if: steps.cache-mupdf.outputs.cache-hit != 'true'
+        working-directory: upstream
+        run: ./macos/build-mupdf.sh
+
+      - name: Configure & build (Release, ENABLE_BENCHMARK=ON)
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DSPEEDYNOTE_GPU_CANVAS=ON \
+            -DENABLE_BENCHMARK=ON \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)"
+
+      - name: Run upstream --bench-scaling
+        working-directory: upstream
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SPEEDYNOTE_SCALING_NS: ${{ inputs.scaling_ns }}
+          SPEEDYNOTE_SCALING_KINDS: ${{ inputs.scaling_kinds }}
+        run: |
+          set -euo pipefail
+          mkdir -p perf-out
+          ./build/speedynote --bench-scaling \
+            --bench-out perf-out \
+            --bench-label "upstream-${{ steps.upstream.outputs.sha }}" \
+            2>&1 | tee perf-out/run.log
+
+      - name: Upload upstream artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-bench-macos
+          path: upstream/perf-out
+          if-no-files-found: warn
+
+  local-bench-macos:
+    name: Local branch benchmark (macOS)
+    if: ${{ inputs.run_local }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      QT_VERSION: 6.9.3
+      MUPDF_VERSION: 1.24.10
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          cache: true
+          cache-key-prefix: qt-macos-perf-local-${{ env.QT_VERSION }}
+
+      - name: Restore MuPDF cache
+        id: cache-mupdf
+        uses: actions/cache@v4
+        with:
+          path: macos/mupdf-build
+          key: macos-mupdf-${{ env.MUPDF_VERSION }}-perf-local-${{ hashFiles('macos/build-mupdf.sh') }}
+
+      - name: Build MuPDF (skipped on cache hit)
+        if: steps.cache-mupdf.outputs.cache-hit != 'true'
+        run: ./macos/build-mupdf.sh
+
+      - name: Configure (Release, GPU default on)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-bench \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSPEEDYNOTE_GPU_DEFAULT_ON=ON \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
+
+      - name: Build
+        run: cmake --build build-bench --parallel "$(sysctl -n hw.ncpu)"
+
+      - name: Run benchmark (CPU baseline)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SPEEDYNOTE_GPU: '0'
+        run: |
+          set -euo pipefail
+          mkdir -p perf-out
+          build-bench/speedynote --benchmark --benchmark-out perf-out/benchmark-cpu.json \
+            2>&1 | tee perf-out/bench-cpu.log
+
+      - name: Run benchmark (default build / GPU path)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          build-bench/speedynote --benchmark --benchmark-out perf-out/benchmark-gpu.json \
+            2>&1 | tee perf-out/bench-gpu.log
+
+      - name: Upload local artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-bench-macos
+          path: perf-out
+          if-no-files-found: warn
