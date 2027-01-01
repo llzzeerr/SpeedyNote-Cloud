@@ -125,7 +125,7 @@ jobs:
 
   local-bench-macos:
     name: Local branch benchmark (macOS)
-    if: ${{ github.event_name == 'push' || inputs.run_local }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_local }}
     runs-on: macos-latest
     timeout-minutes: 60
     env:
