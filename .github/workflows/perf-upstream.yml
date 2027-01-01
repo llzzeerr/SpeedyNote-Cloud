@@ -48,7 +48,7 @@ on:
         required: false
       ab_rounds:
         description: 'Number of interleaved base/candidate benchmark rounds'
-        default: '2'
+        default: '3'
         required: false
 
 permissions:
@@ -214,7 +214,7 @@ jobs:
       - name: Run interleaved benchmarks
         env:
           QT_QPA_PLATFORM: offscreen
-          AB_ROUNDS: ${{ inputs.ab_rounds || '2' }}
+          AB_ROUNDS: ${{ inputs.ab_rounds || '3' }}
         run: |
           set -euo pipefail
           mkdir -p perf-out

@@ -3236,6 +3236,11 @@ private:
     /// before the first frame (open, restore zoom/pan) never arm a session.
     quint64 m_paintSerial = 0;
     quint64 m_lastZoomPanPaintSerial = 0;
+    /// Pages drawn by the last full paint. A rapid zoom/pan run only builds a
+    /// content snapshot for a page that was already on screen the previous
+    /// frame; a page that just jumped into view (page jump / jump to page)
+    /// renders clipped once instead of rasterising the whole page unprompted.
+    QSet<int> m_lastPaintedPages;
     /// 150ms single-shot. Restarted on every setPanOffset / setZoomLevel.
     /// On timeout, clears m_focusCacheSuspended and triggers an update().
     QTimer* m_focusRebuildTimer = nullptr;

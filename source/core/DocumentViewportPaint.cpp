@@ -528,6 +528,14 @@ void DocumentViewport::paintScene(QPainter& painter, const QRect& dirtyRect,
         
         painter.restore();
     }
+    if (!isPartialUpdate && !m_gpuOverlayPass && !m_gpuContentOnlyPass) {
+        // Remember which pages were on screen for the next frame (see
+        // m_lastPaintedPages: snapshot build eligibility during rapid runs).
+        m_lastPaintedPages.clear();
+        for (int pageIdx : visible) {
+            m_lastPaintedPages.insert(pageIdx);
+        }
+    }
     m_gpuSkipStaticContent = false;
     m_gpuOverlayPass = false;
     
@@ -801,7 +809,8 @@ void DocumentViewport::renderPage(QPainter& painter, Page* page, int pageIndex)
                                      .intersected(pageLocal);
             const qreal viewArea = visibleRect().width() * visibleRect().height();
             allowSnapshotBuild = !shown.isEmpty() && viewArea > 0.0
-                && shown.width() * shown.height() >= viewArea * 0.5;
+                && shown.width() * shown.height() >= viewArea * 0.5
+                && m_lastPaintedPages.contains(pageIndex);
         }
         const GestureContentSnapshot* snap =
             ensureGestureContentSnapshot(page, pageIndex, devicePixelRatioF(),

@@ -507,6 +507,7 @@ void DocumentViewport::setDocument(Document* doc)
     m_laserOnlyUpdate = false;
     // Gesture snapshots belong to the outgoing document's pages.
     m_zoomSnapshotActive = false;
+    m_lastPaintedPages.clear();
     clearGestureContentSnapshots();
     
     // Emit selection changed signal after document change
