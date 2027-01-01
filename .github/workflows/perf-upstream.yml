@@ -42,6 +42,14 @@ on:
         description: 'Run the upstream benchmark job'
         type: boolean
         default: true
+      base_ref:
+        description: 'Baseline ref for the same-runner local A/B (default: main)'
+        default: 'main'
+        required: false
+      ab_rounds:
+        description: 'Number of interleaved base/candidate benchmark rounds'
+        default: '2'
+        required: false
 
 permissions:
   contents: read
@@ -139,17 +147,36 @@ jobs:
           if-no-files-found: warn
 
   local-bench-linux:
-    name: Local branch benchmark (Linux)
+    name: A/B benchmark (Linux, ${{ inputs.base_ref || 'main' }} vs branch)
     if: ${{ github.event_name == 'push' || inputs.run_local }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       DEBIAN_FRONTEND: noninteractive
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CMAKE_C_COMPILER_LAUNCHER: ccache
     steps:
-      - name: Checkout code
+      # GitHub-hosted runners vary by tens of percent between jobs, so the
+      # baseline and the candidate are built and measured back-to-back on the
+      # SAME runner, interleaved over several rounds. Compare base-* with cur-*
+      # from this one job only; never against a number from another run.
+      - name: Checkout candidate (this branch)
         uses: actions/checkout@v4
+        with:
+          path: cur-src
+
+      - name: Checkout baseline
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base_ref || 'main' }}
+          path: base-src
+          fetch-depth: 1
+
+      - name: Record commits
+        id: commits
+        run: |
+          echo "base=$(git -C base-src rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "cur=$(git -C cur-src rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install build dependencies
         run: |
@@ -168,39 +195,57 @@ jobs:
           key: linux-perf-local-release
           max-size: 500M
 
-      - name: Configure (Release, GPU default on)
+      - name: Build baseline
         run: |
           set -euo pipefail
-          cmake -S . -B build-bench -G Ninja \
+          cmake -S base-src -B build-base -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DSPEEDYNOTE_GPU_DEFAULT_ON=ON
+          cmake --build build-base --parallel "$(nproc)"
 
-      - name: Build
-        run: cmake --build build-bench --parallel "$(nproc)"
+      - name: Build candidate
+        run: |
+          set -euo pipefail
+          cmake -S cur-src -B build-cur -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSPEEDYNOTE_GPU_DEFAULT_ON=ON
+          cmake --build build-cur --parallel "$(nproc)"
 
-      - name: Run benchmark (CPU baseline)
+      - name: Run interleaved benchmarks
         env:
           QT_QPA_PLATFORM: offscreen
-          SPEEDYNOTE_GPU: '0'
+          AB_ROUNDS: ${{ inputs.ab_rounds || '2' }}
         run: |
           set -euo pipefail
           mkdir -p perf-out
-          build-bench/speedynote --benchmark --benchmark-out perf-out/benchmark-cpu.json \
-            2>&1 | tee perf-out/bench-cpu.log
-
-      - name: Run benchmark (default build / GPU path)
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          set -euo pipefail
-          mkdir -p perf-out
-          build-bench/speedynote --benchmark --benchmark-out perf-out/benchmark-gpu.json \
-            2>&1 | tee perf-out/bench-gpu.log
+          run_one() {  # side cpu|gpu round
+            local side="$1" mode="$2" round="$3"
+            local name="r${round}-${side}-${mode}"
+            if [ "$mode" = cpu ]; then
+              QT_QPA_PLATFORM=offscreen SPEEDYNOTE_GPU=0 \
+                "build-${side}/speedynote" --benchmark \
+                --benchmark-out "perf-out/${name}.json" \
+                > "perf-out/${name}.log" 2>&1
+            else
+              env -u SPEEDYNOTE_GPU QT_QPA_PLATFORM=offscreen \
+                "build-${side}/speedynote" --benchmark \
+                --benchmark-out "perf-out/${name}.json" \
+                > "perf-out/${name}.log" 2>&1
+            fi
+            grep '^\[BENCH\]' "perf-out/${name}.log" | tail -3 || true
+          }
+          for round in $(seq 1 "$AB_ROUNDS"); do
+            for side in base cur; do
+              run_one "$side" cpu "$round"
+              run_one "$side" gpu "$round"
+            done
+          done
+          ls -l perf-out
 
       - name: Upload local artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: local-bench-linux
+          name: local-ab-linux
           path: perf-out
           if-no-files-found: warn
