@@ -1528,10 +1528,24 @@ void DocumentViewport::setPanOffset(QPointF offset, bool steppedScroll)
         m_focusRebuildTimer->start(150);
     }
 
+    const QPointF prevPan = m_panOffset;
     m_panOffset = offset;
     clampPanOffset();
 
-    if (rapidPanRun && s_zoomUsesFullRender && !m_zoomGestureActive
+    // A pan step that covers a large share of the viewport is a jump (page
+    // jump, scrollbar thumb, Home/End), not a smooth pan run: drop any rapid
+    // snapshot session instead of blitting the old page's bitmap for one frame
+    // and leave the jump itself to the normal (clipped) render path.
+    const QPointF panDeltaPx = (m_panOffset - prevPan) * m_zoomLevel;
+    const qreal panJumpPx = qMax(qAbs(panDeltaPx.x()), qAbs(panDeltaPx.y()));
+    const qreal jumpLimitPx =
+        0.5 * qreal(qMax(width(), height()));
+    const bool bigPanJump = panJumpPx > jumpLimitPx;
+    if (bigPanJump) {
+        if (m_zoomSnapshotActive) {
+            endZoomSnapshotSession();
+        }
+    } else if (rapidPanRun && s_zoomUsesFullRender && !m_zoomGestureActive
         && !m_gesture.isActive() && m_document && !m_document->isEdgeless()) {
         m_zoomSnapshotActive = true;
     }
