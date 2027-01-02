@@ -9,6 +9,16 @@ name: User-flow perf compare (Windows release builds)
 # upstream's internal bench flags are not available there).
 
 on:
+  # workflow_dispatch is rejected by the API while the workflow only lives on
+  # a non-default branch, so a path-filtered push on the perf branch triggers
+  # the same run.
+  push:
+    branches:
+      - 'perf/ab-bench'
+    paths:
+      - '.github/workflows/perf-flow-windows.yml'
+      - 'benchmarks/flow-windows.ps1'
+      - 'benchmarks/fixtures/flow-standard.snb/**'
   workflow_dispatch:
     inputs:
       our_tag:
