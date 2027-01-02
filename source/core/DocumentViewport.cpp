@@ -1525,27 +1525,24 @@ void DocumentViewport::setPanOffset(QPointF offset, bool steppedScroll)
     // Pan in flight: suspend the focus cache (see setZoomLevel for rationale).
     // Panning itself does not arm a snapshot session: the cached stroke
     // layers already make a pan step cheap, while building a full-page
-    // snapshot for it costs several pan frames. An active zoom session (and
-    // its snapshot) simply keeps serving through the pan.
+    // snapshot for it costs several pan frames. A snapshot session armed by
+    // a zoom run is ended by the first pan step (see below).
     m_lastZoomPanPaintSerial = m_paintSerial;
     if (m_focusRebuildTimer) {
         m_focusCacheSuspended = true;
         m_focusRebuildTimer->start(150);
     }
 
-    const QPointF prevPan = m_panOffset;
     m_panOffset = offset;
     clampPanOffset();
 
-    // A pan step that covers a large share of the viewport is a jump (page
-    // jump, scrollbar thumb, Home/End), not a smooth pan run: stop serving
-    // the snapshot so the jump and the settled view render normally. The
-    // cached bitmaps stay (validated by revision) until the settle timer.
-    const QPointF panDeltaPx = (m_panOffset - prevPan) * m_zoomLevel;
-    const qreal panJumpPx = qMax(qAbs(panDeltaPx.x()), qAbs(panDeltaPx.y()));
-    const qreal jumpLimitPx =
-        0.5 * qreal(qMax(width(), height()));
-    if (panJumpPx > jumpLimitPx && m_zoomSnapshotActive) {
+    // Any pan step means the rapid zoom run is over: the GPU tile path and
+    // the CPU focus cache both pan cheaper than the snapshot blit does, so
+    // stop serving snapshots as soon as the user pans (a zoom run followed
+    // by a pan would otherwise keep the snapshot for up to the 150 ms settle
+    // window and regress pan.step). Snapshots stay cached until the settle
+    // timer drops them; the next paint renders normally.
+    if (m_zoomSnapshotActive) {
         m_zoomSnapshotActive = false;
     }
     
