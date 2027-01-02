@@ -1,0 +1,115 @@
+name: User-flow perf compare (Windows release builds)
+
+# Compares the two projects using their *published* Windows installers, with
+# no compilation at all: our latest release against upstream's release tag.
+# Runs on a GitHub-hosted Windows runner and measures the user flow:
+#   cold launch -> open a notebook -> (CPU settles) -> export PDF / SNBX
+# plus our own built-in `--benchmark` suite (the harness ships in our release
+# builds; upstream's release binaries are built without ENABLE_BENCHMARK, so
+# upstream's internal bench flags are not available there).
+
+on:
+  workflow_dispatch:
+    inputs:
+      our_tag:
+        description: 'Our release tag (e.g. nightly-20261229-9)'
+        default: 'nightly-20261229-9'
+        required: true
+      our_repo:
+        description: 'Our repository'
+        default: 'llzzeerr/SpeedyNote-Cloud'
+        required: true
+      upstream_tag:
+        description: 'Upstream release tag (e.g. v2.0.0-alpha1)'
+        default: 'v2.0.0-alpha1'
+        required: true
+      upstream_repo:
+        description: 'Upstream repository'
+        default: 'alpha-liu-01/SpeedyNote'
+        required: true
+      gui_rounds:
+        description: 'Rounds per GUI measurement'
+        default: '3'
+
+permissions:
+  contents: read
+
+jobs:
+  flow-compare-windows:
+    name: Flow compare (windows-latest, release installers)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout (fixture + script)
+        uses: actions/checkout@v4
+
+      - name: Download release installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force ours, theirs | Out-Null
+          gh release download "${{ inputs.our_tag }}" --repo ${{ inputs.our_repo }} -p '*amd64.exe' -D ours
+          gh release download "${{ inputs.upstream_tag }}" --repo ${{ inputs.upstream_repo }} -p '*amd64.exe' -D theirs
+          Get-ChildItem ours, theirs | Format-Table Name, Length
+
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Install-Exe($dir, $target) {
+            $exe = Get-ChildItem $dir -Filter *.exe | Select-Object -First 1
+            if (-not $exe) { throw "no installer in $dir" }
+            $p = Start-Process -FilePath $exe.FullName `
+              -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=$target", "/LOG=$dir\install.log" `
+              -PassThru -Wait
+            Write-Host "$($exe.Name) exit=$($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { throw "install failed: $($exe.Name) exit $($p.ExitCode)" }
+            $found = Get-ChildItem $target -Recurse -Filter speedynote.exe | Select-Object -First 1
+            if (-not $found) { throw "speedynote.exe not found under $target" }
+            return $found.FullName
+          }
+          $ours = Install-Exe 'ours' 'C:\sn-ours'
+          $theirs = Install-Exe 'theirs' 'C:\sn-theirs'
+          Write-Host "ours=$ours"
+          Write-Host "theirs=$theirs"
+          "OURS_EXE=$ours" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "THEIRS_EXE=$theirs" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Record versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force flow-out | Out-Null
+          "=== ours: $env:OURS_EXE" | Tee-Object flow-out/versions.txt
+          & $env:OURS_EXE --version 2>&1 | Tee-Object -Append flow-out/versions.txt
+          & $env:OURS_EXE --help 2>&1 | Select-Object -First 20 | Tee-Object -Append flow-out/versions.txt
+          "=== upstream: $env:THEIRS_EXE" | Tee-Object -Append flow-out/versions.txt
+          & $env:THEIRS_EXE --version 2>&1 | Tee-Object -Append flow-out/versions.txt
+          & $env:THEIRS_EXE --help 2>&1 | Select-Object -First 20 | Tee-Object -Append flow-out/versions.txt
+          exit 0
+
+      - name: Run flow measurements
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $PWD 'benchmarks\fixtures\flow-standard.snb'
+          if (-not (Test-Path $fixture)) { throw "missing fixture: $fixture" }
+          & ./benchmarks/flow-windows.ps1 `
+            -OursExe $env:OURS_EXE `
+            -TheirsExe $env:THEIRS_EXE `
+            -Fixture $fixture `
+            -OutDir (Join-Path $PWD 'flow-out') `
+            -GuiRounds ${{ inputs.gui_rounds || '3' }}
+
+      - name: Upload flow results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-windows
+          path: |
+            flow-out
+            ours/install.log
+            theirs/install.log
+          if-no-files-found: warn

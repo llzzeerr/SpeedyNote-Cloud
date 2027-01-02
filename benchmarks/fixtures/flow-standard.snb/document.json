@@ -1,0 +1,85 @@
+{
+    "author": "",
+    "bundle_format_version": 3,
+    "created": "2027-01-02T11:55:46",
+    "default_background": {
+        "color": "#ffffffff",
+        "grid_color": "#c8c8c8",
+        "grid_spacing": 32,
+        "line_spacing": 32,
+        "page_height": 1056,
+        "page_width": 816,
+        "type": "none"
+    },
+    "last_accessed_page": 0,
+    "last_modified": "2027-01-02T11:55:46",
+    "mode": "paged",
+    "name": "Bench-standard",
+    "notebook_id": "6ff3f138-af14-4adc-8cd5-ec2838553804",
+    "page_count": 12,
+    "page_metadata": {
+        "2532f784-530b-4f8b-810e-8922f98a18bb": {
+            "height": 1056,
+            "width": 816
+        },
+        "2fadc87e-6f07-4f56-82c2-5344a97acd0e": {
+            "height": 1056,
+            "width": 816
+        },
+        "53695d2f-d0bf-4a16-ac95-9b15d8f68a3d": {
+            "height": 1056,
+            "width": 816
+        },
+        "5987bf7e-9fc7-4e6c-b687-efa0fbda42bc": {
+            "height": 1056,
+            "width": 816
+        },
+        "6aabc61c-ff49-4723-9367-6f973f43353d": {
+            "height": 1056,
+            "width": 816
+        },
+        "735d0626-bdba-4021-9c65-4e535938d7ff": {
+            "height": 1056,
+            "width": 816
+        },
+        "7c9ffcf3-f250-4179-aa37-d15263ba77d4": {
+            "height": 1056,
+            "width": 816
+        },
+        "8cea36ae-7cf8-40bb-8db2-4a7c9f2434f4": {
+            "height": 1056,
+            "width": 816
+        },
+        "ad45e8d4-aa69-4d56-953f-ea8d8d9cb3bb": {
+            "height": 1056,
+            "width": 816
+        },
+        "b8b3f201-7e61-48ff-8cb6-f815f9a49b28": {
+            "height": 1056,
+            "width": 816
+        },
+        "c429a640-61b7-4e7c-8492-6d6e058bcebe": {
+            "height": 1056,
+            "width": 816
+        },
+        "f1924293-9769-481e-8cbb-d7715334b724": {
+            "height": 1056,
+            "width": 816
+        }
+    },
+    "page_order": [
+        "ad45e8d4-aa69-4d56-953f-ea8d8d9cb3bb",
+        "5987bf7e-9fc7-4e6c-b687-efa0fbda42bc",
+        "2fadc87e-6f07-4f56-82c2-5344a97acd0e",
+        "53695d2f-d0bf-4a16-ac95-9b15d8f68a3d",
+        "f1924293-9769-481e-8cbb-d7715334b724",
+        "6aabc61c-ff49-4723-9367-6f973f43353d",
+        "2532f784-530b-4f8b-810e-8922f98a18bb",
+        "8cea36ae-7cf8-40bb-8db2-4a7c9f2434f4",
+        "7c9ffcf3-f250-4179-aa37-d15263ba77d4",
+        "c429a640-61b7-4e7c-8492-6d6e058bcebe",
+        "b8b3f201-7e61-48ff-8cb6-f815f9a49b28",
+        "735d0626-bdba-4021-9c65-4e535938d7ff"
+    ],
+    "pdf_path": ""
+}
