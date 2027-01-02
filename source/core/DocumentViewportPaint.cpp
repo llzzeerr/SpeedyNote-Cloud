@@ -64,16 +64,18 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
     if (m_gpuInitPending && m_document && !m_document->isEdgeless()) {
         // Deferred GPU warm-up (release default-on builds): the first frames
         // are painted by the CPU path immediately; spin up the Qt Quick canvas
-        // only once the viewport has been idle for a beat, so opening a
+        // only once the viewport has been idle for a while, so opening a
         // notebook never waits for scene-graph initialisation and the warm-up
         // burst never lands while the user is still reading the freshly
-        // opened page (or while the first paint sequence is still settling).
+        // opened page or any open-time background work is still draining.
         // Every repaint restarts the idle timer; a pointer press brings the
-        // canvas up immediately (see handlePointerEvent).
+        // canvas up immediately (see handlePointerEvent). The CPU path is
+        // fast for reading/scrolling/zooming anyway (on Windows its zoom beats
+        // the GPU fallback), so a few seconds of quiet is a good warm-up point.
         if (!m_gpuWarmupTimer) {
             m_gpuWarmupTimer = new QTimer(this);
             m_gpuWarmupTimer->setSingleShot(true);
-            m_gpuWarmupTimer->setInterval(1200);
+            m_gpuWarmupTimer->setInterval(3000);
             connect(m_gpuWarmupTimer, &QTimer::timeout, this,
                     [this]() { ensureGpuBackgroundReady(); });
         }
