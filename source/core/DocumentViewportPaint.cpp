@@ -138,8 +138,13 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
             // lags the rest during the drag. No explicit overlay update here:
             // it is a child in the same backing store and repaints with this
             // dirty region (same rule as the zoom fallback above).
-            const bool scrollFallback = isScrolling() && m_document
-                && !m_document->isEdgeless();
+            // Only once the canvas has actually presented a frame: before that
+            // (open, layout switch) the GPU path must build and present its
+            // first frame; the cover fallback handles that window instead.
+            const bool gpuFramePresented = !m_gpuCanvas->isHidden()
+                && !m_gpuCoverPending.load(std::memory_order_relaxed);
+            const bool scrollFallback = gpuFramePresented && isScrolling()
+                && m_document && !m_document->isEdgeless();
             if (scrollFallback) {
                 if (!m_gpuScrollFallbackActive) {
                     m_gpuScrollFallbackActive = true;
