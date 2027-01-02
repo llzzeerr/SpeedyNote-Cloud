@@ -36,8 +36,6 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QRegion>
-#include <QElapsedTimer>
-#include <cstdio>
 #include "../compat/qt_compat.h"  // Qt5/Qt6 input device shims
 #include <QtMath>     // For qPow
 #include <QtConcurrent>   // For async PDF rendering
@@ -62,20 +60,6 @@
 void DocumentViewport::paintEvent(QPaintEvent* event)
 {
     ++m_paintSerial;
-    static const bool paintTrace = qEnvironmentVariableIsSet("SPEEDYNOTE_PAINT_TRACE");
-    if (paintTrace) {
-        static QElapsedTimer traceClock;
-        if (!traceClock.isValid()) {
-            traceClock.start();
-        }
-        std::printf("[PAINTTRACE] serial=%llu t=%.3fms size=%dx%d regionRects=%d "
-                    "pending=%d canvas=%d zoomSnap=%d gpuFallback=%d\n",
-                    static_cast<unsigned long long>(m_paintSerial),
-                    traceClock.nsecsElapsed() / 1e6, width(), height(),
-                    event->region().rectCount(), m_gpuInitPending ? 1 : 0,
-                    m_gpuCanvas ? 1 : 0, m_zoomSnapshotActive ? 1 : 0,
-                    m_gpuZoomFallbackActive ? 1 : 0);
-    }
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuInitPending && m_document && !m_document->isEdgeless()) {
         // Deferred GPU warm-up (release default-on builds): the first frames
