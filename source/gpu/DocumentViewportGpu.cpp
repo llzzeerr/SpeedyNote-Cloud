@@ -206,6 +206,9 @@ void DocumentViewport::disableGpuRendering(const QString& reason)
     m_gpuTileContentActive = false;
     m_gpuFrameLayersValid = false;
     m_gpuSceneSignatureValid = false;
+    m_gpuScrollFallbackActive = false;
+    m_gpuScrollUsedFallback = false;
+    m_gpuScrollDrainPending.store(false, std::memory_order_relaxed);
     m_gpuSceneDirty = true;
     m_gpuHandoffStrokes.clear();
     clearGpuTiles();
@@ -364,11 +367,31 @@ void DocumentViewport::initGpuBackgroundIfRequested()
             if (swapped) {
                 m_gpuDiagFramesSwapped.fetch_add(1, std::memory_order_relaxed);
             }
-            if (!m_gpuCoverPending.load(std::memory_order_relaxed)) {
+            const bool coverPending =
+                m_gpuCoverPending.load(std::memory_order_relaxed);
+            const bool scrollDrain =
+                m_gpuScrollDrainPending.load(std::memory_order_relaxed);
+            if (!coverPending && !scrollDrain) {
                 return;
             }
             QMetaObject::invokeMethod(this, [this]() {
-                if (m_gpuShuttingDown || !m_gpuCoverPending.exchange(false)) {
+                if (m_gpuShuttingDown) {
+                    return;
+                }
+                bool changed = false;
+                if (m_gpuCoverPending.exchange(false)) {
+                    changed = true;
+                }
+                // The scroll drain only ends once the render thread has synced
+                // the settled scene itself: a frame left over from before the
+                // settle must not reveal the canvas at the old scroll position.
+                if (m_gpuScrollDrainPending.load(std::memory_order_relaxed)
+                    && m_gpuLastSyncedSignature.load(std::memory_order_relaxed)
+                        == m_gpuScrollDrainSignature) {
+                    m_gpuScrollDrainPending.store(false, std::memory_order_relaxed);
+                    changed = true;
+                }
+                if (!changed) {
                     return;
                 }
                 // The canvas now holds a rendered frame; repaint both layers so
@@ -837,6 +860,9 @@ QVector<GpuBackgroundLayer> DocumentViewport::gpuSceneLayers(qreal dpr)
     if (m_gpuFrameLayersValid
         && signature == m_gpuFrameLayersSignature
         && qFuzzyCompare(dpr + 1.0, m_gpuFrameLayersDpr + 1.0)) {
+        // Record which scene the render thread just synced, so the overlay can
+        // tell when a frame built after a scroll settle has been presented.
+        m_gpuLastSyncedSignature.store(signature, std::memory_order_relaxed);
         return m_gpuFrameLayers;
     }
     QVector<GpuBackgroundLayer> layers = buildGpuBackgroundLayers(dpr);
@@ -846,6 +872,7 @@ QVector<GpuBackgroundLayer> DocumentViewport::gpuSceneLayers(qreal dpr)
     m_gpuFrameLayersValid = true;
     m_gpuSceneSignature = signature;
     m_gpuSceneSignatureValid = true;
+    m_gpuLastSyncedSignature.store(signature, std::memory_order_relaxed);
     // updatePaintNode() calls this from the render thread; keep the revision
     // bookkeeping on the GUI thread only (a missing note merely costs one
     // extra rebuild on the next edit).

@@ -11631,6 +11631,143 @@ public:
         return true;
     }
 
+    // A thick pen's live stroke must render the same pixels as the committed
+    // full-stroke outline. The live cache repaints only a tail window each
+    // frame by re-rendering sliced sub-strokes; with wide ink the slice's own
+    // (clamped) end geometry fell inside that window and left shape errors the
+    // full stroke did not have, so ink changed appearance at pen-up.
+    static bool testPenLiveStrokeMatchesFullRender() {
+        printf("  testPenLiveStrokeMatchesFullRender... ");
+        auto fail = [](const char* message) {
+            printf("FAILED: %s\n", message);
+            return false;
+        };
+        auto doc = Document::createNew("live stroke parity");
+        doc->addPage();
+        DocumentViewport viewport;
+        viewport.setAttribute(Qt::WA_DontShowOnScreen, true);
+        viewport.resize(1200, 800);
+        viewport.show();
+        QApplication::processEvents();
+        viewport.setDocument(doc.get());
+        viewport.setLayoutMode(LayoutMode::SingleColumn);
+        viewport.setZoomLevel(1.0);
+        viewport.setPanOffset(QPointF(0, 0));
+        viewport.setDarkMode(false);
+        viewport.setCurrentTool(ToolType::Pen);
+        viewport.setPenColor(QColor(20, 20, 20));
+        viewport.setPenThickness(28.0);
+        QApplication::processEvents();
+
+        auto makeEvent = [&](PointerEvent::Type type, const QPointF& pos, qreal pressure) {
+            PointerEvent e;
+            e.type = type;
+            e.source = PointerEvent::Stylus;
+            e.viewportPos = pos;
+            e.button = Qt::LeftButton;
+            e.pressure = pressure;
+            e.pageHit = viewport.viewportToPage(pos);
+            return e;
+        };
+
+        const qreal dpr = viewport.devicePixelRatioF();
+        QImage scratch(qMax(1, qCeil(viewport.width() * dpr)),
+                       qMax(1, qCeil(viewport.height() * dpr)),
+                       QImage::Format_ARGB32_Premultiplied);
+        scratch.setDevicePixelRatio(dpr);
+        // Advance one live frame exactly like paintEvent does (only the cache
+        // and blit matter here; the scratch image receives the blit).
+        auto advanceLiveFrame = [&]() {
+            scratch.fill(Qt::transparent);
+            QPainter painter(&scratch);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            viewport.renderCurrentStrokeIncremental(painter);
+            painter.end();
+        };
+
+        // Wide, curvy stroke that loops back over itself, with varying
+        // pressure, so the tail window covers self-overlapping wide ink.
+        QVector<QPointF> path;
+        const int sampleCount = 90;
+        for (int i = 0; i <= sampleCount; ++i) {
+            const qreal t = qreal(i) / qreal(sampleCount);
+            const qreal x = 150.0 + t * 280.0 + qSin(t * 6.0 * M_PI) * 48.0;
+            const qreal y = 220.0 + qCos(t * 4.0 * M_PI) * 58.0 + t * 110.0;
+            path.append(viewport.pageToViewport(0, QPointF(x, y)));
+        }
+        viewport.handlePointerEvent(makeEvent(PointerEvent::Press, path.first(), 0.45));
+        advanceLiveFrame();
+        for (int i = 1; i < path.size(); ++i) {
+            const qreal pressure = 0.45 + 0.5 * qAbs(qSin(qreal(i) * 0.17));
+            viewport.handlePointerEvent(
+                makeEvent(PointerEvent::Move, path[i], pressure));
+            if (i == 38) {
+                // Inside the decimation radius: raises the head pressure in
+                // place without appending a point.
+                viewport.handlePointerEvent(makeEvent(
+                    PointerEvent::Move, path[i] + QPointF(0.3, 0.2), 1.0));
+            }
+            advanceLiveFrame();
+        }
+
+        scratch.fill(Qt::transparent);
+        QImage incremental(scratch.size(), scratch.format());
+        incremental.setDevicePixelRatio(dpr);
+        {
+            incremental.fill(Qt::transparent);
+            QPainter painter(&incremental);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            viewport.renderCurrentStrokeIncremental(painter);
+            painter.end();
+        }
+
+        // Re-render from an empty cache: this is the full-stroke outline the
+        // pen-up handoff and the committed stroke use.
+        viewport.m_lastRenderedPointIndex = 0;
+        viewport.m_lastRenderedEndPressure = -1.0;
+        QImage full(scratch.size(), scratch.format());
+        full.setDevicePixelRatio(dpr);
+        {
+            full.fill(Qt::transparent);
+            QPainter painter(&full);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            viewport.renderCurrentStrokeIncremental(painter);
+            painter.end();
+        }
+
+        // Finish the stroke so the viewport is left in a clean state.
+        viewport.handlePointerEvent(
+            makeEvent(PointerEvent::Release, path.last(), 0.6));
+        QApplication::processEvents();
+
+        if (incremental.size() != full.size()) {
+            return fail("render target size changed mid-check");
+        }
+        int diffPixels = 0;
+        int maxDelta = 0;
+        for (int y = 0; y < full.height(); ++y) {
+            const QRgb* a = reinterpret_cast<const QRgb*>(incremental.constScanLine(y));
+            const QRgb* b = reinterpret_cast<const QRgb*>(full.constScanLine(y));
+            for (int x = 0; x < full.width(); ++x) {
+                if (a[x] == b[x]) {
+                    continue;
+                }
+                ++diffPixels;
+                maxDelta = qMax(maxDelta, qMax(qAbs(qRed(a[x]) - qRed(b[x])),
+                    qMax(qAbs(qGreen(a[x]) - qGreen(b[x])),
+                         qAbs(qBlue(a[x]) - qBlue(b[x])))));
+            }
+        }
+        if (diffPixels != 0) {
+            printf("FAILED: live incremental stroke differs from full-stroke "
+                   "render (%d px, max channel delta %d)\n",
+                   diffPixels, maxDelta);
+            return false;
+        }
+        printf("PASSED\n");
+        return true;
+    }
+
     static bool runUnitTests() {
         printf("\n=== DocumentViewport Unit Tests ===\n\n");
         
@@ -11755,6 +11892,7 @@ public:
         runTest(testPdfCacheFallbackAcrossDpi, "testPdfCacheFallbackAcrossDpi");
         runTest(testAsyncPdfCacheEntryRetention, "testAsyncPdfCacheEntryRetention");
         runTest(testGestureContentSnapshot, "testGestureContentSnapshot");
+        runTest(testPenLiveStrokeMatchesFullRender, "testPenLiveStrokeMatchesFullRender");
         runTest(testTextPressEditsExistingBox, "testTextPressEditsExistingBox");
         runTest(testSetPdfCanvasMargins, "testSetPdfCanvasMargins");
         runTest(testPdfBlankBands, "testPdfBlankBands");

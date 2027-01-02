@@ -39,6 +39,7 @@ bool DocumentViewport::s_laserFrameCacheEnabled = true;
 #include "../../markdown/qmarkdowntextedit.h"
 
 #include <QPainter>
+#include <QPainterPath>
 #include <QRegion>
 #include "../compat/qt_compat.h"  // Qt5/Qt6 input device shims
 #include <QtMath>     // For qPow
@@ -3431,6 +3432,7 @@ void DocumentViewport::resetCurrentStrokeCache()
     }
     m_currentStrokeCache.fill(Qt::transparent);
     m_lastRenderedPointIndex = 0;
+    m_lastRenderedEndPressure = -1.0;
     
     // Track the transform state when cache was created
     m_cacheZoom = m_zoomLevel;
@@ -3471,51 +3473,96 @@ QRect DocumentViewport::currentStrokeTailRect(int fromIndex, const QTransform& t
 QVector<QPair<int, int>> DocumentViewport::currentStrokeRangesTouching(
     const QRect& cacheRect, const QTransform& toCache) const
 {
-    QVector<QPair<int, int>> runs;
+    QVector<QPair<int, int>> merged;
     const int n = static_cast<int>(m_currentStroke.points.size());
     if (n < 2) {
-        return runs;
+        return merged;
     }
-    
-    // Same padding the target region was built with, so a segment is only
-    // discarded when its outline cannot reach the region.
+
+    // Padding around a segment's control points: half the widest outline
+    // (baseThickness/2 at full pressure) plus Catmull-Rom overshoot and the
+    // antialiased fringe.
     const qreal pad = m_currentStroke.baseThickness + 2.0;
+    const qreal halfWidth = m_currentStroke.baseThickness * 0.5 + 2.0;
     const QRectF target(cacheRect);
-    
-    // Testing segments rather than points keeps a long segment that merely
-    // passes through the region from being missed.
-    int runStart = -1;
-    for (int i = 0; i + 1 < n; ++i) {
-        const QPointF& a = m_currentStroke.points[i].pos;
-        const QPointF& b = m_currentStroke.points[i + 1].pos;
-        const QRectF box(QPointF(qMin(a.x(), b.x()) - pad, qMin(a.y(), b.y()) - pad),
-                         QPointF(qMax(a.x(), b.x()) + pad, qMax(a.y(), b.y()) + pad));
-        
-        if (toCache.mapRect(box).intersects(target)) {
-            if (runStart < 0) {
-                runStart = i;
-            }
-        } else if (runStart >= 0) {
-            runs.append({runStart, i});
-            runStart = -1;
+
+    auto pointsTouch = [&](int first, int last, qreal margin) {
+        first = qMax(0, first);
+        last = qMin(n - 1, last);
+        if (first > last) {
+            return false;
         }
-    }
-    if (runStart >= 0) {
-        runs.append({runStart, n - 1});
-    }
-    
-    // Widen each run with curve context and merge the runs that meet, so every
-    // repainted segment sees the neighbours a full-stroke render would give it.
-    QVector<QPair<int, int>> merged;
-    merged.reserve(runs.size());
-    for (const QPair<int, int>& run : runs) {
-        const int first = qMax(0, run.first - STROKE_TAIL_CONTEXT_POINTS);
-        const int last = qMin(n - 1, run.second + STROKE_TAIL_CONTEXT_POINTS);
-        if (!merged.isEmpty() && first <= merged.last().second + 1) {
+        qreal minX = m_currentStroke.points[first].pos.x();
+        qreal maxX = minX;
+        qreal minY = m_currentStroke.points[first].pos.y();
+        qreal maxY = minY;
+        for (int i = first + 1; i <= last; ++i) {
+            const QPointF& pos = m_currentStroke.points[i].pos;
+            minX = qMin(minX, pos.x());
+            maxX = qMax(maxX, pos.x());
+            minY = qMin(minY, pos.y());
+            maxY = qMax(maxY, pos.y());
+        }
+        const QRectF box(minX - margin, minY - margin,
+                         (maxX - minX) + margin * 2.0,
+                         (maxY - minY) + margin * 2.0);
+        return toCache.mapRect(box).adjusted(-2.0, -2.0, 2.0, 2.0)
+            .intersects(target);
+    };
+
+    // A sliced sub-stroke reproduces the full stroke's outline exactly for
+    // every interior segment; only the splice ends differ (clamped Catmull-Rom
+    // control point, endpoint tangent, round cap), and those differences sit
+    // within half a stroke width of the first/last spliced points. Walk each
+    // run's ends outward along the path until the deviating region is
+    // completely outside the region being repainted. A fixed four-point
+    // context was only enough for thin pens: with wide ink the deviation
+    // stayed inside the repainted tail, so every incremental step baked a
+    // small shape error the committed full-stroke outline did not have.
+    auto startDeviationTouches = [&](int c) {
+        return pointsTouch(c - 1, c + 2, halfWidth);
+    };
+    auto endDeviationTouches = [&](int e) {
+        return pointsTouch(e - 2, e + 1, halfWidth);
+    };
+
+    int runStart = -1;
+    auto flushRun = [&](int runEndSegment) {
+        if (runStart < 0) {
+            return;
+        }
+        int first = runStart;
+        int last = runEndSegment + 1;  // point index
+        while (first > 0 && startDeviationTouches(first)) {
+            --first;
+        }
+        // A range that already ends at the stroke's true end needs no trailing
+        // context: the committed stroke ends there too.
+        if (last < n - 1) {
+            while (last < n - 1 && endDeviationTouches(last)) {
+                ++last;
+            }
+        }
+        if (!merged.isEmpty() && first <= merged.last().second) {
             merged.last().second = qMax(merged.last().second, last);
         } else {
             merged.append({first, last});
         }
+    };
+
+    for (int i = 0; i + 1 < n; ++i) {
+        // Testing segments rather than points keeps a long segment that merely
+        // passes through the region from being missed.
+        const bool touches = pointsTouch(i, i + 1, pad);
+        if (touches && runStart < 0) {
+            runStart = i;
+        } else if (!touches && runStart >= 0) {
+            flushRun(i - 1);
+            runStart = -1;
+        }
+    }
+    if (runStart >= 0) {
+        flushRun(n - 2);
     }
     return merged;
 }
@@ -3593,7 +3640,15 @@ void DocumentViewport::renderCurrentStrokeIncremental(QPainter& painter)
     // shape can still change and leaving the settled prefix in place. Redrawing
     // the whole stroke per point costs O(n) each frame and O(n^2) across the
     // stroke, which is what drags a long stroke below 1 fps on slower tablets.
-    if (n > m_lastRenderedPointIndex && n >= 2) {
+    // A pointer sample that lands inside the decimation radius can also raise
+    // the last point's pressure without adding a point; that changes the tail's
+    // width just like a new point does, so it redraws the tail too (otherwise
+    // the live tip kept the old width while the committed stroke used the new).
+    const qreal endPressure = n >= 1 ? m_currentStroke.points[n - 1].pressure : -1.0;
+    const bool grew = n > m_lastRenderedPointIndex;
+    const bool endPressureChanged = n >= 2 && n == m_lastRenderedPointIndex
+        && !qFuzzyCompare(m_lastRenderedEndPressure + 1.0, endPressure + 1.0);
+    if ((grew || endPressureChanged) && n >= 2) {
         // Same mapping the cache was rasterized with, kept as a QTransform so the
         // tail bounds can be carried into cache pixels by exactly that mapping.
         QTransform toCache;
@@ -3628,9 +3683,11 @@ void DocumentViewport::renderCurrentStrokeIncremental(QPainter& painter)
             renderRange(cachePainter, 0, n - 1);
         } else {
             // Whatever the previous render left volatile has to be redone, along
-            // with every point added since.
+            // with every point added since (or the whole tail when only the head
+            // pressure moved).
+            const int anchor = endPressureChanged ? n : m_lastRenderedPointIndex;
             const int redrawFrom =
-                qBound(0, m_lastRenderedPointIndex - 1 - STROKE_TAIL_VOLATILE_POINTS, n - 1);
+                qBound(0, anchor - 1 - STROKE_TAIL_VOLATILE_POINTS, n - 1);
             const QRect tailRect = currentStrokeTailRect(redrawFrom, toCache);
             
             // An empty rect means the new points are off-screen; the cache only
@@ -3654,13 +3711,48 @@ void DocumentViewport::renderCurrentStrokeIncremental(QPainter& painter)
                 cachePainter.setRenderHint(QPainter::Antialiasing, true);
                 cachePainter.setWorldTransform(toCache);
                 
-                for (const QPair<int, int>& range : ranges) {
-                    renderRange(cachePainter, range.first, range.second);
+                if (ranges.size() == 1) {
+                    // Single sub-stroke: the exact same call the committed
+                    // stroke uses, so the pixels match a full render bit for bit.
+                    renderRange(cachePainter, ranges.first().first,
+                                ranges.first().second);
+                } else if (ranges.size() > 1) {
+                    // Several parts of the stroke cross the tail (loops,
+                    // zigzags). Filling them as separate polygons would blend
+                    // their antialiased edges with SourceOver on top of each
+                    // other, while the committed stroke is one winding-filled
+                    // polygon; merge them into one winding path instead.
+                    QPainterPath combined;
+                    combined.setFillRule(Qt::WindingFill);
+                    for (const QPair<int, int>& range : ranges) {
+                        VectorStroke segment = m_currentStroke;
+                        segment.points = m_currentStroke.points.mid(
+                            range.first, range.second - range.first + 1);
+                        if (segment.points.size() < 2) {
+                            continue;
+                        }
+                        const VectorLayer::StrokePolygonResult poly =
+                            VectorLayer::buildStrokePolygon(segment);
+                        if (poly.isSinglePoint) {
+                            continue;
+                        }
+                        const QPolygonF outline =
+                            poly.fillOutlineValid ? poly.fillOutline
+                                                  : VectorLayer::strokeFillOutline(poly);
+                        combined.addPolygon(outline);
+                        combined.closeSubpath();
+                    }
+                    QColor ink = m_currentStroke.color;
+                    ink.setAlpha(255);
+                    cachePainter.setPen(Qt::NoPen);
+                    cachePainter.setBrush(ink);
+                    cachePainter.drawPath(combined);
                 }
             }
         }
         
         m_lastRenderedPointIndex = n;
+        m_lastRenderedEndPressure = endPressure;
     }
     
     // Blit the cached current stroke to the viewport
@@ -3673,11 +3765,17 @@ void DocumentViewport::renderCurrentStrokeIncremental(QPainter& painter)
         painter.setOpacity(1.0);  // Restore full opacity
     }
     
-    // Draw end cap at current position (always needs updating as it moves)
-    if (n >= 1) {
+    // The cached body of a two-or-more-point stroke already ends with the
+    // polygon's folded round end cap - exactly the cap the committed stroke
+    // gets. Drawing a second ellipse on top of it used to double-render the
+    // tip: its independent antialiasing and its unclamped radius
+    // (qMax(width, 1.0)/2 vs the polygon's clamped pressure) made thick pens
+    // look slightly different while writing than after pen-up. Only the
+    // single-point stroke is not in the cache yet and still needs its dot.
+    if (n == 1) {
         painter.save();
         
-        // Apply same sub-pixel snap so the end cap aligns with the cached stroke body
+        // Apply same sub-pixel snap so the dot aligns with the cached stroke body
         painter.translate(snapTxLogical, snapTyLogical);
         
         painter.translate(-m_panOffset.x() * m_zoomLevel, -m_panOffset.y() * m_zoomLevel);
@@ -3689,10 +3787,10 @@ void DocumentViewport::renderCurrentStrokeIncremental(QPainter& painter)
             painter.translate(snapOrigin);
         }
         
-        qreal endRadius = qMax(m_currentStroke.baseThickness * m_currentStroke.points[n - 1].pressure, 1.0) / 2.0;
+        qreal endRadius = m_currentStroke.baseThickness * m_currentStroke.points[0].pressure / 2.0;
         painter.setPen(Qt::NoPen);
         painter.setBrush(m_currentStroke.color);
-        painter.drawEllipse(m_currentStroke.points[n - 1].pos, endRadius, endRadius);
+        painter.drawEllipse(m_currentStroke.points[0].pos, endRadius, endRadius);
         
         painter.restore();
     }

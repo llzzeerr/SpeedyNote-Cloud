@@ -905,6 +905,21 @@ void DocumentViewport::addPointToStroke(const QPointF& pagePos, qreal pressure, 
             // below the preset's min-width floor.
             if (flooredPressure > m_currentStroke.points.last().pressure) {
                 m_currentStroke.points.last().pressure = flooredPressure;
+                // The live cache redraws its tail on a head-pressure change
+                // (see renderCurrentStrokeIncremental); repaint the head so the
+                // wider tip shows now instead of only at the next appended point.
+                const qreal padding = m_currentStroke.baseThickness * 2 * m_zoomLevel;
+                QPointF vpPos = pageToViewport(m_activeDrawingPage, lastPos);
+                QRectF dirtyRect(vpPos.x() - padding, vpPos.y() - padding,
+                                 padding * 2, padding * 2);
+                if (m_currentStroke.points.size() > 1) {
+                    const auto& prevPt = m_currentStroke.points[m_currentStroke.points.size() - 2];
+                    QPointF prevVpPos = pageToViewport(m_activeDrawingPage, prevPt.pos);
+                    dirtyRect = dirtyRect.united(QRectF(prevVpPos.x() - padding,
+                                                        prevVpPos.y() - padding,
+                                                        padding * 2, padding * 2));
+                }
+                update(dirtyRect.toRect().adjusted(-2, -2, 2, 2));
             }
             return;  // Skip this point
         }

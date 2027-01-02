@@ -977,6 +977,7 @@ void DocumentViewport::finishStroke()
     if (m_currentStroke.points.isEmpty()) {
         m_isDrawing = false;
         m_currentStroke = VectorStroke();
+        m_lastRenderedEndPressure = -1.0;
         m_currentStrokeCache = QPixmap();  // Release cache memory
         return;
     }
@@ -1027,6 +1028,7 @@ void DocumentViewport::finishStroke()
     m_currentStroke = VectorStroke();
     m_isDrawing = false;
     m_lastRenderedPointIndex = 0;  // Reset incremental rendering state
+    m_lastRenderedEndPressure = -1.0;
     
     // Keep m_currentStrokeCache allocated for reuse by the next stroke.
     // resetCurrentStrokeCache() will clear it with fill(Qt::transparent).
@@ -1124,6 +1126,7 @@ void DocumentViewport::finishStrokeEdgeless()
     m_currentStroke = VectorStroke();
     m_isDrawing = false;
     m_lastRenderedPointIndex = 0;
+    m_lastRenderedEndPressure = -1.0;
     // Keep m_currentStrokeCache for reuse (see finishStroke() comment)
     
     // Trigger repaint

@@ -4141,6 +4141,12 @@ private:
     // ===== Incremental Stroke Rendering (Task 2.3) =====
     QPixmap m_currentStrokeCache;             ///< Cache for in-progress stroke segments
     int m_lastRenderedPointIndex = 0;         ///< Index of last point rendered to cache
+    /// Pressure of the last point when the cache tail was last rendered. A
+    /// pointer sample that lands within the decimation radius raises the last
+    /// point's pressure in place without adding a point; comparing this value
+    /// makes the tail redraw for that case too so the live stroke's tip keeps
+    /// the same width the committed stroke will have.
+    qreal m_lastRenderedEndPressure = -1.0;
     qreal m_cacheZoom = 1.0;                  ///< Zoom level when cache was built
     QPointF m_cachePan;                       ///< Pan offset when cache was built
     
@@ -5704,6 +5710,21 @@ private:
     /// frame: the overlay paints the cached frame layers underneath its own
     /// content during that window instead of letting an empty canvas show.
     std::atomic<bool> m_gpuCoverPending{false};
+    /// Pan/scroll single-layer fallback (GPU path). While the user drags or
+    /// scrolls the canvas the GPU scene is left untouched and the overlay
+    /// paints the complete frame on the CPU, so the page border, PDF and ink
+    /// always move together in the same frame (the dashed page outline used to
+    /// lead the GPU canvas by a frame or more). Once scrolling settles (see
+    /// onScrollSettled) paintEvent rebuilds and re-syncs the GPU scene once;
+    /// the overlay keeps painting the full frame until the canvas has presented
+    /// a frame synced at the settled scene signature.
+    bool m_gpuScrollFallbackActive = false;
+    bool m_gpuScrollUsedFallback = false;
+    std::atomic<bool> m_gpuScrollDrainPending{false};
+    quint64 m_gpuScrollDrainSignature = 0;
+    /// Scene signature of the layers the render thread last synced (written by
+    /// gpuSceneLayers(), read on the GUI thread to know a drained frame landed).
+    std::atomic<quint64> m_gpuLastSyncedSignature{0};
     /// Finished strokes still painted by the overlay until the canvas has
     /// actually synced a frame containing them (see addGpuHandoffStroke).
     QVector<GpuHandoffStroke> m_gpuHandoffStrokes;

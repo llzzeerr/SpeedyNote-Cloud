@@ -85,6 +85,9 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         const bool useGpu = gpuBaseInUse();
         if (!useGpu) {
             m_gpuZoomFallbackActive = false;
+            m_gpuScrollFallbackActive = false;
+            m_gpuScrollUsedFallback = false;
+            m_gpuScrollDrainPending.store(false, std::memory_order_relaxed);
         }
         if (!useGpu && !m_gpuCanvas->isHidden()) {
             m_gpuCanvas->setVisible(false);
@@ -125,6 +128,30 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 return;
             }
             m_gpuZoomFallbackActive = false;
+
+            // Pan/scroll single-layer fallback: while the viewport is scrolling
+            // (wheel, scrollbar, drag pan or touch pan - every setPanOffset()
+            // arms the scroll activity flag until SCROLL_SETTLE_MS of quiet),
+            // leave the GPU canvas and its layers untouched and let the overlay
+            // paint the complete frame on the CPU. One layer paints backdrop,
+            // page border, PDF, ink and overlays together, so nothing leads or
+            // lags the rest during the drag. No explicit overlay update here:
+            // it is a child in the same backing store and repaints with this
+            // dirty region (same rule as the zoom fallback above).
+            const bool scrollFallback = isScrolling() && m_document
+                && !m_document->isEdgeless();
+            if (scrollFallback) {
+                if (!m_gpuScrollFallbackActive) {
+                    m_gpuScrollFallbackActive = true;
+                    m_gpuScrollUsedFallback = true;
+                }
+                if (m_gpuOverlay->isHidden()) {
+                    m_gpuOverlay->setVisible(true);
+                }
+                return;
+            }
+            m_gpuScrollFallbackActive = false;
+
             syncGpuChildrenGeometry();
             const qreal dpr = gpuPixelRatio();
             const bool tilesActive = gpuTileContentUsable();
@@ -143,6 +170,24 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 layersPatchedInPlace = true;
                 sceneChanged = false;
             }
+            // Leaving the scroll fallback normally changes the signature (pan
+            // moved, isScrolling flipped), so a sync is requested below. If the
+            // user scrolled back to exactly the scene the canvas last drew,
+            // there is nothing to re-sync and the overlay can drop the full
+            // frame right away.
+            if (m_gpuScrollUsedFallback && !sceneChanged && !layersPatchedInPlace) {
+                m_gpuScrollUsedFallback = false;
+            }
+            // Keep the overlay painting the whole frame until the canvas has
+            // actually presented a frame built from the freshly synced layers.
+            auto armScrollDrainIfNeeded = [&]() {
+                if (!m_gpuScrollUsedFallback) {
+                    return;
+                }
+                m_gpuScrollUsedFallback = false;
+                m_gpuScrollDrainSignature = signature;
+                m_gpuScrollDrainPending.store(true, std::memory_order_relaxed);
+            };
             m_gpuContentRenderUsable = tilesActive && m_gpuTileContentActive;
             if (sceneChanged) {
                 m_gpuSceneDirty = false;
@@ -163,6 +208,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 noteGpuSceneBuilt(dpr);
                 m_gpuContentRenderUsable = tilesActive && m_gpuTileContentActive;
                 m_gpuLastContentActive = tilesActive;
+                armScrollDrainIfNeeded();
                 if (m_gpuItem) {
                     m_gpuItem->update();
                 }
@@ -178,6 +224,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 m_gpuSceneSignature = signature;
                 m_gpuSceneSignatureValid = true;
                 m_gpuLastContentActive = tilesActive;
+                armScrollDrainIfNeeded();
                 if (m_gpuItem) {
                     m_gpuItem->update();
                 }
@@ -241,10 +288,15 @@ void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect
         return;
     }
     ++m_gpuDiagOverlayPaints;
-    if (m_gpuZoomFallbackActive) {
+    if (m_gpuZoomFallbackActive || m_gpuScrollFallbackActive
+        || m_gpuScrollDrainPending.load(std::memory_order_relaxed)) {
         // v62: rapid zoom run on the GPU path - paint the complete frame
         // (backdrop, paper, scaled content snapshot) into the overlay so the
         // canvas behind it is fully covered and no tile rebuild is needed.
+        // Same for the pan/scroll fallback (and its drain window): the overlay
+        // is the only layer painting, so every part of the frame moves in
+        // lockstep, and the canvas stays hidden underneath until it has
+        // presented the re-synced settled scene.
         paintScene(painter, dirtyRect, dirtyRegion, false, true);
         return;
     }
