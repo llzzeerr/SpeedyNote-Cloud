@@ -1,0 +1,132 @@
+name: Win CLI probe
+
+# Diagnostic only: figure out why driving the installed exe via Start-Process
+# with captured output hangs on the Windows runner, while a direct call in the
+# "Record versions" step returned immediately.
+
+on:
+  push:
+    branches:
+      - 'perf/ab-bench'
+    paths:
+      - '.github/workflows/win-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download + install ours
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force ours | Out-Null
+          gh release download nightly-20261229-9 --repo llzzeerr/SpeedyNote-Cloud -p '*amd64.exe' -D ours
+          if ($LASTEXITCODE -ne 0) { throw 'download failed' }
+          $exe = Get-ChildItem ours -Filter *.exe | Select-Object -First 1
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/DIR=C:\sn-ours' -PassThru -Wait
+          Write-Host "install exit=$($p.ExitCode)"
+
+      - name: Probe CLI invocation methods
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $exe = 'C:\sn-ours\speedynote.exe'
+          New-Item -ItemType Directory -Force probe | Out-Null
+
+          Write-Host '===== A: cmd /c direct'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          cmd /c "`"$exe`" --version" 2>&1 | Out-String -Width 200 | Write-Host
+          Write-Host "elapsed=$($sw.ElapsedMilliseconds)ms"
+
+          Write-Host '===== B: Start-Process plain, no redirect'
+          $sw.Restart()
+          $p = Start-Process -FilePath $exe -ArgumentList '--version' -PassThru
+          $ok = $p.WaitForExit(8000)
+          Write-Host "started-in=$($sw.ElapsedMilliseconds)ms wait(8000)=$ok hasExited=$($p.HasExited) exit=$(if ($p.HasExited) { $p.ExitCode } else { 'n/a' })"
+          if (-not $p.HasExited) {
+            $p.Refresh()
+            Write-Host "responding=$($p.Responding) title='$($p.MainWindowTitle)' hwnd=$($p.MainWindowHandle)"
+            & taskkill /PID $p.Id /T /F 2>&1 | Out-Host
+          }
+
+          Write-Host '===== C: Start-Process -NoNewWindow + redirect'
+          $sw.Restart()
+          $p = Start-Process -FilePath $exe -ArgumentList '--version' -PassThru -NoNewWindow -RedirectStandardOutput probe\c.out -RedirectStandardError probe\c.err
+          Write-Host "start-returned-in=$($sw.ElapsedMilliseconds)ms pid=$($p.Id)"
+          $ok = $p.WaitForExit(8000)
+          Write-Host "wait(8000)=$ok hasExited=$($p.HasExited)"
+          if (-not $p.HasExited) {
+            $p.Refresh()
+            Write-Host "responding=$($p.Responding) title='$($p.MainWindowTitle)' hwnd=$($p.MainWindowHandle)"
+            & taskkill /PID $p.Id /T /F 2>&1 | Out-Host
+          }
+          Write-Host 'c.out:'; Get-Content probe\c.out -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { Write-Host "  |$_" }
+          Write-Host 'c.err:'; Get-Content probe\c.err -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { Write-Host "  |$_" }
+
+          Write-Host '===== D: ProcessStartInfo with redirected streams read async'
+          $psi = [Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = $exe
+          $psi.ArgumentList.Add('--version')
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.CreateNoWindow = $true
+          $sw.Restart()
+          $dp = [Diagnostics.Process]::Start($psi)
+          $outTask = $dp.StandardOutput.ReadToEndAsync()
+          $errTask = $dp.StandardError.ReadToEndAsync()
+          $ok = $dp.WaitForExit(8000)
+          Write-Host "psi wait(8000)=$ok exited=$($dp.HasExited) exit=$(if ($dp.HasExited) { $dp.ExitCode } else { 'n/a' })"
+          if (-not $ok) { & taskkill /PID $dp.Id /T /F 2>&1 | Out-Host }
+          if ($outTask.Wait(2000)) { Write-Host ("psi.out: " + $outTask.Result.Split("`n")[0]) } else { Write-Host 'psi.out: <none>' }
+          if ($errTask.Wait(2000)) { Write-Host ("psi.err: " + $errTask.Result.Split("`n")[0]) } else { Write-Host 'psi.err: <none>' }
+
+          Write-Host '===== E: same as C but with isolated APPDATA/LOCALAPPDATA and SPEEDYNOTE_ISOLATED'
+          $iso = Join-Path $env:RUNNER_TEMP 'probe-iso'
+          New-Item -ItemType Directory -Force (Join-Path $iso 'AppData\Roaming'), (Join-Path $iso 'AppData\Local') | Out-Null
+          $saved = @{}
+          foreach ($k in 'APPDATA', 'LOCALAPPDATA', 'SPEEDYNOTE_ISOLATED') { $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process') }
+          [Environment]::SetEnvironmentVariable('APPDATA', (Join-Path $iso 'AppData\Roaming'), 'Process')
+          [Environment]::SetEnvironmentVariable('LOCALAPPDATA', (Join-Path $iso 'AppData\Local'), 'Process')
+          [Environment]::SetEnvironmentVariable('SPEEDYNOTE_ISOLATED', '1', 'Process')
+          $p = Start-Process -FilePath $exe -ArgumentList '--version' -PassThru -NoNewWindow -RedirectStandardOutput probe\e.out -RedirectStandardError probe\e.err
+          $ok = $p.WaitForExit(8000)
+          Write-Host "iso wait(8000)=$ok hasExited=$($p.HasExited)"
+          if (-not $p.HasExited) {
+            $p.Refresh()
+            Write-Host "responding=$($p.Responding) title='$($p.MainWindowTitle)' hwnd=$($p.MainWindowHandle)"
+            & taskkill /PID $p.Id /T /F 2>&1 | Out-Host
+          }
+          Write-Host 'e.out:'; Get-Content probe\e.out -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { Write-Host "  |$_" }
+          Write-Host 'e.err:'; Get-Content probe\e.err -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { Write-Host "  |$_" }
+          foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
+
+          Write-Host '===== F: reproduce Measure-Cli shape with debug breadcrumbs'
+          function Measure-Probe {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process -FilePath $exe -ArgumentList '--version' -PassThru -NoNewWindow -RedirectStandardOutput probe\f.out -RedirectStandardError probe\f.err
+            Write-Host "  [f] after Start-Process: $($sw.ElapsedMilliseconds)ms pid=$($p.Id)"
+            $ok = $p.WaitForExit(8000)
+            Write-Host "  [f] after WaitForExit: $ok at $($sw.ElapsedMilliseconds)ms"
+            if (-not $ok) { & taskkill /PID $p.Id /T /F 2>&1 | Out-Host }
+          }
+          Measure-Probe
+
+          Write-Host '===== leftover processes'
+          Get-Process speedynote -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Responding -AutoSize | Out-String | Write-Host
+          exit 0
+
+      - name: Upload probe output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-probe
+          path: probe
+          if-no-files-found: warn
