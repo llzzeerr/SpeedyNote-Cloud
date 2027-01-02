@@ -11,6 +11,14 @@ name: User-flow perf compare (Windows, branch build)
 #      in-app GPU/CPU benchmarks) and upload the results.
 
 on:
+  # Push on this workflow file (or the measurement script) starts a fresh
+  # branch build + comparison; source-only pushes stay on the Linux A/B loop.
+  push:
+    branches:
+      - 'perf/ab-bench'
+    paths:
+      - '.github/workflows/perf-win-branch.yml'
+      - 'benchmarks/flow-windows.ps1'
   workflow_dispatch:
     inputs:
       ref:
@@ -45,8 +53,8 @@ jobs:
       - name: Dispatch build-windows and fetch x86_64 installer
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ inputs.ref }}
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          REF: ${{ inputs.ref || 'perf/ab-bench' }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id || '' }}
         run: |
           set -euo pipefail
           ART="speedynote-windows-installer-x86_64"
@@ -105,9 +113,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
-      UPSTREAM_TAG: ${{ inputs.upstream_tag }}
-      UPSTREAM_REPO: ${{ inputs.upstream_repo }}
-      GUI_ROUNDS: ${{ inputs.gui_rounds }}
+      UPSTREAM_TAG: ${{ inputs.upstream_tag || 'v2.0.0-alpha1' }}
+      UPSTREAM_REPO: ${{ inputs.upstream_repo || 'alpha-liu-01/SpeedyNote' }}
+      GUI_ROUNDS: ${{ inputs.gui_rounds || '3' }}
     steps:
       - name: Checkout (fixture + script)
         uses: actions/checkout@v4
