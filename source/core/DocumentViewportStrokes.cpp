@@ -818,6 +818,11 @@ void DocumentViewport::startStroke(const PointerEvent& pe)
     if (m_currentTool != ToolType::Pen && m_currentTool != ToolType::Marker) {
         return;
     }
+
+    // Drawing ends any scroll gesture still inside its settle window: the
+    // deferred housekeeping runs now and the GPU scene returns to its steady
+    // path before the first sample lands.
+    finishScrollActivityNow();
     
     // Determine stroke properties based on current tool (Task 2.8: Marker support)
     QColor strokeColor;

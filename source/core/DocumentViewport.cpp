@@ -281,6 +281,8 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     m_scrollSettleTimer->setSingleShot(true);
     m_scrollSettleTimer->setInterval(SCROLL_SETTLE_MS);
     connect(m_scrollSettleTimer, &QTimer::timeout, this, &DocumentViewport::onScrollSettled);
+    m_scrollActivityClock.invalidate();
+    m_gpuScrollDrainClock.invalidate();
     
     // Gesture timeout timer - fallback for detecting gesture end (zoom or pan)
     m_gestureTimeoutTimer = new QTimer(this);
@@ -1605,14 +1607,27 @@ void DocumentViewport::onScrollActivity(bool steppedScroll)
     // deferred cache-only path. Heavy housekeeping stays deferred either way.
     m_scrollActive = steppedScroll ? false : true;
 #endif
+    m_scrollActivityClock.start();
     if (m_scrollSettleTimer) {
         m_scrollSettleTimer->start();
     }
 }
 
+void DocumentViewport::finishScrollActivityNow()
+{
+    if (!m_scrollActive) {
+        return;
+    }
+    if (m_scrollSettleTimer) {
+        m_scrollSettleTimer->stop();
+    }
+    onScrollSettled();
+}
+
 void DocumentViewport::onScrollSettled()
 {
     m_scrollActive = false;
+    m_scrollActivityClock.invalidate();
     // Safety net: a full-render zoom gesture that ended without an explicit
     // endZoomGesture() must not stay on the low-DPI gesture ladder forever.
     if (m_zoomGestureActive && s_zoomUsesFullRender) {

@@ -4083,6 +4083,7 @@ private:
     // deferred housekeeping (preload/evict) once instead of on every event.
     QTimer* m_scrollSettleTimer = nullptr;  ///< Fires SCROLL_SETTLE_MS after the last scroll event
     bool m_scrollActive = false;            ///< True while actively scrolling (see isScrolling())
+    QElapsedTimer m_scrollActivityClock;    ///< Time of the last scroll activity; lets paintEvent expire a stale active flag even when the settle timer has not fired yet (synthetic event pumping)
     static constexpr int SCROLL_SETTLE_MS = 120;  ///< Idle delay (ms) before deferred housekeeping runs
     
     // ===== Page Layout Cache (Performance: O(1) page position lookup) =====
@@ -4511,6 +4512,12 @@ private:
      * preload stroke caches, and evict distant tiles.
      */
     void onScrollSettled();
+
+    /**
+     * @brief End scroll activity immediately (e.g. when a drawing stroke
+     * starts): stops the settle timer and runs onScrollSettled() now.
+     */
+    void finishScrollActivityNow();
     
     /**
      * @brief Invalidate the entire PDF cache.
@@ -5722,6 +5729,7 @@ private:
     bool m_gpuScrollUsedFallback = false;
     std::atomic<bool> m_gpuScrollDrainPending{false};
     quint64 m_gpuScrollDrainSignature = 0;
+    QElapsedTimer m_gpuScrollDrainClock;  ///< When the current drain was armed (safety timeout)
     /// Scene signature of the layers the render thread last synced (written by
     /// gpuSceneLayers(), read on the GUI thread to know a drained frame landed).
     std::atomic<quint64> m_gpuLastSyncedSignature{0};

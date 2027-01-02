@@ -129,6 +129,25 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
             }
             m_gpuZoomFallbackActive = false;
 
+            // Expire a stale scroll-active flag when the settle timer has not
+            // fired yet (synthetic event pumping in benchmarks never waits out
+            // the timer). Same end state as onScrollSettled().
+            if (m_scrollActive && m_scrollActivityClock.isValid()
+                && m_scrollActivityClock.elapsed() >= SCROLL_SETTLE_MS) {
+                onScrollSettled();
+            }
+            // Drop a pending scroll drain as soon as the render thread has
+            // synced the settled scene (or as a safety net after 200 ms), so a
+            // synthetic run that never emits frame callbacks cannot pin the
+            // overlay on the full-frame paint path forever.
+            if (m_gpuScrollDrainPending.load(std::memory_order_relaxed)
+                && (m_gpuLastSyncedSignature.load(std::memory_order_relaxed)
+                        == m_gpuScrollDrainSignature
+                    || !m_gpuScrollDrainClock.isValid()
+                    || m_gpuScrollDrainClock.elapsed() > 200)) {
+                m_gpuScrollDrainPending.store(false, std::memory_order_relaxed);
+            }
+
             // Pan/scroll single-layer fallback: while the viewport is scrolling
             // (wheel, scrollbar, drag pan or touch pan - every setPanOffset()
             // arms the scroll activity flag until SCROLL_SETTLE_MS of quiet),
@@ -191,6 +210,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 }
                 m_gpuScrollUsedFallback = false;
                 m_gpuScrollDrainSignature = signature;
+                m_gpuScrollDrainClock.start();
                 m_gpuScrollDrainPending.store(true, std::memory_order_relaxed);
             };
             m_gpuContentRenderUsable = tilesActive && m_gpuTileContentActive;
