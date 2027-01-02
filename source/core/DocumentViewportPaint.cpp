@@ -63,6 +63,9 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
 #ifdef SPEEDYNOTE_HAS_QUICK
     if (m_gpuCanvas && m_gpuOverlay) {
         const bool useGpu = gpuBaseInUse();
+        if (!useGpu) {
+            m_gpuZoomFallbackActive = false;
+        }
         if (!useGpu && !m_gpuCanvas->isHidden()) {
             m_gpuCanvas->setVisible(false);
             m_gpuOverlay->setVisible(false);
@@ -71,6 +74,32 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
         }
         if (useGpu) {
             ++m_gpuDiagPaintEvents;
+            // v62: during a rapid zoom run, skip the per-step GPU tile/scene
+            // rebuild. The overlay paints the whole frame from the content
+            // snapshot (paintGpuOverlay -> full paintScene); the GPU canvas is
+            // left showing its previous frame underneath and is re-synced as
+            // soon as the session ends or the user starts drawing (a press
+            // ends the snapshot session immediately).
+            const bool rapidZoomRun = m_zoomSnapshotActive && s_zoomUsesFullRender
+                && !m_zoomGestureActive && !m_gesture.isActive()
+                && m_document && !m_document->isEdgeless();
+            if (rapidZoomRun) {
+                if (!m_gpuZoomFallbackActive) {
+                    m_gpuZoomFallbackActive = true;
+                    // Seed the previous-frame page set so the first fallback
+                    // frame may already build a snapshot for pages on screen.
+                    m_lastPaintedPages.clear();
+                    for (int pageIdx : visiblePages()) {
+                        m_lastPaintedPages.insert(pageIdx);
+                    }
+                }
+                if (m_gpuOverlay->isHidden()) {
+                    m_gpuOverlay->setVisible(true);
+                }
+                m_gpuOverlay->update();
+                return;
+            }
+            m_gpuZoomFallbackActive = false;
             syncGpuChildrenGeometry();
             const qreal dpr = gpuPixelRatio();
             const bool tilesActive = gpuTileContentUsable();
@@ -187,6 +216,13 @@ void DocumentViewport::paintGpuOverlay(QPainter& painter, const QRect& dirtyRect
         return;
     }
     ++m_gpuDiagOverlayPaints;
+    if (m_gpuZoomFallbackActive) {
+        // v62: rapid zoom run on the GPU path - paint the complete frame
+        // (backdrop, paper, scaled content snapshot) into the overlay so the
+        // canvas behind it is fully covered and no tile rebuild is needed.
+        paintScene(painter, dirtyRect, dirtyRegion, false, true);
+        return;
+    }
     // First-frame fallback: the canvas is shown so it starts rendering, but it
     // has nothing to present yet. Paint the backdrop and the cached frame
     // layers here, underneath the overlay content, instead of showing the

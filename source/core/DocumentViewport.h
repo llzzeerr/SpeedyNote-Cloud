@@ -3233,6 +3233,13 @@ private:
     /// keeps using it, but panning alone never arms a session (cached stroke
     /// layers already make a pan step cheap). Never set during a real pinch.
     bool m_zoomSnapshotActive = false;
+    /// v62: GPU sibling of m_zoomSnapshotActive. While a rapid zoom run is
+    /// in flight the GPU path would rebuild its tile layers every step
+    /// (~3.5-5 ms of synchronous tracing per step); instead the GPU scene is
+    /// left untouched and the overlay paints the full frame (paper + scaled
+    /// content snapshot) exactly like the CPU zoom path. Cleared on the next
+    /// paint once the snapshot session ends, which re-syncs the GPU scene.
+    bool m_gpuZoomFallbackActive = false;
     /// Counts presented frames; lets the zoom/pan arming rule require that the
     /// previous step was actually painted, so programmatic setup calls made
     /// before the first frame (open, restore zoom/pan) never arm a session.
