@@ -110,6 +110,7 @@ jobs:
           exit 0
 
       - name: Run flow measurements
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -120,7 +121,23 @@ jobs:
             -TheirsExe $env:THEIRS_EXE `
             -Fixture $fixture `
             -OutDir (Join-Path $PWD 'flow-out') `
-            -GuiRounds $env:GUI_ROUNDS
+            -GuiRounds $env:GUI_ROUNDS `
+            -Stage flow
+
+      - name: Run in-app benchmarks
+        timeout-minutes: 30
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $PWD 'benchmarks\fixtures\flow-standard.snb'
+          & ./benchmarks/flow-windows.ps1 `
+            -OursExe $env:OURS_EXE `
+            -TheirsExe $env:THEIRS_EXE `
+            -Fixture $fixture `
+            -OutDir (Join-Path $PWD 'flow-out') `
+            -GuiRounds $env:GUI_ROUNDS `
+            -Stage bench
 
       - name: Upload flow results
         if: always()
