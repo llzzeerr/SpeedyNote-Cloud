@@ -49,6 +49,13 @@ jobs:
     name: Flow compare (windows-latest, release installers)
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      # push events carry no inputs, so every input needs a fallback here.
+      OUR_TAG: ${{ inputs.our_tag || 'nightly-20261229-9' }}
+      OUR_REPO: ${{ inputs.our_repo || 'llzzeerr/SpeedyNote-Cloud' }}
+      UPSTREAM_TAG: ${{ inputs.upstream_tag || 'v2.0.0-alpha1' }}
+      UPSTREAM_REPO: ${{ inputs.upstream_repo || 'alpha-liu-01/SpeedyNote' }}
+      GUI_ROUNDS: ${{ inputs.gui_rounds || '3' }}
     steps:
       - name: Checkout (fixture + script)
         uses: actions/checkout@v4
@@ -60,8 +67,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force ours, theirs | Out-Null
-          gh release download "${{ inputs.our_tag }}" --repo ${{ inputs.our_repo }} -p '*amd64.exe' -D ours
-          gh release download "${{ inputs.upstream_tag }}" --repo ${{ inputs.upstream_repo }} -p '*amd64.exe' -D theirs
+          gh release download $env:OUR_TAG --repo $env:OUR_REPO -p '*amd64.exe' -D ours
+          if ($LASTEXITCODE -ne 0) { throw "download failed: $env:OUR_REPO $env:OUR_TAG" }
+          gh release download $env:UPSTREAM_TAG --repo $env:UPSTREAM_REPO -p '*amd64.exe' -D theirs
+          if ($LASTEXITCODE -ne 0) { throw "download failed: $env:UPSTREAM_REPO $env:UPSTREAM_TAG" }
           Get-ChildItem ours, theirs | Format-Table Name, Length
 
       - name: Install silently
@@ -111,7 +120,7 @@ jobs:
             -TheirsExe $env:THEIRS_EXE `
             -Fixture $fixture `
             -OutDir (Join-Path $PWD 'flow-out') `
-            -GuiRounds ${{ inputs.gui_rounds || '3' }}
+            -GuiRounds $env:GUI_ROUNDS
 
       - name: Upload flow results
         if: always()
