@@ -134,8 +134,9 @@ function Measure-Cli {
 # Launches the GUI, times until a main window exists, then until the process
 # stops burning CPU (render settled), records RSS/CPU, then closes it.
 function Measure-Gui {
-    param([string]$Version, [string]$Exe, [string]$Tag, [string]$Metric, [string[]]$ArgList, [int]$Round)
+    param([string]$Version, [string]$Exe, [string]$Tag, [string]$Metric, [string[]]$ArgList, [int]$Round, [hashtable]$ExtraEnv = @{})
     $envMap = New-IsolatedEnv -Tag $Tag -Round $Round
+    foreach ($k in $ExtraEnv.Keys) { $envMap[$k] = $ExtraEnv[$k] }
     $windowMs = $null
     $settleMs = $null
     $rssMb = $null
@@ -301,6 +302,19 @@ if ($Stage -ne 'bench') {
         for ($r = 1; $r -le $GuiRounds; $r++) {
             Measure-Gui -Version $v -Exe $exe -Tag $tag -Metric 'open.notebook' -ArgList @($Fixture) -Round $r
             Start-Sleep -Milliseconds 300
+        }
+
+        # 3b. Ours only: same launches with the GPU canvas disabled, to tell
+        # whether the open/settle cost sits in GPU initialisation.
+        if ($v -eq 'ours') {
+            for ($r = 1; $r -le $GuiRounds; $r++) {
+                Measure-Gui -Version $v -Exe $exe -Tag $tag -Metric 'cold.launch.gpu0' -ArgList @() -Round $r -ExtraEnv @{ SPEEDYNOTE_GPU = '0' }
+                Start-Sleep -Milliseconds 300
+            }
+            for ($r = 1; $r -le $GuiRounds; $r++) {
+                Measure-Gui -Version $v -Exe $exe -Tag $tag -Metric 'open.notebook.gpu0' -ArgList @($Fixture) -Round $r -ExtraEnv @{ SPEEDYNOTE_GPU = '0' }
+                Start-Sleep -Milliseconds 300
+            }
         }
 
         # 4. export-pdf on the same fixture
