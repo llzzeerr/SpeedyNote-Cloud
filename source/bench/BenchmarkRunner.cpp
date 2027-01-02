@@ -936,6 +936,12 @@ void runScrollSuite(const Fixture& fx, Recorder& rec, Validation& val,
         pumpEvents();
         resizeSamples.append(timer.nsecsElapsed() / 1e6);
     }
+    printf("[BENCH][resize-samples] %s", qUtf8Printable(fx.spec.name));
+    for (int i = 0; i < resizeSamples.size(); ++i) {
+        printf(" %dx%d=%.3f", sizes.at(i).width(), sizes.at(i).height(),
+               resizeSamples.at(i));
+    }
+    printf("\n");
     rec.add(QStringLiteral("scroll"), QStringLiteral("resize"), fx.spec.name,
             QStringLiteral("ms"), resizeSamples);
     printGpuDiagDelta("scroll.resize", qUtf8Printable(fx.spec.name),
