@@ -119,6 +119,12 @@ jobs:
       - name: Checkout (fixture + script)
         uses: actions/checkout@v4
 
+      - name: Download branch installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: branch-installer
+          path: branch-installer
+
       - name: Fetch installers
         shell: pwsh
         env:
