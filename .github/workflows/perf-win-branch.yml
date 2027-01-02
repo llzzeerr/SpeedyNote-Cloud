@@ -17,7 +17,6 @@ on:
     branches:
       - 'perf/ab-bench'
     paths:
-      - '.github/workflows/perf-win-branch.yml'
       - 'benchmarks/flow-windows.ps1'
   workflow_dispatch:
     inputs:
@@ -127,9 +126,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force ours, theirs | Out-Null
-          Get-ChildItem -Recurse -Filter *.exe | Where-Object { $_.FullName -like '*branch-installer*' } | Out-Null
-          Copy-Item -Recurse -Force branch-installer\dist\* ours\
-          if (-not (Get-ChildItem ours -Recurse -Filter *.exe)) { throw "no branch installer downloaded" }
+          # download-artifact extracts the artifact at its own root; find the
+          # installer wherever it landed in the downloaded folder.
+          $branchExe = Get-ChildItem -Path 'branch-installer' -Recurse -Filter *.exe | Select-Object -First 1
+          if (-not $branchExe) { throw "no branch installer in branch-installer artifact" }
+          Copy-Item $branchExe.FullName (Join-Path 'ours' $branchExe.Name)
+          $runIdFile = Get-ChildItem -Path 'branch-installer' -Recurse -Filter 'build_run_id.txt' | Select-Object -First 1
+          if ($runIdFile) { Copy-Item $runIdFile.FullName 'ours\build_run_id.txt' }
           gh release download $env:UPSTREAM_TAG --repo $env:UPSTREAM_REPO -p '*amd64.exe' -D theirs
           if ($LASTEXITCODE -ne 0) { throw "download failed: $env:UPSTREAM_REPO $env:UPSTREAM_TAG" }
           Get-ChildItem -Recurse ours, theirs -Filter *.exe | Format-Table FullName, Length
@@ -162,12 +165,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           New-Item -ItemType Directory -Force flow-out | Out-Null
-          "=== branch build run: $(Get-Content branch-installer\build_run_id.txt)" | Tee-Object flow-out/versions.txt
+          $rid = ''
+          if (Test-Path 'ours\build_run_id.txt') { $rid = (Get-Content 'ours\build_run_id.txt' -Raw).Trim() }
+          "=== branch build run: $rid" | Tee-Object flow-out/versions.txt
+          Set-Content -Encoding utf8 -Path flow-out/build_run_id.txt -Value $rid
           "=== ours: $env:OURS_EXE" | Tee-Object -Append flow-out/versions.txt
           & $env:OURS_EXE --version 2>&1 | Tee-Object -Append flow-out/versions.txt
           "=== upstream: $env:THEIRS_EXE" | Tee-Object -Append flow-out/versions.txt
           & $env:THEIRS_EXE --version 2>&1 | Tee-Object -Append flow-out/versions.txt
-          Copy-Item branch-installer\build_run_id.txt flow-out\build_run_id.txt
           exit 0
 
       - name: Run flow measurements
