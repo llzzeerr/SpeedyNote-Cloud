@@ -116,7 +116,12 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                 if (m_gpuOverlay->isHidden()) {
                     m_gpuOverlay->setVisible(true);
                 }
-                m_gpuOverlay->update();
+                // No explicit overlay update: the overlay is a child widget in
+                // the same backing store and is auto-painted for this dirty
+                // region right after this paintEvent. Asking it to update from
+                // inside its parent's paint doubles every frame (diagnostics
+                // showed 2 paintEvents + 2 overlay paints per step on both
+                // Linux and Windows).
                 return;
             }
             m_gpuZoomFallbackActive = false;
@@ -162,7 +167,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                     m_gpuItem->update();
                 }
                 m_gpuCanvas->update();
-                m_gpuOverlay->update();
+                // The overlay child repaints itself with this dirty region.
             } else if (layersPatchedInPlace) {
                 // Same layer list, new pixels for the patched tile layers:
                 // publish the new signature so gpuSceneLayers() serves the
@@ -177,7 +182,7 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
                     m_gpuItem->update();
                 }
                 m_gpuCanvas->update();
-                m_gpuOverlay->update();
+                // The overlay child repaints itself with this dirty region.
             } else {
                 // Live stroke, cursor, selection or other overlay-only change:
                 // leave the Qt Quick canvas untouched. The overlay sits in the
