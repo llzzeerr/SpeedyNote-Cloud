@@ -1,7 +1,9 @@
 name: Auto Nightly
 
 # Every code push to main must produce a nightly build, without anyone
-# remembering to tag it by hand.
+# remembering to tag it by hand. A daily cron also publishes a fresh nightly
+# even on days with no push, so the download channel always has a build from
+# the current main.
 #
 # The gate is the unit-test workflow: "SpeedyNote Unit Tests" runs on every
 # push to main (see test.yml), and only when it finishes green does this
@@ -17,6 +19,10 @@ on:
       - completed
     branches:
       - main
+  schedule:
+    # Daily fallback for stale nights (no push reached main). 19:30 UTC is
+    # 03:30 Beijing time; the latest main push test run must be green.
+    - cron: '30 19 * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -38,9 +44,11 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
     # workflow_run fires for every result and every event type; only a green
-    # push run on main may publish. Manual dispatch bypasses the event check.
+    # push run on main may publish. Manual and scheduled dispatches bypass the
+    # event check; the scheduled path verifies the test verdict below.
     if: >
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main')
@@ -57,6 +65,8 @@ jobs:
       - name: Resolve target commit and next tag
         id: resolve
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ github.event_name }}
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           FORCE: ${{ github.event.inputs.force }}
         run: |
@@ -64,6 +74,26 @@ jobs:
           git fetch --tags origin
           TARGET="${TESTED_SHA:-$(git rev-parse HEAD)}"
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+
+          # A scheduled run is not attached to a push. Only publish when the
+          # newest main push test run is green and covers an ancestor of the
+          # current main HEAD (docs/manifest commits sit on top of tested
+          # code without a test run of their own). Scheduled nights always cut
+          # a fresh nightly, even when the commit already has one, so the
+          # daily channel never goes stale.
+          if [ "${EVENT}" = "schedule" ]; then
+            read -r tested status conclusion <<<"$(gh run list --repo "$GITHUB_REPOSITORY" \
+              --workflow test.yml --branch main --limit 40 --json headSha,event,status,conclusion \
+              --jq '[.[] | select(.event == "push")][0] | "\(.headSha) \(.status) \(.conclusion // "")"')"
+            echo "Latest main push test: ${tested:-none} ${status:-none}/${conclusion:-none}"
+            if [ -z "${tested:-}" ] || [ "${status}" != "completed" ] || [ "${conclusion}" != "success" ] \
+               || ! git merge-base --is-ancestor "${tested}" "${TARGET}"; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "Skipping scheduled nightly: latest main unit-test run is not green for ${TARGET}"
+              exit 0
+            fi
+            FORCE=true
+          fi
 
           existing_for_commit=$(git tag --points-at "$TARGET" | grep -E '^nightly-' || true)
           if [ -n "$existing_for_commit" ] && [ "${FORCE:-false}" != "true" ]; then
