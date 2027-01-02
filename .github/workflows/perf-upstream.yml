@@ -222,7 +222,9 @@ jobs:
             local side="$1" mode="$2" round="$3"
             local name="r${round}-${side}-${mode}"
             if [ "$mode" = cpu ]; then
-              QT_QPA_PLATFORM=offscreen SPEEDYNOTE_GPU=0 \
+              trace_env=""
+              if [ "$side" = cur ]; then trace_env="SPEEDYNOTE_PAINT_TRACE=1"; fi
+              env $trace_env QT_QPA_PLATFORM=offscreen SPEEDYNOTE_GPU=0 \
                 "build-${side}/speedynote" --benchmark \
                 --benchmark-out "perf-out/${name}.json" \
                 > "perf-out/${name}.log" 2>&1

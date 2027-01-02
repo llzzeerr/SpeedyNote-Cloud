@@ -929,17 +929,21 @@ void runScrollSuite(const Fixture& fx, Recorder& rec, Validation& val,
         QSize(1100, 760), QSize(kViewportW, kViewportH),
         QSize(1024, 720), QSize(kViewportW, kViewportH)
     };
+    QVector<double> resizePartsNs;
     for (const QSize& size : sizes) {
         QElapsedTimer timer;
         timer.start();
         viewport->resize(size);
+        const qint64 resizeNs = timer.nsecsElapsed();
         pumpEvents();
         resizeSamples.append(timer.nsecsElapsed() / 1e6);
+        resizePartsNs.append(double(resizeNs));
     }
     printf("[BENCH][resize-samples] %s", qUtf8Printable(fx.spec.name));
     for (int i = 0; i < resizeSamples.size(); ++i) {
-        printf(" %dx%d=%.3f", sizes.at(i).width(), sizes.at(i).height(),
-               resizeSamples.at(i));
+        printf(" %dx%d=%.3f(resize=%.3f)", sizes.at(i).width(),
+               sizes.at(i).height(), resizeSamples.at(i),
+               resizePartsNs.at(i) / 1e6);
     }
     printf("\n");
     rec.add(QStringLiteral("scroll"), QStringLiteral("resize"), fx.spec.name,
