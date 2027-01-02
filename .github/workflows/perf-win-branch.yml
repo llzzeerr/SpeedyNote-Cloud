@@ -1,0 +1,204 @@
+name: User-flow perf compare (Windows, branch build)
+
+# Builds our Windows installer from a branch commit on a GitHub runner, then
+# runs the same user-flow comparison against upstream's published release
+# installer on windows-latest. Nothing runs on a developer machine.
+#
+#   1. build-installer (ubuntu, cheap): dispatch build-windows.yml at the ref
+#      (or reuse an existing run id), wait for the x86_64 installer artifact.
+#   2. flow-compare (windows): install both installers, run
+#      benchmarks/flow-windows.ps1 (launch / open / settle / export + our
+#      in-app GPU/CPU benchmarks) and upload the results.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Ref to build our Windows installer from'
+        default: 'perf/ab-bench'
+        required: true
+      upstream_tag:
+        description: 'Upstream release tag to compare against'
+        default: 'v2.0.0-alpha1'
+        required: true
+      upstream_repo:
+        description: 'Upstream repository'
+        default: 'alpha-liu-01/SpeedyNote'
+        required: true
+      build_run_id:
+        description: 'Reuse this build-windows run id (skips dispatching a build)'
+        default: ''
+      gui_rounds:
+        description: 'Rounds per GUI measurement'
+        default: '3'
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build-installer:
+    name: Build our installer (branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Dispatch build-windows and fetch x86_64 installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          set -euo pipefail
+          ART="speedynote-windows-installer-x86_64"
+          run_id="${BUILD_RUN_ID}"
+          if [ -z "$run_id" ]; then
+            sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${REF}" --jq .sha)
+            echo "dispatching build-windows.yml at ${REF} (${sha})"
+            gh workflow run build-windows.yml --repo "${GITHUB_REPOSITORY}" --ref "${REF}"
+            run_id=""
+            for i in $(seq 1 30); do
+              sleep 5
+              run_id=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow build-windows.yml --limit 10 \
+                --json databaseId,headSha --jq "[.[]|select(.headSha==\"${sha}\")][0].databaseId // empty" || true)
+              if [ -n "$run_id" ]; then break; fi
+            done
+            if [ -z "$run_id" ]; then echo "could not find dispatched run for ${sha}" >&2; exit 1; fi
+          fi
+          echo "build-windows run: ${run_id}"
+          echo "$run_id" > build_run_id.txt
+          found=""
+          for i in $(seq 1 180); do
+            found=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
+              --jq "[.artifacts[]|select(.name==\"${ART}\" and (.expired|not))][0].id // empty" || true)
+            if [ -n "$found" ]; then break; fi
+            status=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq .status || echo unknown)
+            echo "waiting for ${ART} (run status: ${status}, ${i})"
+            if [ "$status" = "completed" ]; then
+              # completed without the artifact: surface whatever happened
+              sleep 5
+              found=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
+                --jq "[.artifacts[]|select(.name==\"${ART}\" and (.expired|not))][0].id // empty" || true)
+              if [ -z "$found" ]; then
+                echo "build run ${run_id} finished without ${ART}" >&2
+                gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" --log-failed | tail -40 || true
+                exit 1
+              fi
+              break
+            fi
+            sleep 20
+          done
+          if [ -z "$found" ]; then echo "timed out waiting for ${ART}" >&2; exit 1; fi
+          mkdir -p dist
+          gh run download "${run_id}" --repo "${GITHUB_REPOSITORY}" -n "${ART}" -D dist
+          ls -laR dist
+      - name: Upload branch installer for the windows job
+        uses: actions/upload-artifact@v4
+        with:
+          name: branch-installer
+          path: |
+            dist/**
+            build_run_id.txt
+
+  flow-compare-windows:
+    name: Flow compare (windows-latest, branch vs upstream release)
+    needs: build-installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+      UPSTREAM_REPO: ${{ inputs.upstream_repo }}
+      GUI_ROUNDS: ${{ inputs.gui_rounds }}
+    steps:
+      - name: Checkout (fixture + script)
+        uses: actions/checkout@v4
+
+      - name: Fetch installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force ours, theirs | Out-Null
+          Get-ChildItem -Recurse -Filter *.exe | Where-Object { $_.FullName -like '*branch-installer*' } | Out-Null
+          Copy-Item -Recurse -Force branch-installer\dist\* ours\
+          if (-not (Get-ChildItem ours -Recurse -Filter *.exe)) { throw "no branch installer downloaded" }
+          gh release download $env:UPSTREAM_TAG --repo $env:UPSTREAM_REPO -p '*amd64.exe' -D theirs
+          if ($LASTEXITCODE -ne 0) { throw "download failed: $env:UPSTREAM_REPO $env:UPSTREAM_TAG" }
+          Get-ChildItem -Recurse ours, theirs -Filter *.exe | Format-Table FullName, Length
+
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Install-Exe($dir, $target) {
+            $exe = Get-ChildItem $dir -Recurse -Filter *.exe | Select-Object -First 1
+            if (-not $exe) { throw "no installer in $dir" }
+            $p = Start-Process -FilePath $exe.FullName `
+              -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=$target", "/LOG=$dir\install.log" `
+              -PassThru -Wait
+            Write-Host "$($exe.Name) exit=$($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { throw "install failed: $($exe.Name) exit $($p.ExitCode)" }
+            $found = Get-ChildItem $target -Recurse -Filter speedynote.exe | Select-Object -First 1
+            if (-not $found) { throw "speedynote.exe not found under $target" }
+            return $found.FullName
+          }
+          $ours = Install-Exe 'ours' 'C:\sn-ours'
+          $theirs = Install-Exe 'theirs' 'C:\sn-theirs'
+          Write-Host "ours=$ours"
+          Write-Host "theirs=$theirs"
+          "OURS_EXE=$ours" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "THEIRS_EXE=$theirs" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Record versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force flow-out | Out-Null
+          "=== branch build run: $(Get-Content branch-installer\build_run_id.txt)" | Tee-Object flow-out/versions.txt
+          "=== ours: $env:OURS_EXE" | Tee-Object -Append flow-out/versions.txt
+          & $env:OURS_EXE --version 2>&1 | Tee-Object -Append flow-out/versions.txt
+          "=== upstream: $env:THEIRS_EXE" | Tee-Object -Append flow-out/versions.txt
+          & $env:THEIRS_EXE --version 2>&1 | Tee-Object -Append flow-out/versions.txt
+          Copy-Item branch-installer\build_run_id.txt flow-out\build_run_id.txt
+          exit 0
+
+      - name: Run flow measurements
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $PWD 'benchmarks\fixtures\flow-standard.snb'
+          if (-not (Test-Path $fixture)) { throw "missing fixture: $fixture" }
+          & ./benchmarks/flow-windows.ps1 `
+            -OursExe $env:OURS_EXE `
+            -TheirsExe $env:THEIRS_EXE `
+            -Fixture $fixture `
+            -OutDir (Join-Path $PWD 'flow-out') `
+            -GuiRounds $env:GUI_ROUNDS `
+            -Stage flow
+
+      - name: Run in-app benchmarks
+        timeout-minutes: 30
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $PWD 'benchmarks\fixtures\flow-standard.snb'
+          & ./benchmarks/flow-windows.ps1 `
+            -OursExe $env:OURS_EXE `
+            -TheirsExe $env:THEIRS_EXE `
+            -Fixture $fixture `
+            -OutDir (Join-Path $PWD 'flow-out') `
+            -GuiRounds $env:GUI_ROUNDS `
+            -Stage bench
+
+      - name: Upload flow results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-win-branch
+          path: |
+            flow-out
+            ours/install.log
+            theirs/install.log
+          if-no-files-found: warn

@@ -361,7 +361,11 @@ DocumentViewport::DocumentViewport(QWidget* parent)
     // database on construction, adding ~10 ms to every document open even when
     // the session never touches a text box.
 
-    initGpuBackgroundIfRequested();
+    // Default-on release builds defer the GPU canvas: the first frame paints
+    // on the CPU path immediately and the Qt Quick scene graph warms up once
+    // the viewport is idle (see initGpuBackgroundDeferred). Explicit
+    // SPEEDYNOTE_GPU=1 / =0 and opt-in developer builds keep the eager path.
+    initGpuBackgroundDeferred();
     startZoomBenchIfRequested();
 }
 
@@ -1049,11 +1053,35 @@ void DocumentViewport::setCurrentTool(ToolType tool)
         clearLinkCache();  // Phase D.1
     }
     
+    // Repaint for tool-specific visuals (eraser cursor, etc.)
+    // Only the eraser ring is drawn into the viewport itself; every other
+    // tool just swaps the system cursor (setCursor needs no repaint). Skip
+    // the full-window repaint when neither the old nor the new tool shows
+    // that ring, so a tool switch costs a cursor change instead of a frame.
+    auto eraserRingPainted = [this](ToolType toolKind) {
+        if (!(toolKind == ToolType::Eraser || m_hardwareEraserActive)) {
+            return false;
+        }
+        if (!eraserModeUsesDisc(m_eraserMode)) {
+            return false;
+        }
+        if (m_eraserSystemCursor && !m_lastHoverWasStylus
+            && !m_hardwareEraserActive) {
+            return false;
+        }
+        if (!m_pointerInViewport) {
+            return false;
+        }
+        return rect().contains(m_lastPointerPos.toPoint());
+    };
+    const bool ringPaintedBefore = eraserRingPainted(previousTool);
+
     // Update cursor based on tool and page type
     updateHighlighterCursor();
-    
-    // Repaint for tool-specific visuals (eraser cursor, etc.)
-    update();
+
+    if (ringPaintedBefore || eraserRingPainted(tool)) {
+        update();
+    }
     
     emit toolChanged(tool);
 }

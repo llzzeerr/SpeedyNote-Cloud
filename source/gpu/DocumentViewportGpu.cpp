@@ -222,6 +222,48 @@ void DocumentViewport::disableGpuRendering(const QString& reason)
     update();
 }
 
+void DocumentViewport::initGpuBackgroundDeferred()
+{
+#ifdef SPEEDYNOTE_HAS_QUICK
+    const QByteArray flag = qgetenv("SPEEDYNOTE_GPU").trimmed().toLower();
+    // An explicit SPEEDYNOTE_GPU=1 wants the canvas synchronously (tests and
+    // diagnostics rely on it being there right after construction). Explicit
+    // =0 or a software backend still goes through the eager check so the
+    // disabled reason is reported as before. Only the implicit default-on of
+    // release builds is deferred to the first idle beat after a document has
+    // painted its first CPU frame.
+    if (!flag.isEmpty() && flag != "0" && flag != "false" && flag != "off") {
+        initGpuBackgroundIfRequested();
+        return;
+    }
+    if (!gpuBackendEnvironmentAllowed()) {
+        initGpuBackgroundIfRequested();
+        return;
+    }
+    m_gpuInitPending = true;
+#else
+    initGpuBackgroundIfRequested();
+#endif
+}
+
+void DocumentViewport::ensureGpuBackgroundReady()
+{
+    if (m_gpuInitPending) {
+        m_gpuInitPending = false;
+        if (m_gpuWarmupTimer) {
+            m_gpuWarmupTimer->stop();
+        }
+        if (!m_gpuCanvas && !m_gpuFailed) {
+            initGpuBackgroundIfRequested();
+        }
+        if (m_gpuCanvas) {
+            // Let paintEvent run the GPU branch once so the canvas picks up
+            // the viewport geometry and the scene layers get built/showed.
+            update();
+        }
+    }
+}
+
 void DocumentViewport::initGpuBackgroundIfRequested()
 {
 #ifdef SPEEDYNOTE_HAS_QUICK

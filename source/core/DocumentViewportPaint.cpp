@@ -61,6 +61,22 @@ void DocumentViewport::paintEvent(QPaintEvent* event)
 {
     ++m_paintSerial;
 #ifdef SPEEDYNOTE_HAS_QUICK
+    if (m_gpuInitPending && m_document && !m_document->isEdgeless()) {
+        // Deferred GPU warm-up (release default-on builds): the first frames
+        // are painted by the CPU path immediately; spin up the Qt Quick canvas
+        // once the viewport has painted and the event loop goes quiet, so
+        // opening a notebook never blocks on scene-graph initialisation.
+        if (!m_gpuWarmupTimer) {
+            m_gpuWarmupTimer = new QTimer(this);
+            m_gpuWarmupTimer->setSingleShot(true);
+            m_gpuWarmupTimer->setInterval(400);
+            connect(m_gpuWarmupTimer, &QTimer::timeout, this,
+                    [this]() { ensureGpuBackgroundReady(); });
+        }
+        if (!m_gpuWarmupTimer->isActive()) {
+            m_gpuWarmupTimer->start();
+        }
+    }
     if (m_gpuCanvas && m_gpuOverlay) {
         const bool useGpu = gpuBaseInUse();
         if (!useGpu) {

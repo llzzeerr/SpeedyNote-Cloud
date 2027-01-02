@@ -147,8 +147,16 @@ void DocumentViewport::handlePointerEvent(const PointerEvent& pe)
 {
     // v61: any real pointer contact ends the rapid zoom/pan snapshot session:
     // drawing or editing must never be painted under a cached bitmap.
-    if (pe.type == PointerEvent::Press && m_zoomSnapshotActive) {
-        endZoomSnapshotSession();
+    if (pe.type == PointerEvent::Press) {
+        if (m_zoomSnapshotActive) {
+            endZoomSnapshotSession();
+        }
+        // First contact before the deferred warm-up timer fired: bring the
+        // GPU canvas up now so the stroke is drawn on the fast path (edgeless
+        // documents never use the canvas, so leave the warm-up pending).
+        if (m_gpuInitPending && m_document && !m_document->isEdgeless()) {
+            ensureGpuBackgroundReady();
+        }
     }
 
     // v56/v57: track the Apple Pencil contact across the whole event pipeline

@@ -700,6 +700,9 @@ bool buildFixture(const ProfileSpec& spec, const QString& root,
 std::unique_ptr<DocumentViewport> createViewport(Document* doc)
 {
     auto viewport = std::make_unique<DocumentViewport>();
+    // Benchmarks measure the finished GPU pipeline: never let the release
+    // build's deferred GPU warm-up arm mid-suite.
+    viewport->ensureGpuBackgroundReady();
     viewport->resize(kViewportW, kViewportH);
     viewport->setAttribute(Qt::WA_DontShowOnScreen, true);
     viewport->show();
@@ -802,6 +805,7 @@ void runOpenSuite(const Fixture& fx, Recorder& rec, Validation& val,
             QElapsedTimer createTimer;
             createTimer.start();
             auto tempViewport = std::make_unique<DocumentViewport>();
+            tempViewport->ensureGpuBackgroundReady();
             tempViewport->resize(kViewportW, kViewportH);
             tempViewport->setAttribute(Qt::WA_DontShowOnScreen, true);
             tempViewport->show();
@@ -816,6 +820,9 @@ void runOpenSuite(const Fixture& fx, Recorder& rec, Validation& val,
 
     QElapsedTimer timer;
     auto viewport = std::make_unique<DocumentViewport>();
+    // Benchmarks measure the finished GPU pipeline: never let the release
+    // build's deferred GPU warm-up arm mid-suite.
+    viewport->ensureGpuBackgroundReady();
     viewport->resize(kViewportW, kViewportH);
     viewport->setAttribute(Qt::WA_DontShowOnScreen, true);
     viewport->show();

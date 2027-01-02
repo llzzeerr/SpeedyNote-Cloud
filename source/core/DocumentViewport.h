@@ -954,6 +954,14 @@ public:
      */
     bool gpuCompositingActive() const { return gpuBaseInUse(); }
 
+    /// Materialise the GPU canvas when its creation was deferred (release
+    /// builds that default the GPU path on). The first frame of a document is
+    /// rendered by the CPU painter right away; the Qt Quick scene graph is
+    /// created a beat later, while the UI is already idle, so opening a
+    /// notebook never waits for it. Idempotent; a no-op when the GPU path is
+    /// disabled or already created.
+    void ensureGpuBackgroundReady();
+
     /// GPU pipeline diagnostics sampled by benchmarks/tests: entry counts for
     /// our own paint/overlay paths and for the Qt Quick scene-graph item, plus
     /// the time spent inside the item's updatePaintNode(). `framesSwapped`
@@ -5566,6 +5574,9 @@ private:
     
     // ===== GPU background layer (Layer 1) =====
     void initGpuBackgroundIfRequested();
+    /// Creates the GPU canvas eagerly or defers it to the first idle beat
+    /// (default-on builds only; explicit SPEEDYNOTE_GPU=1 stays eager).
+    void initGpuBackgroundDeferred();
     /// Keep the QQuickWidget clear colour in step with the viewport backdrop so
     /// the very first GPU frame never flashes a mismatched dark rectangle.
     void syncGpuClearColor();
@@ -5681,6 +5692,11 @@ private:
     void markGpuAwareSegDirty(const UndoAction::StrokeSegment& seg);
 
     QQuickWidget* m_gpuCanvas = nullptr;
+    /// True while GPU canvas creation is postponed (see
+    /// initGpuBackgroundDeferred): the first frames render on the CPU path and
+    /// the canvas is warmed once the viewport has painted and gone idle.
+    bool m_gpuInitPending = false;
+    QTimer* m_gpuWarmupTimer = nullptr;
     QColor m_gpuClearColor = QColor(0x4d, 0x4d, 0x4d);
     GpuBackgroundItem* m_gpuItem = nullptr;
     GpuOverlayWidget* m_gpuOverlay = nullptr;
